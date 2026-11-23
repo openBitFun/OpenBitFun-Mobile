@@ -17,6 +17,18 @@
       "description": {
         "type": "string"
       },
+      "scenario": {
+        "type": "string",
+        "enum": [
+          "none",
+          "general",
+          "tracker",
+          "planner",
+          "game",
+          "learning"
+        ],
+        "description": "The selected mini-app scenario."
+      },
       "values": {
         "type": "object",
         "description": "Optional initial values for $state declared in source."
