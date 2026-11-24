@@ -21,6 +21,7 @@ jobs:
       - run: pnpm run check
       - run: pnpm run harmony:genui-runtime
       - run: pnpm run harmony:genui-runtime:check
+      - run: pnpm run mobile:design-lab:check
       - run: pnpm run test:harmony
       - run: pnpm run test:miniapps
       - run: pnpm run test:brand

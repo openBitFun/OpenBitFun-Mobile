@@ -1,0 +1,95 @@
+@layer openbitfun.components {
+  .root {
+    display: flex;
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-inline-size: 0;
+    min-block-size: var(--openbitfun-control-mobile-field-height);
+    align-items: center;
+    gap: var(--openbitfun-space-2);
+    padding-inline: var(--openbitfun-control-mobile-field-padding-inline);
+    /* Web field surface: 1px field border on the field background, radius base, no shadow. */
+    border: var(--openbitfun-border-width-default) solid var(--openbitfun-color-field-border);
+    border-radius: var(--openbitfun-control-mobile-field-radius);
+    color: var(--openbitfun-color-content-primary);
+    background: var(--openbitfun-color-field-background);
+    transition:
+      border-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      background-color var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard),
+      box-shadow var(--openbitfun-motion-duration-fast) var(--openbitfun-motion-easing-standard);
+  }
+
+  /* soft = the Web "filled" field: grouped background, same border. */
+  .root[data-appearance="soft"] {
+    background: var(--openbitfun-color-field-group-background);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .root:hover:where(:not([data-disabled="true"], :focus-within)) {
+      border-color: var(--openbitfun-color-field-border-hover);
+    }
+  }
+
+  .root:focus-within {
+    border-color: var(--openbitfun-color-field-border-focus);
+    box-shadow: none;
+  }
+
+  .root[data-invalid="true"] {
+    border-color: var(--openbitfun-color-status-danger-border);
+  }
+
+  .root[data-disabled="true"] {
+    color: var(--openbitfun-color-content-disabled);
+    cursor: not-allowed;
+  }
+
+  .input {
+    box-sizing: border-box;
+    inline-size: 100%;
+    min-inline-size: 0;
+    block-size: 100%;
+    min-block-size: 42px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    color: inherit;
+    background: transparent;
+    caret-color: var(--openbitfun-color-accent-default);
+    font: inherit;
+    font-size: var(--openbitfun-type-body-md-font-size);
+  }
+
+  .input::placeholder {
+    color: var(--openbitfun-color-field-placeholder);
+    opacity: 1;
+  }
+
+  .input:disabled { cursor: not-allowed; }
+
+  .slot {
+    display: grid;
+    box-sizing: border-box;
+    inline-size: var(--openbitfun-control-icon-size-md);
+    block-size: var(--openbitfun-control-icon-size-md);
+    flex: 0 0 var(--openbitfun-control-icon-size-md);
+    place-items: center;
+    color: var(--openbitfun-color-icon-default);
+  }
+
+  .slot > :where(svg, img) {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .root { transition: none; }
+  }
+
+  @media (forced-colors: active) {
+    .root { border-color: ButtonText; }
+    .root:focus-within { border-color: Highlight; }
+  }
+}
