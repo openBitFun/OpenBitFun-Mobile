@@ -35,7 +35,7 @@ A high-fidelity product prototype with deterministic local fixtures. It validate
 NSH 0.8.1 documents native iOS and Android targets and a web preview. The README does not list HarmonyOS as a native target. Treat HarmonyOS delivery as an open platform decision; do not imply parity until a verified HarmonyOS backend or embedding adapter exists.
 
 ## Commands
-From `src/apps/ai-messenger`:
+From `src/apps/mobile/ai-messenger`:
 ```sh
 nsh check .
 nsh run . --target web
