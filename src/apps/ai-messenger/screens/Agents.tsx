@@ -1,6 +1,6 @@
 import { Scroll, signal, View } from "nsh";
 import { Input } from "nsh/base";
-import { appState } from "../store";
+import { appState, dispatch } from "../store";
 import { navigation } from "../navigation";
 import { Avatar, Copy, PageHeader } from "../components/Primitives";
 
@@ -61,7 +61,6 @@ export function NewGroup() {
     if (!name().trim() || selected().length < 2) return;
     const id = "group-" + Date.now();
     const participantIds = ["assistant", ...selected()];
-    const { dispatch } = requireStore();
     dispatch({ type: "create_group", id, title: name(), participantIds, now: Date.now() });
     navigation.push({ name: "conversation", id });
   }
@@ -83,7 +82,4 @@ export function NewGroup() {
         class="min-h-12 items-center justify-center rounded-xl bg-primary disabled:opacity-40"><Copy bold class="text-primary-foreground">创建群聊</Copy></View>
     </Scroll>
   </View>;
-}
-function requireStore() {
-  return { dispatch: (action: Parameters<typeof import("../store").dispatch>[0]) => import("../store").then(module => module.dispatch(action)) };
 }
