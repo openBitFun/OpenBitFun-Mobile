@@ -1,0 +1,78 @@
+import { signal, View } from "nsh";
+import { Input } from "nsh/base";
+import { appState, dispatch } from "../store";
+import { navigation } from "../navigation";
+import { Copy, PageHeader } from "../components/Primitives";
+import type { ExecutionTarget } from "../domain/types";
+
+export function NewTask(p: { conversationId: string }) {
+  const title = signal("");
+  const objective = signal("");
+  const target = signal<ExecutionTarget>("mobile");
+  const owner = signal("");
+  const state = () => appState();
+  const conversation = () => state().conversations.find(item => item.id === p.conversationId);
+  const participants = () => conversation()?.participantIds ?? [];
+  const selectedOwner = () => owner() || participants()[0] || "";
+  const canCreate = () => !!title().trim() && !!objective().trim() && !!selectedOwner() &&
+    (target() !== "cloud" || state().runtime.cloud) &&
+    (target() !== "connected" || state().runtime.connected);
+  function create() {
+    if (!canCreate()) return;
+    const id = "task-" + Date.now();
+    dispatch({
+      type: "delegate_task", id, runId: "run-" + id, approvalId: "approval-" + id,
+      conversationId: p.conversationId, title: title(), objective: objective(),
+      ownerAgentId: selectedOwner(), target: target(), now: Date.now(),
+      approval: target() === "connected" ? {
+        resource: "项目资料/访谈摘录.md", operation: "read",
+        purpose: objective(), expiresAt: Date.now() + 30 * 60 * 1000
+      } : undefined
+    });
+    navigation.push({ name: "task", id });
+  }
+  return <View class="flex-1 bg-background">
+    <PageHeader title="创建任务" subtitle="明确目标后再交给 Agent" back={() => navigation.pop()}/>
+    <View class="flex-1 gap-4 px-4 py-4">
+      <View class="gap-2"><Copy bold>任务名称</Copy>
+        <Input value={title()} onChange={({value}) => title.set(value)} placeholder="例如：整理本周产品讨论" class="min-h-11 rounded-xl bg-secondary px-3 text-foreground"/>
+      </View>
+      <View class="gap-2"><Copy bold>希望完成什么？</Copy>
+        <Input value={objective()} onChange={({value}) => objective.set(value)} placeholder="描述预期结果和交付形式" class="min-h-11 rounded-xl bg-secondary px-3 text-foreground"/>
+      </View>
+      <View class="gap-2"><Copy bold>负责人</Copy>
+        {participants().map(id => {
+          const agent = state().agents.find(item => item.id === id);
+          const selected = selectedOwner() === id;
+          return <View role="radio" focusable accessibilityState={{ checked: selected }} onPress={() => owner.set(id)}
+            class={`min-h-11 flex-row items-center justify-between rounded-xl px-3 ${selected ? "bg-accent" : "bg-secondary"}`}>
+            <Copy size={13} bold>{agent?.name ?? id}</Copy><Copy>{selected ? "●" : "○"}</Copy>
+          </View>;
+        })}
+      </View>
+      <View class="gap-2"><Copy bold>执行位置</Copy>
+        <View role="radio" focusable accessibilityState={{ checked: target() === "mobile" }} onPress={() => target.set("mobile")}
+          class={`rounded-xl p-3 ${target() === "mobile" ? "bg-accent" : "bg-secondary"}`}>
+          <Copy bold size={14}>此手机 · 前台处理</Copy><Copy muted size={12}>适合当前会话整理和轻量任务</Copy>
+        </View>
+        <View role="radio" focusable disabled={!state().runtime.cloud} accessibilityState={{ checked: target() === "cloud" }} onPress={() => target.set("cloud")}
+          class="rounded-xl bg-secondary p-3">
+          <Copy bold size={14}>Cloud Runtime</Copy><Copy muted size={12}>{state().runtime.cloud ? "适合长期和后台任务" : "服务尚未接入，暂不可用"}</Copy>
+        </View>
+        <View role="radio" focusable disabled={!state().runtime.connected} accessibilityState={{ checked: target() === "connected" }} onPress={() => target.set("connected")}
+          class="rounded-xl bg-secondary p-3">
+          <Copy bold size={14}>设计工作站 · 外部资源</Copy><Copy muted size={12}>{state().runtime.connected ? "需要本地文件或工作站工具；执行前会请求授权" : "工作站离线"}</Copy>
+        </View>
+      </View>
+      {target() === "connected" ? <View class="rounded-xl bg-obf-warning p-3 gap-1">
+        <Copy bold class="text-obf-warning-ink">本次需要授权</Copy>
+        <Copy size={12} class="text-obf-warning-ink">将请求只读访问「项目资料/访谈摘录.md」，仅用于本次任务。你可以拒绝，任务不会读取文件。</Copy>
+      </View> : null}
+      <View class="flex-1"/>
+      <View role="button" focusable disabled={!canCreate()} onPress={create}
+        class="min-h-12 items-center justify-center rounded-xl bg-primary disabled:opacity-40">
+        <Copy bold class="text-primary-foreground">创建并交给助理</Copy>
+      </View>
+    </View>
+  </View>;
+}
