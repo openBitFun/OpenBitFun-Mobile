@@ -114,3 +114,18 @@ jobs:
           name: ios-streaming-ui-test-results
           path: ${{ runner.temp }}/StreamingPresentationUITests.xcresult
           if-no-files-found: ignore
+
+  nsh-ai-messenger:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install pinned NSH CLI
+        run: curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.8.1 sh
+      - name: Add NSH to PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Check NSH app types
+        run: nsh check .
+        working-directory: src/apps/mobile/ai-messenger
+      - name: Build NSH app bundle
+        run: nsh build
+        working-directory: src/apps/mobile/ai-messenger
