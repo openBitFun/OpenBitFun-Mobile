@@ -31,7 +31,9 @@ test("connected task requires exact-scope approval before a Run starts", () => {
 
 test("approval expiry and host-offline conditions cannot start work", () => {
   const state = createConnectedTask();
-  assert.equal(reduce(state, { type: "approve", approvalId: "approval-a1", runId: "expired", now: 10_000 }), state);
+  const expired = reduce(state, { type: "approve", approvalId: "approval-a1", runId: "expired", now: 10_000 });
+  assert.equal(taskById(expired, "task-a")?.status, "waiting_resource");
+  assert.equal(expired.approvals[0].status, "expired");
   const offline = reduce(state, { type: "set_connected_online", online: false, now: 150 });
   assert.equal(reduce(offline, { type: "approve", approvalId: "approval-a1", runId: "offline", now: 200 }), offline);
 });
