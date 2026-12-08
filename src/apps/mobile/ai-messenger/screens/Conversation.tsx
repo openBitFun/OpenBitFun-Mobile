@@ -17,7 +17,19 @@ export function Conversation(p: { id: string }) {
   function send() {
     const text = draft().trim();
     if (!text) return;
+    const snapshot = state();
+    const mentioned = group()
+      ? snapshot.agents.find(agent => members().includes(agent.id) && text.includes("@" + agent.name))
+      : undefined;
+    const responderId = group() ? mentioned?.id ?? "assistant" : p.id === "primary" ? "assistant" : p.id;
     dispatch({ type: "send_message", conversationId: p.id, authorId: "user", text, now: Date.now() });
+    dispatch({
+      type: "send_message", conversationId: p.id, authorId: responderId,
+      text: group()
+        ? mentioned ? `我收到你的指派。我会先确认目标；需要正式执行时，请创建任务并确认负责人。` : "我收到这条讨论。需要分工执行时，可以创建任务并指定负责人。"
+        : "收到。我会沿着这段对话继续跟进。需要执行和交付时，可以通过「＋」创建任务。",
+      now: Date.now() + 1
+    });
     draft.set("");
     showMentions.set(false);
   }
