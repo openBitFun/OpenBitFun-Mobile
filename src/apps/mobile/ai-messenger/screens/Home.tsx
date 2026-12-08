@@ -107,7 +107,7 @@ export function Home() {
       {tab() === "动态" ? <Activity state={state()}/> : null}
       {tab() === "我的" ? <Me state={state()}/> : null}
     </View>
-    <View role="tablist" class="flex-row border-t border-border bg-background px-2 pb-[env(safe-area-inset-bottom)]">
+    <View role="tablist" class="flex-row border-t border-border bg-background px-2">
       {(["消息","动态","我的"] as const).map(item =>
         <View role="tab" focusable accessibilityState={{ selected: tab() === item }} onPress={() => tab.set(item)}
           class="min-h-14 flex-1 items-center justify-center gap-1">
