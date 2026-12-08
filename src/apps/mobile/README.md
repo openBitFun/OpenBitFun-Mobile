@@ -13,6 +13,17 @@ apps** flow uses a provider configured on the phone to generate local OpenUI
 documents. Its sessions, provider profiles, and generated app state are independent
 of the selected remote device.
 
+## Independent AI Messenger prototype
+
+`ai-messenger/` contains the standalone NSH prototype for the new AI Messenger +
+persistent assistant product. It has its own Messages / Activity / Me navigation,
+Agent conversations, group chats, task lifecycle, approvals and Artifact previews.
+It is intentionally separate from the Remote Controller above: it does not require
+a paired desktop to open, and its fixture runtime is not a production Agent backend.
+The prototype targets NSH 0.8.1 native iOS / Android and web preview; HarmonyOS is
+not listed as an NSH 0.8.1 target and is not claimed as supported. See
+[`docs/ai-messenger/`](docs/ai-messenger/README.md) for the product/runtime contract.
+
 The official Relay needs no user deployment. Use the same login method and
 account on the phone and host; GitHub and email-code accounts are independent.
 See the [Relay FAQ](https://github.com/openBitFun/OpenBitFun/blob/main/src/apps/relay-server/FAQ.md) for connection and privacy boundaries.
