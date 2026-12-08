@@ -16,7 +16,13 @@ A high-fidelity product prototype with deterministic local fixtures. It validate
 10. Completion creates one Artifact and posts one result message to the originating Conversation.
 11. Open Artifact from Activity and return to the same source conversation.
 12. Switch light/dark appearance; all screens use canonical semantic tokens.
-13. Restart fixture app and restore a last-confirmed snapshot; stale states are visibly marked.
+13. **Deferred:** restart fixture app and restore a last-confirmed snapshot; stale states must be visibly marked once persistence is added.
+
+## Current implementation status
+
+Implemented in the current branch: inbox, persistent-thread interaction within the running process, agent directory/profile, direct conversations, group creation and mentions, explicit task creation, shared Task/Run/Approval/Artifact state, Activity filters, scoped approval/denial, pause/resume/cancel, task instructions, connected-host interruption/retry, artifact delivery, light/dark semantic theme, and Node state/token tests.
+
+Not implemented yet: account sign-in/onboarding, server-backed conversation/task sync, process-death restoration, real Cloud Runtime, real Connected Runtime transport/file access, push notifications, and live generated-UI schema rendering. The demo fixture resets on app restart. These are integration milestones, not capabilities the prototype claims to provide.
 
 ## Acceptance criteria
 - No keyword-regex task creation.
