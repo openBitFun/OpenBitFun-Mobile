@@ -1,22 +1,47 @@
-# OpenBitFun Mobile — NSH Prototype
+# OpenBitFun Mobile — NSH AI Messenger Prototype
 
-An independent AI-native mobile messenger prototype. It is separate from the existing Remote Controller.
+An independent AI Messenger prototype, separate from the existing Remote Controller.
 
-## Product decisions
+## Product direction
 - Hybrid AI Messenger + persistent personal assistant.
-- Primary assistant, independent specialist-agent contacts and multi-agent group conversations.
-- Independent phone-side work plus connected external execution resources.
+- Primary assistant, specialist-agent direct conversations and multi-agent groups.
+- Conversation, Task, Run, Approval and Artifact have separate identities.
+- Mobile foreground and connected-host flows are demonstrated locally. Cloud Runtime is deliberately shown as unavailable until a real service is integrated.
 
 ## Run
 Use NSH 0.8.1.
 
 ```sh
 cd src/apps/ai-messenger
-nsh run . --target web
 nsh check .
+nsh run . --target web
 ```
 
-## Prototype scope
-Messages, persistent primary-assistant thread, specialist DMs, project group, task cards, Activity, approval decisions, artifacts and execution-resource status. Interactions use deterministic local fixtures; no real backend action is performed.
+Native preview targets documented by NSH 0.8.1:
 
-Product docs: ../../../docs/product/mobile-v2/
+```sh
+nsh run . --target ios
+nsh run . --target android
+```
+
+HarmonyOS is not listed as an NSH 0.8.1 native target; do not infer parity.
+
+## Tests
+With Node.js 22.12+:
+
+```sh
+node --experimental-strip-types --test src/apps/ai-messenger/domain/model.test.ts
+node --test src/apps/ai-messenger/theme/tokens.test.mjs
+```
+
+## Review paths
+- Messages → 主助理 → 创建任务 → pause/resume → complete → read artifact.
+- Messages → 助理通讯录 → create group → @mention a member → create a delegated task.
+- Group task → Activity → inspect exact resource scope → approve/deny.
+- Me → disconnect workstation → inspect the interrupted Connected Run → reconnect → retry → re-approve.
+- Switch system appearance to verify light/dark semantic theme.
+
+All execution and device states in this prototype are deterministic local fixtures. No real model request, cloud worker, workstation connection, file access or push notification is performed.
+
+## Architecture documents
+See [independent AI Messenger specification](../mobile/docs/ai-messenger/README.md).
