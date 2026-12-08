@@ -1,7 +1,7 @@
 name: Native mobile checks
 on:
   push:
-    branches: [main]
+    branches: [main, "wgq/independent-ai-mobile-product"]
   pull_request:
 permissions:
   contents: read
@@ -26,6 +26,8 @@ jobs:
       - run: pnpm run test:miniapps
       - run: pnpm run test:brand
       - run: node --test tests/mobile-package.test.mjs
+      - run: node --experimental-strip-types --test src/apps/mobile/ai-messenger/domain/model.test.ts
+      - run: node --test src/apps/mobile/ai-messenger/theme/tokens.test.mjs
       - run: pnpm run test:browser
   android:
     runs-on: ubuntu-latest
