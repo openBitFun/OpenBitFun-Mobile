@@ -1,7 +1,7 @@
 import type {
   Activity, Agent, Approval, Conversation, ExecutionTarget, Message, Run, State,
   Task, TaskInstruction, TaskStatus
-} from "./types";
+} from "./types.ts";
 
 export type Action =
   | { type: "send_message"; conversationId: string; authorId: string; text: string; now: number }
