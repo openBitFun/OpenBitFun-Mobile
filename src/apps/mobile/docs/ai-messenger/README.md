@@ -17,7 +17,7 @@ This directory is the canonical product and architecture specification for the i
 - [Prototype implementation and review plan](PROTOTYPE_PLAN.md)
 
 ## Source ownership
-- Product prototype: `src/apps/ai-messenger/`
+- Product prototype: `src/apps/mobile/ai-messenger/`
 - Existing native app and design system: `src/apps/mobile/`
 - Canonical visual source: `src/apps/mobile/design-system/tokens/mobile-tokens.json`
 - Existing native GenUI and MiniApp capability contracts remain owned by `src/apps/mobile/`.
