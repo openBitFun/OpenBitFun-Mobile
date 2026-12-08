@@ -187,8 +187,11 @@ export function reduce(state: State, action: Action): State {
       const run = task.currentRunId && findRun(state, task.currentRunId);
       const updated: Task = { ...task, status: "cancelled", updatedAt: action.now };
       let next: State = {
-        ...state, tasks: state.tasks.map(item => item.id === task.id ? updated : item),
-        runs: run ? state.runs.map(item => item.id === run.id ? { ...item, status: "cancelled", endedAt: action.now } : item) : state.runs
+        ...state,
+        tasks: state.tasks.map(item => item.id === task.id ? updated : item),
+        runs: run ? state.runs.map(item => item.id === run.id ? { ...item, status: "cancelled", endedAt: action.now } : item) : state.runs,
+        approvals: state.approvals.map(item => item.taskId === task.id && item.status === "pending"
+          ? { ...item, status: "cancelled", decidedAt: action.now } : item)
       };
       return postMessage(next, task.conversationId, task.ownerAgentId, "任务已取消。", action.now, "system", { taskId: task.id });
     }
@@ -202,7 +205,7 @@ export function reduce(state: State, action: Action): State {
         const retryTask: Task = { ...task, status: "queued", updatedAt: action.now };
         const next = updateTask(state, retryTask);
         return createConnectedApproval(next, retryTask, approvalId, {
-          resource: detail.resource, operation: detail.operation, purpose: detail.purpose, expiresAt: approval.expiresAt
+          resource: detail.resource, operation: detail.operation, purpose: detail.purpose, expiresAt: action.now + Math.max(60_000, detail.expiresAt - detail.createdAt)
         }, action.now);
       }
       const retryTask: Task = { ...task, status: "queued", updatedAt: action.now };
