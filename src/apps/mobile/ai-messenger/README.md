@@ -43,7 +43,7 @@ node --test src/apps/mobile/ai-messenger/theme/tokens.test.mjs
 - Me → disconnect workstation → inspect the interrupted Connected Run → reconnect → retry → re-approve.
 - Switch system appearance to verify light/dark semantic theme.
 
-All execution and device states in this prototype are deterministic local fixtures. No real model request, cloud worker, workstation connection, file access or push notification is performed.
+All execution and device states in this prototype are deterministic local fixtures and reset when the app restarts. No real model request, cloud worker, workstation connection, file access, cross-device sync or push notification is performed.
 
 ## Architecture documents
 See [independent AI Messenger specification](../docs/ai-messenger/README.md).
