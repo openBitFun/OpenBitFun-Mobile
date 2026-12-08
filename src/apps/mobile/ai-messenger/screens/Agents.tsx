@@ -14,7 +14,6 @@ export function Agents() {
     <View class="px-4 py-3"><Input value={query()} onChange={({value}) => query.set(value)} placeholder="搜索助理" class="min-h-11 rounded-xl bg-secondary px-3 text-foreground"/></View>
     <Scroll class="flex-1" contentClass="px-4 pb-6">
       {filtered().map(agent => {
-        const conversationId = agent.isPrimary ? "primary" : agent.id;
         return <View role="button" focusable onPress={() => navigation.push({ name: "agent", id: agent.id })}
           class="min-h-[76px] flex-row items-center gap-3 border-b border-border py-3">
           <Avatar id={agent.id} state={state()}/>
