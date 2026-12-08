@@ -24,6 +24,7 @@ Native mobile applications are product entrypoints under `src/apps/mobile`.
 | `android/` | Android app, resources, lifecycle, and adapters |
 | `ios/` | iOS app, resources, lifecycle, and adapters |
 | `harmonyos/` | HarmonyOS app, resources, lifecycle, and adapters |
+| `ai-messenger/` | Experimental standalone NSH AI Messenger product prototype; separate from the native Remote Controller |
 | `shared/` | Kotlin Multiplatform core: protocol, crypto, transport, persistence, domain, feature stores |
 | `miniapps/` | Build-time packaging and isolated document bridge for product-owned offline tools; native storage and WebView lifecycle stay in each app |
 | `design-system/` | HarmonyOS-derived mobile tokens, component contracts, deterministic preview scenarios, and the desktop comparison surface |
@@ -34,8 +35,10 @@ HarmonyOS is the visual reference implementation. Stable colors, typography,
 geometry, breakpoints, motion durations, component anatomy, and comparison
 scenarios are recorded under `design-system/`; Android and iOS consume generated
 native constants but continue to render with Compose and SwiftUI respectively.
-Do not introduce a shared cross-platform renderer or make generated files the
-source of truth.
+Do not introduce a shared cross-platform renderer into the existing Remote Controller or make generated files the
+source of truth. The isolated `ai-messenger/` directory is an explicit experimental product prototype using NSH 0.8.1;
+it must not be embedded into or replace the existing ArkUI / Compose / SwiftUI controller. Keep its product/runtime
+boundary explicit, reuse the canonical semantic tokens, and do not claim HarmonyOS support until an NSH target is verified.
 
 - Change the HarmonyOS implementation and the source contract together when a
   stable visual fact changes.
