@@ -1,4 +1,5 @@
-import { Scroll, View } from "nsh";
+import { Scroll, signal, View } from "nsh";
+import { Input } from "nsh/base";
 import { appState, dispatch } from "../store";
 import { navigation } from "../navigation";
 import { agentById, taskById, taskRunHistory } from "../domain/model";
@@ -6,6 +7,7 @@ import { Action, Copy, PageHeader, Status } from "../components/Primitives";
 
 export function TaskDetail(p: { id: string }) {
   const state = () => appState();
+  const instructionDraft = signal("");
   const task = () => taskById(state(), p.id);
   const approval = () => state().approvals.find(item => item.id === task()?.approvalId);
   const runs = () => task() ? taskRunHistory(state(), task()!) : [];
@@ -59,7 +61,8 @@ export function TaskDetail(p: { id: string }) {
         <Copy bold>交付物</Copy>
         <Action title="阅读交付稿" primary onPress={() => navigation.push({ name: "artifact", id: current.artifactId! })}/>
       </View> : null}
-      {current.instructionIds.length ? <View class="gap-2"><Copy bold>补充要求</Copy>
+      {!["completed", "cancelled", "failed"].includes(current.status) ? <View class="gap-2 rounded-2xl border border-border p-3"><Copy bold>补充要求</Copy><Input value={instructionDraft()} onChange={({value}) => instructionDraft.set(value)} placeholder="补充背景或调整交付重点" class="min-h-11 rounded-xl bg-secondary px-3 text-foreground"/><Action title="发送补充要求" disabled={!instructionDraft().trim()} onPress={() => { dispatch({ type: "add_instruction", id: "instruction-" + Date.now(), taskId: p.id, authorId: "user", text: instructionDraft(), now: Date.now() }); instructionDraft.set(""); }}/></View> : null}
+      {current.instructionIds.length ? <View class="gap-2"><Copy bold>已记录的补充要求</Copy>
         {current.instructionIds.map(id => <Copy size={13}>{state().instructions.find(item => item.id === id)?.text}</Copy>)}
       </View> : null}
       <View class="gap-2"><Copy bold>执行记录</Copy>
