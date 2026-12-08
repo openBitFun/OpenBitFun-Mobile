@@ -11,8 +11,10 @@ An independent AI Messenger prototype, separate from the existing Remote Control
 ## Run
 Use NSH 0.8.1.
 
+From the repository root:
+
 ```sh
-cd src/apps/ai-messenger
+cd src/apps/mobile/ai-messenger
 nsh check .
 nsh run . --target web
 ```
@@ -27,15 +29,15 @@ nsh run . --target android
 HarmonyOS is not listed as an NSH 0.8.1 native target; do not infer parity.
 
 ## Tests
-With Node.js 22.12+:
+With Node.js 22.12+ from the repository root:
 
 ```sh
-node --experimental-strip-types --test src/apps/ai-messenger/domain/model.test.ts
-node --test src/apps/ai-messenger/theme/tokens.test.mjs
+node --experimental-strip-types --test src/apps/mobile/ai-messenger/domain/model.test.ts
+node --test src/apps/mobile/ai-messenger/theme/tokens.test.mjs
 ```
 
 ## Review paths
-- Messages → 主助理 → 创建任务 → pause/resume → complete → read artifact.
+- Messages → 主助理 → 创建任务 → 补充要求 → pause/resume → complete → read artifact.
 - Messages → 助理通讯录 → create group → @mention a member → create a delegated task.
 - Group task → Activity → inspect exact resource scope → approve/deny.
 - Me → disconnect workstation → inspect the interrupted Connected Run → reconnect → retry → re-approve.
@@ -44,4 +46,4 @@ node --test src/apps/ai-messenger/theme/tokens.test.mjs
 All execution and device states in this prototype are deterministic local fixtures. No real model request, cloud worker, workstation connection, file access or push notification is performed.
 
 ## Architecture documents
-See [independent AI Messenger specification](../mobile/docs/ai-messenger/README.md).
+See [independent AI Messenger specification](../docs/ai-messenger/README.md).
