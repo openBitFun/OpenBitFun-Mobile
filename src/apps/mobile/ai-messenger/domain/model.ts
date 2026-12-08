@@ -142,8 +142,17 @@ export function reduce(state: State, action: Action): State {
     case "approve": {
       const approval = findApproval(state, action.approvalId);
       const task = approval && findTask(state, approval.taskId);
-      if (!approval || !task || approval.status !== "pending" || task.status !== "needs_input" ||
-          approval.expiresAt <= action.now || !state.runtime.connected) return state;
+      if (!approval || !task || approval.status !== "pending" || task.status !== "needs_input") return state;
+      if (approval.expiresAt <= action.now || !state.runtime.connected) {
+        const expired: Approval = { ...approval, status: "expired", decidedAt: action.now };
+        const blocked: Task = { ...task, status: "waiting_resource", updatedAt: action.now };
+        const next: State = {
+          ...state,
+          approvals: state.approvals.map(item => item.id === approval.id ? expired : item),
+          tasks: state.tasks.map(item => item.id === task.id ? blocked : item)
+        };
+        return recordActivity(next, blocked, "task_blocked", "授权已过期或执行资源不可用；重新尝试会创建新的授权请求", action.now);
+      }
       const decided: Approval = { ...approval, status: "approved", decidedAt: action.now };
       const next = { ...state, approvals: state.approvals.map(item => item.id === approval.id ? decided : item) };
       const withEvent = recordActivity(next, task, "approval_decided", "你已允许本次资源访问", action.now);
