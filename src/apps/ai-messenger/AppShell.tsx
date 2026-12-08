@@ -23,7 +23,7 @@ function Page(p: { route: Route }) {
 export default function AppShell() {
   return <View class="flex-1 bg-background">
     <NavStack state={navigation} style={{ flex: 1 }}>
-      {(route) => <NavPage headerVisible={false}><View class="flex-1 bg-background">{<Page route={route}/>}</View></NavPage>}
+      {(route) => <NavPage headerVisible={false}><View class="flex-1 bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"><Page route={route}/></View></NavPage>}
     </NavStack>
   </View>;
 }
