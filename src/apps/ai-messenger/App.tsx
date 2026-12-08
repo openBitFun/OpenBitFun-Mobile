@@ -1,4 +1,4 @@
 import { mount } from "nsh";
-import MessengerScreen from "./Screen";
+import AppShell from "./AppShell";
 
-mount(MessengerScreen);
+mount(AppShell);
