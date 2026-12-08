@@ -4,7 +4,7 @@ export type TaskStatus =
   | "draft" | "queued" | "running" | "needs_input" | "paused"
   | "waiting_resource" | "completed" | "failed" | "cancelled";
 export type RunStatus = "queued" | "running" | "waiting_approval" | "paused" | "interrupted" | "succeeded" | "failed" | "cancelled";
-export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
+export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "cancelled";
 
 export interface Agent {
   id: string;
