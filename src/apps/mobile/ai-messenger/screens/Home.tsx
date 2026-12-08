@@ -15,6 +15,8 @@ function Messages(p: { state: State; onViewAll: () => void }) {
     const last = p.state.messages.filter(message => message.conversationId === item.id).slice(-1)[0];
     return item.title.includes(query()) || (last?.text ?? "").includes(query());
   });
+  const matchingTasks = () => p.state.tasks.filter(task =>
+    task.title.includes(query()) || task.objective.includes(query()));
   return <Scroll class="flex-1" contentClass="gap-4 px-4 pb-6 pt-3">
     <Input value={query()} onChange={({value}) => query.set(value)} placeholder="搜索消息、助理和任务" class="min-h-11 rounded-xl bg-secondary px-3 text-foreground"/>
     <View role="button" focusable onPress={() => navigation.push({ name: "conversation", id: "primary" })}
@@ -32,6 +34,11 @@ function Messages(p: { state: State; onViewAll: () => void }) {
       {matches().map(item => <ConversationRow state={p.state} id={item.id} onPress={() => navigation.push({ name: "conversation", id: item.id })}/>)}
       {!matches().length ? <Copy muted size={13}>没有匹配的会话。</Copy> : null}
     </View>
+    {query().trim() ? <View class="gap-1">
+      <SectionTitle title="任务结果"/>
+      {matchingTasks().map(task => <TaskCard state={p.state} task={task} onPress={() => navigation.push({ name: "task", id: task.id })}/>)}
+      {!matchingTasks().length ? <Copy muted size={13}>没有匹配的任务。</Copy> : null}
+    </View> : null}
     <View class="gap-1">
       <SectionTitle title="正在处理" action="查看全部" onAction={p.onViewAll}/>
       {p.state.tasks.filter(task => !["completed", "cancelled"].includes(task.status)).slice(0,2).map(task =>
