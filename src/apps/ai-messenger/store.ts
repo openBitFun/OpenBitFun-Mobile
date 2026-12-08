@@ -1,6 +1,6 @@
 import { signal } from "nsh";
-import { reduce } from "./domain/model.ts";
-import type { Action, State } from "./domain/types.ts";
+import { reduce, type Action } from "./domain/model.ts";
+import type { State } from "./domain/types.ts";
 import { createDemoState } from "./fixtures/demo";
 
 export const appState = signal<State>(createDemoState());
