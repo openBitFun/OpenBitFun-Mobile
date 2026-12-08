@@ -10,8 +10,8 @@ export function ConversationRow(p: { state: State; id: string; onPress: () => vo
   const last = messages[messages.length - 1];
   const preview = last?.text ?? (conversation.kind === "group" ? "群聊已创建，开始讨论" : "发送第一条消息");
   const agent = p.state.agents.find(item => item.id === last?.authorId);
-  return <View role="button" focusable onPress={p.onPress} activeClass="bg-muted"
-    class="min-h-[76px] flex-row items-center gap-3 border-b border-border py-3">
+  return <View role="button" focusable onPress={p.onPress}
+    class="min-h-[76px] flex-row items-center gap-3 border-b border-border py-3 active:bg-muted">
     <Avatar id={conversation.kind === "group" ? "group" : conversation.participantIds[0]} state={p.state}/>
     <View class="min-w-0 flex-1 gap-1">
       <Copy bold>{conversation.title}</Copy>
