@@ -35,7 +35,7 @@ export function Conversation(p: { id: string }) {
   }
   return <View class="flex-1 bg-background">
     <PageHeader title={conversation()?.title ?? "会话"} subtitle={group() ? "项目协作 · Agent 群聊" : "持续对话"} back={() => navigation.pop()}
-      action={group() ? <View role="button" focusable onPress={() => navigation.push({ name: "agents" })} class="min-h-11 justify-center px-2"><Copy size={13} muted>查看助理</Copy></View> : <View role="button" focusable onPress={() => navigation.push({ name: "agent", id: p.id })} class="min-h-11 justify-center px-2"><Copy size={13} muted>助理资料</Copy></View>}/>}
+      action={group() ? <View role="button" focusable onPress={() => navigation.push({ name: "agents" })} class="min-h-11 justify-center px-2"><Copy size={13} muted>查看助理</Copy></View> : <View role="button" focusable onPress={() => navigation.push({ name: "agent", id: p.id })} class="min-h-11 justify-center px-2"><Copy size={13} muted>助理资料</Copy></View>}/>
     <Scroll class="flex-1" contentClass="gap-4 px-4 py-4">
       <View class="self-center rounded-full bg-muted px-3 py-1"><Copy size={11} muted>以下为本地演示会话</Copy></View>
       {messages().map(message => {
