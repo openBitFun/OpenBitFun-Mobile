@@ -8,7 +8,7 @@ import { TaskCard } from "../components/TaskCard";
 import type { State } from "../domain/types";
 
 type Tab = "消息" | "动态" | "我的";
-function Messages(p: { state: State }) {
+function Messages(p: { state: State; onViewAll: () => void }) {
   const query = signal("");
   const matches = () => p.state.conversations.filter(item => {
     if (item.id === "primary") return false;
@@ -33,7 +33,7 @@ function Messages(p: { state: State }) {
       {!matches().length ? <Copy muted size={13}>没有匹配的会话。</Copy> : null}
     </View>
     <View class="gap-1">
-      <SectionTitle title="正在处理" action="查看全部" onAction={() => undefined}/>
+      <SectionTitle title="正在处理" action="查看全部" onAction={p.onViewAll}/>
       {p.state.tasks.filter(task => !["completed", "cancelled"].includes(task.status)).slice(0,2).map(task =>
         <TaskCard state={p.state} task={task} onPress={() => navigation.push({ name: "task", id: task.id })}/>)}
       {!p.state.tasks.some(task => !["completed", "cancelled"].includes(task.status)) ? <Copy muted size={13}>暂时没有进行中的任务。</Copy> : null}
@@ -103,7 +103,7 @@ export function Home() {
   return <View class="flex-1 bg-background">
     <PageHeader title={title()} action={<View role="button" focusable onPress={() => navigation.push({ name: "agents" })} class="h-11 justify-center px-2"><Copy size={13} muted>发起对话</Copy></View>}/>
     <View class="flex-1">
-      {tab() === "消息" ? <Messages state={state()}/> : null}
+      {tab() === "消息" ? <Messages state={state()} onViewAll={() => tab.set("动态")}/> : null}
       {tab() === "动态" ? <Activity state={state()}/> : null}
       {tab() === "我的" ? <Me state={state()}/> : null}
     </View>
