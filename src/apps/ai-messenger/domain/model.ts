@@ -200,10 +200,7 @@ export function reduce(state: State, action: Action): State {
         const detail = state.approvals.find(item => item.taskId === task.id);
         if (!detail) return state;
         const retryTask: Task = { ...task, status: "queued", updatedAt: action.now };
-        let next = updateTask(state, retryTask);
-        const approval: Approval = { ...detail, id: approvalId, status: "pending", createdAt: action.now, decidedAt: undefined,
-          expiresAt: action.now + Math.max(60_000, detail.expiresAt - detail.createdAt) };
-        next = { ...next, sequence: nextSequence(next), approvals: [...next.approvals, approval] };
+        const next = updateTask(state, retryTask);
         return createConnectedApproval(next, retryTask, approvalId, {
           resource: detail.resource, operation: detail.operation, purpose: detail.purpose, expiresAt: approval.expiresAt
         }, action.now);
@@ -215,13 +212,19 @@ export function reduce(state: State, action: Action): State {
       if (state.runtime.connected === action.online) return state;
       let next: State = { ...state, runtime: { ...state.runtime, connected: action.online } };
       if (action.online) return next;
-      const affected = next.tasks.filter(task => task.effectiveTarget === "connected" && task.status === "running");
+      const affected = next.tasks.filter(task => task.effectiveTarget === "connected" &&
+        ["running", "needs_input", "paused"].includes(task.status));
       for (const task of affected) {
         const run = task.currentRunId && findRun(next, task.currentRunId);
         const updated: Task = { ...task, status: "waiting_resource", updatedAt: action.now };
         next = {
-          ...next, tasks: next.tasks.map(item => item.id === task.id ? updated : item),
-          runs: run ? next.runs.map(item => item.id === run.id ? { ...item, status: "interrupted", endedAt: action.now, interruptionReason: "connected_host_offline" } : item) : next.runs
+          ...next,
+          tasks: next.tasks.map(item => item.id === task.id ? updated : item),
+          runs: run && ["running", "paused"].includes(run.status)
+            ? next.runs.map(item => item.id === run.id ? { ...item, status: "interrupted", endedAt: action.now, interruptionReason: "connected_host_offline" } : item)
+            : next.runs,
+          approvals: next.approvals.map(item => item.taskId === task.id && item.status === "pending"
+            ? { ...item, status: "expired", decidedAt: action.now } : item)
         };
         next = recordActivity(next, updated, "task_blocked", "工作站断开，等待重新连接后重试", action.now);
       }
