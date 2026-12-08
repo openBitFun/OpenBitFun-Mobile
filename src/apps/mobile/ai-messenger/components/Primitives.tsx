@@ -4,8 +4,7 @@ import { agentById } from "../domain/model";
 import type { State, TaskStatus } from "../domain/types";
 
 export function Copy(p: { children?: JSX.Element; size?: number; muted?: boolean; bold?: boolean; class?: string }) {
-  return <Text class={p.class} style={{
-    color: p.muted ? "var(--muted-foreground)" : "var(--foreground)",
+  return <Text class={`${p.muted ? "text-muted-foreground" : "text-foreground"} ${p.class ?? ""}`} style={{
     fontSize: p.size ?? 15, fontWeight: p.bold ? "600" : "400", lineHeight: (p.size ?? 15) * 1.45
   }}>{p.children}</Text>;
 }
