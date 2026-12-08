@@ -2,7 +2,7 @@
 
 This v0.1 concept plan is retained for history. The canonical, expanded product and prototype specifications now live under:
 
-- [Independent AI Messenger architecture](../../src/apps/mobile/docs/ai-messenger/README.md)
+- [Independent AI Messenger architecture](../../../src/apps/mobile/docs/ai-messenger/README.md)
 - [NSH prototype acceptance](../../src/apps/mobile/docs/ai-messenger/PROTOTYPE_PLAN.md)
 
 The runnable NSH app is located at `src/apps/mobile/ai-messenger/`.
