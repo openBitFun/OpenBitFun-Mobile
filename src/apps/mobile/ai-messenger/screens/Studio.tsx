@@ -1,4 +1,4 @@
-import { Image, Scroll, signal, View } from "nsh";
+import { Image, keyboardFrame, Scroll, signal, View } from "nsh";
 import { Input } from "nsh/base";
 import {
   appState, bifangColor, bifangFinish, dispatch, hapticSelection,
@@ -34,15 +34,18 @@ export function StudioScreen() {
     newMemDraft.set("");
   }
 
-  return <View class="flex-1 bg-background">
+  return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
     <PageHeader title="我的毕方" subtitle="装扮 · 记忆 · 账号设备" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass="gap-5 px-4 py-3 pb-10">
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="gap-5 px-4 py-3 pb-10">
       {/* 1. PR #4041 Wardrobe Studio */}
       <View class="rounded-3xl border border-border bg-card overflow-hidden"
         style={{ boxShadow: [{ x: 0, y: 10, blur: 24, color: "rgba(46, 140, 134, 0.12)" }] }}>
         <View style={{ position: "relative" }}>
-          <Image src={ART.heroCanvas} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, width: "100%", height: "100%", objectFit: "cover" }}/>
-          <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(255,255,255,0.52)" }}/>
+          <Image src={ART.heroCanvas} style={{
+            position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
+            width: "100%", height: "100%", objectFit: "cover", opacity: 0.28,
+            maskImage: "linear-gradient(to bottom, black 0%, black 60%, transparent 100%)"
+          }}/>
           <View class="items-center gap-2 py-5 px-4" style={{ position: "relative" }}>
             <BifangSprite
               mood={previewMood()}
@@ -52,9 +55,9 @@ export function StudioScreen() {
               onPet={(q) => petMsg.set(q)}
             />
             <View accessible accessibilityLabel={currentLook()} testID="wardrobe-current">
-              <Copy bold size={20} class="text-[#162927]">{currentLook()}</Copy>
+              <Copy bold size={20}>{currentLook()}</Copy>
             </View>
-            <Copy size={12} class="text-[#2C4A46]">{petMsg()}</Copy>
+            <Copy size={12} muted>{petMsg()}</Copy>
           </View>
         </View>
 
@@ -106,9 +109,9 @@ export function StudioScreen() {
                 </View>
                 <Copy size={14}>{mem.text}</Copy>
               </View>
-              <View role="button" focusable onPress={() => { hapticSelection(); dispatch({ type: "forget_memory", memoryId: mem.id }); }}
-                class="rounded-full bg-secondary px-3 py-1.5 active:opacity-70">
-                <Copy size={11} muted>忘掉</Copy>
+              <View role="button" focusable accessibilityLabel={"忘掉：" + mem.text} onPress={() => { hapticSelection(); dispatch({ type: "forget_memory", memoryId: mem.id }); }}
+                class="min-h-10 items-center justify-center rounded-full bg-secondary px-3 active:opacity-70">
+                <Copy size={12} muted>忘掉</Copy>
               </View>
             </View>)}
           {!state().memories.length ? <View class="p-4"><Copy size={13} muted>目前没有保存的长期记忆。</Copy></View> : null}

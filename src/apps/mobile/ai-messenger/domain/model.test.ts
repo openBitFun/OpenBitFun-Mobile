@@ -104,10 +104,21 @@ test("in-chat task proposal requires explicit user confirmation and is idempoten
   assert.equal(dismissed.tasks.length, 0);
 });
 
-test("demo fixture connected approval is live at creation time and approves cleanly", () => {
+test("demo fixture starts with a delivered brief artifact and turns the Mac proposal into a live approval on confirmation", () => {
   const now = 1_750_000_000_000;
   const demo = createDemoState(now);
-  const approved = reduce(demo, {
+  assert.equal(demo.artifacts.some(item => item.id === "artifact-brief"), true);
+  assert.equal(taskById(demo, "task-brief")?.status, "completed");
+  assert.equal(proposalById(demo, "proposal-mac-fix")?.status, "pending");
+
+  const delegated = reduce(demo, {
+    type: "accept_proposal", proposalId: "proposal-mac-fix",
+    taskId: "task-mac-fix", runId: "run-unused", approvalId: "approval-mac-1", now: now + 1_000
+  });
+  assert.equal(taskById(delegated, "task-mac-fix")?.status, "needs_input");
+  assert.equal(sessionById(delegated, "sess-mobile-ui")?.linkedTaskId, "task-mac-fix");
+
+  const approved = reduce(delegated, {
     type: "approve", approvalId: "approval-mac-1", runId: "run-live-1", now: now + 5_000
   });
   assert.equal(taskById(approved, "task-mac-fix")?.status, "running");
@@ -137,16 +148,43 @@ test("device offline marks only that device's sessions offline and interrupts it
   assert.equal(state.runs.find(run => run.id === "remote-run-2")?.status, "interrupted");
 });
 
-test("retry keeps Task identity, creates a new Run and re-requests device approval", () => {
+test("reconnecting a host never fakes a running session and preserves completed unlinked sessions", () => {
   let state = createConnectedTask();
   state = reduce(state, { type: "approve", approvalId: "approval-a1", runId: "run-a1", now: 200 });
   state = reduce(state, { type: "set_device_online", deviceId: "macbook-pro", online: false, now: 300 });
+  assert.equal(taskById(state, "task-a")?.status, "waiting_resource");
+  assert.equal(sessionById(state, "sess-mobile-ui")?.status, "offline");
+
+  // Reconnecting must NOT flip an interrupted/waiting_resource session back to running
   state = reduce(state, { type: "set_device_online", deviceId: "macbook-pro", online: true, now: 400 });
+  assert.equal(taskById(state, "task-a")?.status, "waiting_resource");
+  assert.equal(sessionById(state, "sess-mobile-ui")?.status, "idle");
+  // Unverified background session also stays idle rather than faking running
+  assert.equal(sessionById(state, "sess-genui")?.status, "idle");
+
+  // Unlinked completed session on another device retains completed status across offline/online
+  state = reduce(state, { type: "set_device_online", deviceId: "mac-studio", online: false, now: 410 });
+  assert.equal(sessionById(state, "sess-weekly")?.status, "offline");
+  state = reduce(state, { type: "set_device_online", deviceId: "mac-studio", online: true, now: 420 });
+  assert.equal(sessionById(state, "sess-weekly")?.status, "completed");
+
+  // Retry requests fresh approval and marks linked session awaiting_approval
   state = reduce(state, { type: "retry", taskId: "task-a", runId: "unused", approvalId: "approval-a2", now: 500 });
   assert.equal(taskById(state, "task-a")?.status, "needs_input");
+  assert.equal(sessionById(state, "sess-mobile-ui")?.status, "awaiting_approval");
   assert.equal(state.approvals.filter(item => item.taskId === "task-a" && item.status === "pending").length, 1);
+
   state = reduce(state, { type: "approve", approvalId: "approval-a2", runId: "run-a2", now: 600 });
+  assert.equal(sessionById(state, "sess-mobile-ui")?.status, "running");
   assert.deepEqual(taskRunHistory(state, taskById(state, "task-a")!).map(run => run.id), ["run-a1", "run-a2"]);
+
+  // Pausing and cancelling keep linked remote session honest
+  state = reduce(state, { type: "pause", taskId: "task-a", now: 650 });
+  assert.equal(sessionById(state, "sess-mobile-ui")?.status, "idle");
+  state = reduce(state, { type: "resume", taskId: "task-a", now: 660 });
+  assert.equal(sessionById(state, "sess-mobile-ui")?.status, "running");
+  state = reduce(state, { type: "cancel", taskId: "task-a", now: 670 });
+  assert.equal(sessionById(state, "sess-mobile-ui")?.status, "idle");
 });
 
 test("completion posts one artifact message and marks linked remote session completed idempotently", () => {

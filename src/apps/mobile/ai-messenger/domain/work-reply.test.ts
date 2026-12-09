@@ -59,12 +59,20 @@ test("opting in quotes one incoming message, uses only the matching Mac session 
   assert.equal(reduce(sent, confirm), sent);
 });
 
-test("a standalone status question has no recipient; a regular reply never invokes the assistant", () => {
+test("a standalone status question works in primary or private topics with no recipient; a regular reply never invokes the assistant", () => {
   const base = createDemoState(now);
   const standalone = privateQuestion(base);
   assert.equal(latest(standalone).sourceMessageId, undefined);
   assert.equal(workReplyContext(standalone, latest(standalone)), undefined);
   assert.equal(reduce(standalone, confirmAction(standalone, latest(standalone), "给谁？")), standalone);
+  const inTopic = reduce(base, {
+    type: "consult_work", conversationId: "topic-review", text: "昨晚 Mac 上那个回归怎么样了？", now
+  });
+  const topicLatest = latestMessages(inTopic, "topic-review").at(-1)!;
+  assert.equal(topicLatest.kind, "work_summary");
+  assert.equal(topicLatest.sessionId, workSessionId);
+  assert.equal(topicLatest.sourceMessageId, undefined);
+  assert.equal(workReplyContext(inTopic, topicLatest), undefined);
   const manual = reduce(base, { type: "send_message", conversationId: workConversationId, authorId: "user", text: "我去看看", now });
   assert.deepEqual(latestMessages(manual, "primary"), latestMessages(base, "primary"));
   assert.equal(reduce(base, { type: "consult_work", sourceMessageId: latest(base).id, now }), base);
@@ -78,7 +86,11 @@ test("a standalone status question has no recipient; a regular reply never invok
 });
 
 test("changed evidence or a newer direct message invalidates an old reply preview; offline/denied states stay honest", () => {
-  const inspected = ask(createDemoState(now));
+  const delegated = reduce(createDemoState(now), {
+    type: "accept_proposal", proposalId: "proposal-mac-fix",
+    taskId: "task-mac-fix", runId: "run-unused", approvalId: "approval-mac-1", now
+  });
+  const inspected = ask(delegated);
   const confirmed = confirmAction(inspected, latest(inspected), "之前的进展");
   const offline = reduce(inspected, { type: "set_device_online", deviceId: "macbook-pro", online: false, now });
   assert.match(workEvidence(offline, now).summary, /离线/);

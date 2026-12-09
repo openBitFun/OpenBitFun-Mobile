@@ -40,6 +40,7 @@ export interface RemoteSession {
   workspaceName: string;
   title: string;
   status: RemoteSessionStatus;
+  statusBeforeOffline?: Exclude<RemoteSessionStatus, "offline">;
   headline: string;
   recentSteps: string[];
   updatedLabel: string;

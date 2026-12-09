@@ -69,7 +69,7 @@ export function SessionInspector(p: { id: string }) {
 
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
     <PageHeader title="会话态势" subtitle="只读感知 · 由毕方代为操作" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-3 pb-8">
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-3 pb-8">
       {/* Studio desk card with Bifang */}
       <View class="rounded-3xl border border-border bg-card overflow-hidden"
         style={{ boxShadow: [{ x: 0, y: 8, blur: 22, color: "rgba(23, 23, 23, 0.07)" }] }}>

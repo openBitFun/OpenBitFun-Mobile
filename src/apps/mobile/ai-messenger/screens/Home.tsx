@@ -6,7 +6,7 @@ import {
   hapticSelection, hopBifangToCard, hopPulse, wardrobeBounce, type Tab
 } from "../store";
 import { navigation, openChat } from "../navigation";
-import { attentionCount, deviceById, latestMessages, proposalById, taskById } from "../domain/model";
+import { attentionCount, conversationById, deviceById, latestMessages, proposalById, taskById } from "../domain/model";
 import { companionPresence } from "../domain/attention";
 import { outingConversationId } from "../domain/outings";
 import { isWorkQuestion, isWorkStatusQuestion } from "../domain/work-reply";
@@ -17,9 +17,17 @@ import { Card, Copy, SectionTitle } from "../components/Primitives";
 import { ProposalCard } from "../components/ProposalCard";
 import { focusedOutingDraft, OutingActions, OutingNow, startOuting } from "../components/Outing";
 import { TaskCard } from "../components/TaskCard";
-import type { Message, RemoteSession, RemoteSessionStatus, State } from "../domain/types";
+import type { Message, RemoteSession, RemoteSessionStatus, State, TaskStatus } from "../domain/types";
 
 const TABS: readonly Tab[] = ["对话", "此刻"];
+
+const isOutingRequest = (text: string) =>
+  /^(?:帮我|我想|想|周末想|这周末想)?(?:约小林|和小林(?:一起)?)(?:这?周末)?(?:去)?看展[吧呀吗。！!]?$/.test(text);
+
+const TASK_PRIORITY: Record<TaskStatus, number> = {
+  needs_input: 0, waiting_resource: 1, failed: 2, running: 3, queued: 4, paused: 5,
+  draft: 6, completed: 7, cancelled: 8
+};
 
 function greetingByHour(): string {
   const hour = new Date().getHours();
@@ -128,17 +136,16 @@ function ChatTab(p: { state: State }) {
     follow = true;
     editDraft("");
     selectedMessageId.set(null);
-    if (primary() && isWorkStatusQuestion(text)) {
-      focusedOutingDraft.set(null);
-      dispatch({ type: "consult_work", text, now });
+    if (!direct() && isWorkStatusQuestion(text)) {
+      if (primary()) focusedOutingDraft.set(null);
+      dispatch({ type: "consult_work", conversationId: id, text, now });
       return;
     }
     if (editingPlan()) {
       dispatch({ type: "outing_note", outingId: p.state.outing?.id, text, now });
       return;
     }
-    if (primary() && (!p.state.outing || p.state.outing.phase === "closed") &&
-        ["帮我约小林看展", "周末想和小林去看展", "想约小林看展"].includes(text)) {
+    if (primary() && (!p.state.outing || p.state.outing.phase === "closed") && isOutingRequest(text)) {
       startOuting(text);
       return;
     }
@@ -151,10 +158,11 @@ function ChatTab(p: { state: State }) {
     // Unscripted text remains a message. The local prototype has no language model.
   }
 
+  const headerTitle = () => primary() ? "毕方" : conversation().title;
   const subtitle = () => {
     if (direct()) return "两人会话 · 本机演示";
     if (petQuip()) return petQuip()!;
-    return (primary() ? "私人对话" : "私密专题") + " · " + presence().label;
+    return (primary() ? "私人对话" : "毕方 · 私密专题") + " · " + presence().label;
   };
 
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
@@ -162,7 +170,7 @@ function ChatTab(p: { state: State }) {
     <View style={{ position: "relative" }} class="pt-[env(safe-area-inset-top)]">
       <Image src={ART.heroCanvas} style={{
         position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
-        width: "100%", height: "100%", objectFit: "cover", opacity: 0.45,
+        width: "100%", height: "100%", objectFit: "cover", opacity: 0.28,
         maskImage: "linear-gradient(to bottom, black 0%, black 52%, transparent 100%)"
       }}/>
       <View class="px-4 pt-2 pb-3 gap-2.5" style={{ position: "relative" }}>
@@ -172,10 +180,9 @@ function ChatTab(p: { state: State }) {
             style={{ boxShadow: [{ x: 0, y: 2, blur: 8, color: "rgba(23, 23, 23, 0.05)" }] }}>
             <Copy size={13} bold>会话</Copy>
             {contactUnread() ? <Copy size={12} bold class="text-obf-link">{contactUnread()}</Copy> : null}
-            {conversation().kind === "topic" ? <Copy size={12} bold>{conversation().title.slice(0, 6)}</Copy> : null}
           </View>
 
-          <View class="flex-row items-center gap-2">
+          <View class="flex-row items-center gap-2 min-w-0 flex-1 justify-center">
             {direct() ? <View class="h-12 w-12 items-center justify-center rounded-full bg-accent">
               <Copy bold size={18} class="text-accent-foreground">{conversation().title.startsWith("小") ? conversation().title.slice(1, 2) : conversation().title.slice(0, 1)}</Copy>
             </View> : <BifangSprite
@@ -185,8 +192,8 @@ function ChatTab(p: { state: State }) {
               interactive
               onPet={(q) => { petQuip.set(q); setTimeout(() => petQuip.set(null), 2600); }}
             />}
-            <View class="gap-0.5">
-              <Copy bold size={16}>{direct() ? conversation().title : "毕方"}</Copy>
+            <View class="gap-0.5 min-w-0">
+              <Copy bold size={16}>{headerTitle()}</Copy>
               <Copy size={11} muted>{subtitle()}</Copy>
             </View>
           </View>
@@ -213,7 +220,7 @@ function ChatTab(p: { state: State }) {
         const linkedTask = message.taskId ? taskById(p.state, message.taskId) : undefined;
         const linkedProposal = message.proposalId ? proposalById(p.state, message.proposalId) : undefined;
 
-        if (primary() && message.kind === "work_summary") return <WorkReplyCard state={p.state} message={message}/>;
+        if (!direct() && message.kind === "work_summary") return <WorkReplyCard state={p.state} message={message}/>;
 
         if (message.kind === "system") {
           return <View class="items-center py-0.5">
@@ -271,7 +278,7 @@ function ChatTab(p: { state: State }) {
             style={{ boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(23, 23, 23, 0.07)" }] }}>
             <Image src={ART.coverBrief} style={{ width: "100%", height: 104, objectFit: "cover" }}/>
             <View class="p-3.5 gap-0.5">
-              <Copy size={11} bold class="text-[#2E8C86]">毕方已交付</Copy>
+              <Copy size={11} bold class="text-obf-assistant-ink">毕方已交付</Copy>
               <Copy bold size={15}>{p.state.artifacts.find(item => item.id === message.artifactId)?.title ?? "查看交付物"}</Copy>
               <Copy size={12} bold class="text-obf-link">打开阅读 ›</Copy>
             </View>
@@ -401,8 +408,13 @@ function NowSpacesTab(p: { state: State }) {
   const petQuip = signal<string | null>(null);
   const onlineDevices = () => p.state.devices.filter(d => d.online);
   const sessions = () => p.state.remoteSessions;
+  const activeTasks = () => p.state.tasks
+    .filter(task => !["completed", "cancelled"].includes(task.status))
+    .slice()
+    .sort((a, b) => TASK_PRIORITY[a.status] - TASK_PRIORITY[b.status] || b.updatedAt - a.updatedAt);
+  const artifacts = () => p.state.artifacts.slice().sort((a, b) => b.createdAt - a.createdAt);
   const currentFocusId = () => {
-    const allIds = [...sessions().map(s => s.id), ...p.state.spaces.map(sp => sp.id)];
+    const allIds = [...sessions().map(s => s.id), ...artifacts().map(a => a.id), ...p.state.spaces.map(sp => sp.id)];
     return allIds.includes(focusedCardId()) ? focusedCardId() : allIds[0];
   };
   return <Scroll class="flex-1" contentClass={isAvailable ? "pb-28" : "pb-10"}>
@@ -410,7 +422,7 @@ function NowSpacesTab(p: { state: State }) {
     <View style={{ position: "relative" }} class="pt-[env(safe-area-inset-top)]">
       <Image src={ART.heroCanvas} style={{
         position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
-        width: "100%", height: "100%", objectFit: "cover", opacity: 0.45,
+        width: "100%", height: "100%", objectFit: "cover", opacity: 0.28,
         maskImage: "linear-gradient(to bottom, black 0%, black 48%, transparent 100%)"
       }}/>
       <View class="px-5 pt-4 pb-6 gap-2" style={{ position: "relative" }}>
@@ -424,11 +436,51 @@ function NowSpacesTab(p: { state: State }) {
 
     <View class="px-5 gap-6">
       <OutingNow state={p.state}/>
+
+      {activeTasks().length ? <View class="gap-3">
+        <SectionTitle title="进行中的委托" subtitle="待你确认、等待设备或正在推进的任务"/>
+        {activeTasks().map(task =>
+          <TaskCard state={p.state} task={task} onPress={() => navigation.push({ name: "task", id: task.id })}/>
+        )}
+      </View> : null}
+
       <PersonalMemos state={p.state}/>
 
-      {/* 2. Personal Spaces, MiniApps & Artifacts (Muse Spaces + OpenBitFun GenUI) */}
+      {/* Personal Spaces, MiniApps & Artifacts */}
       <View class="gap-3">
-        <SectionTitle title="我的空间与交付" subtitle="毕方帮你沉淀的简报与轻量小工具"/>
+        <SectionTitle title="我的空间与交付" subtitle="毕方帮你沉淀的交付稿与轻量小工具"/>
+        {artifacts().map(artifact => {
+          const isFocused = currentFocusId() === artifact.id;
+          const sourceTitle = conversationById(p.state, artifact.conversationId)?.title ?? "私人对话";
+          const openArtifact = () => {
+            hopBifangToCard(artifact.id);
+            navigation.push({ name: "artifact", id: artifact.id });
+          };
+          return <View style={{ position: "relative", paddingTop: isFocused ? 54 : 0, overflow: "visible" }}>
+            {isFocused ? <View style={{ position: "absolute", top: -6, right: 22, zIndex: 10 }}>
+              <BifangSprite mood="done" size={72} hopTrigger={hopPulse() + wardrobeBounce()} interactive onPet={(q) => petQuip.set(q)}/>
+            </View> : null}
+            <View role="button" focusable onPress={() => isFocused ? openArtifact() : hopBifangToCard(artifact.id)}
+              class={`rounded-3xl bg-card overflow-hidden active:opacity-85 ${isFocused ? "border border-ring" : "border border-border"}`}
+              style={{
+                borderWidth: isFocused ? 1.5 : 1,
+                boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(23, 23, 23, 0.05)" }]
+              }}>
+              <Image src={ART.coverBrief} style={{ width: "100%", height: 104, objectFit: "cover" }}/>
+              <View class="px-5 py-4 flex-row items-center gap-3">
+                <View class="min-w-0 flex-1 gap-1">
+                  <Copy size={11} bold class="text-obf-assistant-ink">交付物 · 修订版 {artifact.revision}</Copy>
+                  <Copy bold size={16}>{artifact.title}</Copy>
+                  <Copy size={13} muted>来自「{sourceTitle}」</Copy>
+                </View>
+                <View role="button" focusable onPress={openArtifact}
+                  class="min-h-9 items-center justify-center rounded-full bg-secondary px-3.5 py-1.5">
+                  <Copy size={12} bold>阅读</Copy>
+                </View>
+              </View>
+            </View>
+          </View>;
+        })}
         {p.state.spaces.map(space => {
           const isFocused = currentFocusId() === space.id;
           const openSpace = () => {
@@ -437,6 +489,8 @@ function NowSpacesTab(p: { state: State }) {
               navigation.push({ name: "artifact", id: space.linkedArtifactId });
             } else if (space.linkedTaskId) {
               navigation.push({ name: "task", id: space.linkedTaskId });
+            } else if (conversationById(p.state, "topic-harmony")) {
+              openChat("topic-harmony");
             } else {
               openChat();
             }
@@ -446,16 +500,15 @@ function NowSpacesTab(p: { state: State }) {
               <BifangSprite mood="running" size={72} hopTrigger={hopPulse() + wardrobeBounce()} interactive onPet={(q) => petQuip.set(q)}/>
             </View> : null}
             <View role="button" focusable onPress={() => isFocused ? openSpace() : hopBifangToCard(space.id)}
-              class="rounded-3xl border border-border bg-card overflow-hidden active:opacity-85"
+              class={`rounded-3xl bg-card overflow-hidden active:opacity-85 ${isFocused ? "border border-ring" : "border border-border"}`}
               style={{
-                borderColor: isFocused ? "#2563EB" : undefined,
                 borderWidth: isFocused ? 1.5 : 1,
                 boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(23, 23, 23, 0.05)" }]
               }}>
               {space.kind === "简报" ? <Image src={ART.coverBrief} style={{ width: "100%", height: 104, objectFit: "cover" }}/> : null}
               <View class="px-5 py-4 flex-row items-center gap-3">
                 <View class="min-w-0 flex-1 gap-1">
-                  <Copy size={11} bold class="text-[#2E8C86]">{space.kind} · {space.metric}</Copy>
+                  <Copy size={11} bold class="text-obf-assistant-ink">{space.kind} · {space.metric}</Copy>
                   <Copy bold size={16}>{space.title}</Copy>
                   <Copy size={13} muted>{space.summary}</Copy>
                 </View>

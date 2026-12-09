@@ -41,15 +41,15 @@ Before reading/writing a connected host resource, show:
 
 Default to one-time, least-privilege approval. Group @mention does not authorize access.
 
-### Cloud data policy
-Before uploading sensitive user content to Cloud, disclose the data location/processing class and apply account policy. If the user or organization disallows cloud processing, do not route the task there.
+### Cloud data policy (deferred post-v1)
+When Cloud Runtime is introduced post-v1, disclose the data location/processing class before uploading sensitive user content to Cloud and apply account policy. If the user or organization disallows cloud processing, do not route the task there.
 
 ## 4. Offline and degraded onboarding
 
 - Offline before sign-in: show a retry state and explain network is required for account service.
 - Offline after sign-in: show cached conversations and drafts, mark them stale, queue only safe message sends according to the messaging contract.
-- Cloud unavailable: allow conversation where supported, show that durable tasks cannot start; never fake a running task.
-- Connected host offline: allow unrelated conversations and eligible cloud tasks; host-bound tasks wait for that resource.
+- Model/service unavailable: allow reading cached conversations and local drafts; never fake a running task or background cloud worker.
+- Connected host offline: allow unrelated conversations and eligible mobile foreground work; host-bound tasks wait for that resource.
 - Model/provider failure: retain user draft, identify the failing provider and offer retry/change provider if supported.
 
 ## 5. Notification onboarding

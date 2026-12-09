@@ -1,4 +1,4 @@
-import { Scroll, signal, View } from "nsh";
+import { keyboardFrame, Scroll, signal, View } from "nsh";
 import { Input } from "nsh/base";
 import { activeConversationId, appState, dispatch, hapticSelection } from "../store";
 import { navigation, openChat } from "../navigation";
@@ -27,9 +27,9 @@ export function TopicsScreen() {
     openChat(id);
   }
 
-  return <View class="flex-1 bg-background">
+  return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
     <PageHeader title="会话" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-3 pb-8">
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-3 pb-8">
       <View class="rounded-3xl border border-border bg-card overflow-hidden">
         {threads().map((conv, idx) => {
           const msgs = latestMessages(state(), conv.id);

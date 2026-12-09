@@ -35,7 +35,7 @@ The mobile product never needs to expose Device → Workspace → Session to par
 
 Desktop can show the same Conversation and Task using its own workspace-oriented UI. When a Task requires a desktop runtime, the shared Task points to a Connected Run and records the selected host identity. Mobile sees a human-readable resource label and status, not desktop workspace internals unless the user opens an explicit diagnostic detail.
 
-Desktop-created tasks can appear in mobile Activity if the user and Agent permissions allow it. Mobile-created cloud tasks can appear in desktop conversation history without requiring a workspace to be selected.
+Desktop-created tasks can appear in mobile Activity if the user and Agent permissions allow it. Mobile-created tasks (and future cloud tasks once Cloud Runtime ships) can appear in desktop conversation history without requiring a workspace to be selected.
 
 ## 5. Memory continuity
 

@@ -13,7 +13,7 @@ import {
 
 export type Action =
   | OutingAction
-  | { type: "consult_work"; text?: string; sourceMessageId?: string; now: number }
+  | { type: "consult_work"; text?: string; sourceMessageId?: string; conversationId?: string; now: number }
   | { type: "send_work_reply"; summaryId: string; body: string; expectedSuggestion: string; threadRevision: number; now: number }
   | { type: "send_message"; conversationId: string; authorId: string; text: string; now: number }
   | { type: "create_topic"; id: string; title: string; now: number }
@@ -127,7 +127,12 @@ function createConnectedApproval(state: State, task: Task, approvalId: string,
   const updatedTask: Task = { ...task, status: "needs_input", approvalId, updatedAt: now };
   let next: State = {
     ...state, sequence: nextSequence(state), approvals: [...state.approvals, approval],
-    tasks: state.tasks.map(item => item.id === task.id ? updatedTask : item)
+    tasks: state.tasks.map(item => item.id === task.id ? updatedTask : item),
+    remoteSessions: task.sessionId ? state.remoteSessions.map(s =>
+      s.id === task.sessionId && s.status !== "offline"
+        ? { ...s, status: "awaiting_approval" as const, linkedTaskId: task.id }
+        : s
+    ) : state.remoteSessions
   };
   next = postMessage(next, task.conversationId, "bifang",
     `需要你确认一次设备操作权限：${detail.operation} ${detail.resource}。用途：${detail.purpose}`, now, "system", { taskId: task.id }, false);
@@ -161,16 +166,19 @@ export function reduce(state: State, action: Action): State {
       if (action.sourceMessageId && (!isWorkQuestion(source) || thread?.kind !== "direct" ||
           !thread.messageIds.includes(action.sourceMessageId) || !thread.participantIds.includes("chen") ||
           !thread.participantIds.includes("user"))) return state;
+      const targetId = source ? "primary" : (action.conversationId ?? "primary");
+      const targetThread = findConversation(state, targetId);
+      if (!targetThread || targetThread.kind === "direct") return state;
       const question = source ? `帮我核对${thread!.title}问的这句：「${source.text}」` : action.text?.trim();
       if (!question) return state;
       const evidence = workEvidence(state, action.now);
       // A second tap on the same incoming message reopens its existing answer.
-      const history = latestMessages(state, "primary");
+      const history = latestMessages(state, targetId);
       const latest = history[history.length - 1];
       if (source && latest?.kind === "work_summary" &&
           latest.sourceMessageId === source.id && latest.text === evidence.summary) return state;
-      const next = postMessage(state, "primary", "user", question, action.now, "text", {}, false);
-      return postMessage(next, "primary", "bifang", evidence.summary, action.now, "work_summary",
+      const next = postMessage(state, targetId, "user", question, action.now, "text", {}, false);
+      return postMessage(next, targetId, "bifang", evidence.summary, action.now, "work_summary",
         { sessionId: workSessionId, ...(source ? { sourceMessageId: source.id } : {}) });
     }
     case "send_work_reply": {
@@ -363,7 +371,15 @@ export function reduce(state: State, action: Action): State {
       if (!approval || !task || approval.status !== "pending" || task.status !== "needs_input") return state;
       const denied: Approval = { ...approval, status: "denied", decidedAt: action.now };
       const updated: Task = { ...task, status: "cancelled", updatedAt: action.now };
-      let next: State = { ...state, approvals: state.approvals.map(item => item.id === approval.id ? denied : item) };
+      let next: State = {
+        ...state,
+        approvals: state.approvals.map(item => item.id === approval.id ? denied : item),
+        remoteSessions: task.sessionId ? state.remoteSessions.map(s =>
+          s.id === task.sessionId && s.linkedTaskId === task.id && s.status !== "offline"
+            ? { ...s, status: "idle" as const }
+            : s
+        ) : state.remoteSessions
+      };
       next = updateTask(next, updated);
       next = postMessage(next, task.conversationId, "bifang", "你拒绝了本次设备操作；任务已取消，远程会话未被修改。", action.now, "system", { taskId: task.id });
       return recordActivity(next, updated, "approval_decided", "已拒绝本次设备操作", action.now);
@@ -375,7 +391,12 @@ export function reduce(state: State, action: Action): State {
       const updated: Task = { ...task, status: "paused", updatedAt: action.now };
       const next: State = {
         ...state, tasks: state.tasks.map(item => item.id === task.id ? updated : item),
-        runs: state.runs.map(item => item.id === run.id ? { ...item, status: "paused" } : item)
+        runs: state.runs.map(item => item.id === run.id ? { ...item, status: "paused" } : item),
+        remoteSessions: task.sessionId ? state.remoteSessions.map(s =>
+          s.id === task.sessionId && s.linkedTaskId === task.id && s.status === "running"
+            ? { ...s, status: "idle" as const }
+            : s
+        ) : state.remoteSessions
       };
       return recordActivity(next, updated, "task_paused", "任务已暂停", action.now);
     }
@@ -386,7 +407,12 @@ export function reduce(state: State, action: Action): State {
       const updated: Task = { ...task, status: "running", updatedAt: action.now };
       return {
         ...state, tasks: state.tasks.map(item => item.id === task.id ? updated : item),
-        runs: state.runs.map(item => item.id === run.id ? { ...item, status: "running" } : item)
+        runs: state.runs.map(item => item.id === run.id ? { ...item, status: "running" } : item),
+        remoteSessions: task.sessionId ? state.remoteSessions.map(s =>
+          s.id === task.sessionId && s.linkedTaskId === task.id && s.status !== "offline"
+            ? { ...s, status: "running" as const }
+            : s
+        ) : state.remoteSessions
       };
     }
     case "cancel": {
@@ -399,7 +425,12 @@ export function reduce(state: State, action: Action): State {
         tasks: state.tasks.map(item => item.id === task.id ? updated : item),
         runs: run ? state.runs.map(item => item.id === run.id ? { ...item, status: "cancelled", endedAt: action.now } : item) : state.runs,
         approvals: state.approvals.map(item => item.taskId === task.id && item.status === "pending"
-          ? { ...item, status: "cancelled", decidedAt: action.now } : item)
+          ? { ...item, status: "cancelled", decidedAt: action.now } : item),
+        remoteSessions: task.sessionId ? state.remoteSessions.map(s =>
+          s.id === task.sessionId && s.linkedTaskId === task.id && s.status !== "offline"
+            ? { ...s, status: "idle" as const }
+            : s
+        ) : state.remoteSessions
       };
       return postMessage(next, task.conversationId, "bifang", "任务已取消。", action.now, "system", { taskId: task.id });
     }
@@ -429,8 +460,28 @@ export function reduce(state: State, action: Action): State {
       const devices = state.devices.map(d => d.id === device.id ? { ...d, online: action.online } : d);
       const remoteSessions = state.remoteSessions.map(s => {
         if (s.deviceId !== device.id) return s;
-        if (!action.online) return { ...s, status: "offline" as const };
-        return { ...s, status: s.linkedTaskId ? "running" as const : "idle" as const };
+        if (!action.online) {
+          return {
+            ...s,
+            statusBeforeOffline: s.status === "offline" ? s.statusBeforeOffline : s.status,
+            status: "offline" as const
+          };
+        }
+        const linked = s.linkedTaskId ? findTask(state, s.linkedTaskId) : undefined;
+        let restored: RemoteSession["status"];
+        if (linked) {
+          if (linked.status === "completed") restored = "completed";
+          else if (linked.status === "running") restored = "running";
+          else if (linked.status === "needs_input") restored = "awaiting_approval";
+          else restored = "idle";
+        } else if (s.statusBeforeOffline === "completed" || s.statusBeforeOffline === "awaiting_approval") {
+          restored = s.statusBeforeOffline;
+        } else {
+          // Reconnect never assumes an unverified host run is still active.
+          restored = "idle";
+        }
+        const { statusBeforeOffline: _discard, ...rest } = s;
+        return { ...rest, status: restored };
       });
       let next: State = {
         ...state,
@@ -532,8 +583,7 @@ export function initialState(): State {
         "检测到深色模式下输入胶囊占位符对比度偏低",
         "已准备最小修复补丁，等待确认执行并重新截图验证"
       ],
-      updatedLabel: "2 分钟前",
-      linkedTaskId: "task-mac-fix"
+      updatedLabel: "2 分钟前"
     },
     {
       id: "sess-genui",
@@ -573,7 +623,6 @@ export function initialState(): State {
     { id: "rt-3", title: "会话结束自动提炼摘要", trigger: "远程会话完成时", detail: "把长会话自动压缩成一页手机可读的交付卡片，不用打开电脑翻日志。", enabled: false }
   ];
   const spaces: SpaceItem[] = [
-    { id: "sp-brief", title: "独立手机端评审简报", kind: "简报", summary: "汇总 Personal Agent 定位、AI 代控设备原则与交互原型", metric: "进行中 · 此手机", linkedTaskId: "task-brief" },
     { id: "sp-release", title: "发版检查清单", kind: "小工具", summary: "iOS 模拟器实测、鸿蒙适配项与核心单测状态看板", metric: "4 / 5 已就绪" }
   ];
   const conversations: Conversation[] = [

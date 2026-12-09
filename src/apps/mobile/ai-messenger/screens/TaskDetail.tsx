@@ -1,4 +1,4 @@
-import { Image, Scroll, signal, View } from "nsh";
+import { Image, keyboardFrame, Scroll, signal, View } from "nsh";
 import { Input } from "nsh/base";
 import { appState, dispatch, hapticSelection, hapticSuccess } from "../store";
 import { navigation, openChat } from "../navigation";
@@ -37,7 +37,7 @@ export function TaskDetail(p: { id: string }) {
     if (!task()) return;
     dispatch({
       type: "complete", taskId: p.id, artifactId: "artifact-" + p.id, title: task()!.title + " · 交付稿",
-      body: "## 任务目标\n" + task()!.objective + "\n\n## 执行结果\n毕方已完成本次任务，并将完整结论回传到你的主对话与空间卡片中。\n\n## 下一步\n可以回到对话流继续追问或让毕方推进下一项。",
+      body: "## 任务目标\n" + task()!.objective + "\n\n## 执行结果\n毕方已完成本次任务，并将完整结论回传到来源对话与「此刻 → 我的空间与交付」中。\n\n## 下一步\n可以回到对话流继续追问或让毕方推进下一项。",
       messageId: "artifact-message-" + p.id, now: Date.now()
     });
     localBounce.set(localBounce() + 1);
@@ -49,20 +49,23 @@ export function TaskDetail(p: { id: string }) {
   const quip = quipForTaskStatus(current.status, "毕方");
   const targetName = current.effectiveTarget === "mobile" ? "此手机" : (device()?.name ?? "已连接电脑");
 
-  return <View class="flex-1 bg-background">
+  return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
     <PageHeader title="任务详情" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-3 pb-10">
-      <View class="rounded-3xl border border-border overflow-hidden" style={{ position: "relative" }}>
-        <Image src={ART.heroCanvas} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, width: "100%", height: "100%", objectFit: "cover" }}/>
-        <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(255,255,255,0.62)" }}/>
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-3 pb-10">
+      <View class="rounded-3xl border border-border bg-card overflow-hidden" style={{ position: "relative" }}>
+        <Image src={ART.heroCanvas} style={{
+          position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
+          width: "100%", height: "100%", objectFit: "cover", opacity: 0.28,
+          maskImage: "linear-gradient(to bottom, black 0%, black 60%, transparent 100%)"
+        }}/>
         <View class="p-4 flex-row items-center gap-3.5" style={{ position: "relative" }}>
           <BifangSprite mood={mood} size={86} hopTrigger={localBounce()} interactive/>
           <View class="min-w-0 flex-1 gap-1.5">
             <Status value={current.status}/>
-            <Copy bold size={20} class="text-[#162927]">{current.title}</Copy>
-            <Copy size={12} class="text-[#2C4A46]">毕方负责 · {targetName}</Copy>
-            <View class="self-start rounded-xl px-2.5 py-1" style={{ backgroundColor: "rgba(255,255,255,0.85)" }}>
-              <Copy size={11} class="text-[#2C4A46]">{quip}</Copy>
+            <Copy bold size={20}>{current.title}</Copy>
+            <Copy size={12} muted>毕方负责 · {targetName}</Copy>
+            <View class="self-start rounded-xl bg-secondary px-2.5 py-1">
+              <Copy size={11} muted>{quip}</Copy>
             </View>
           </View>
         </View>
@@ -105,7 +108,7 @@ export function TaskDetail(p: { id: string }) {
         <Image src={ART.coverBrief} style={{ width: "100%", height: 120, objectFit: "cover" }}/>
         <View class="p-4 flex-row items-center justify-between">
           <View class="gap-0.5">
-            <Copy size={11} bold class="text-[#2E8C86]">交付物已生成</Copy>
+            <Copy size={11} bold class="text-obf-assistant-ink">交付物已生成</Copy>
             <Copy bold size={16}>阅读完整交付稿</Copy>
           </View>
           <Copy size={18} class="text-obf-link">›</Copy>

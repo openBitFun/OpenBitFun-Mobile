@@ -1,4 +1,4 @@
-import { Scroll, signal, View } from "nsh";
+import { keyboardFrame, Scroll, signal, View } from "nsh";
 import { Input } from "nsh/base";
 import { appState, dispatch, hapticSelection, hapticSuccess } from "../store";
 import { navigation } from "../navigation";
@@ -35,9 +35,9 @@ export function NewTask(p: { conversationId: string }) {
     navigation.replace({ name: "task", id });
   }
 
-  return <View class="flex-1 bg-background">
+  return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
     <PageHeader title="新建任务" subtitle="明确目标交给毕方推进" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-4 pb-8">
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-4 pb-8">
       <View class="gap-2"><Copy bold>任务名称</Copy>
         <Input value={title()} onChange={({ value }) => title.set(value)} placeholder="例如：整理本周产品讨论" class="min-h-11 rounded-2xl bg-secondary px-3 text-foreground"/>
       </View>
