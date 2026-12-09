@@ -22,6 +22,7 @@ export function StudioScreen() {
   const previewMood = signal<BifangMood>("idle");
   const petMsg = signal("切换配色与质感，全 App 的毕方会立刻同步换装");
   const newMemDraft = signal("");
+  const confirmingReset = signal(false);
   const selectedMeta = () => BIFANG_COLORS.find(c => c.key === bifangColor()) ?? BIFANG_COLORS[0];
 
   function addMemory() {
@@ -148,7 +149,15 @@ export function StudioScreen() {
       </View>
 
       <View class="gap-2 pt-1">
-        <Action title="重置演示数据" onPress={() => { hapticSelection(); resetDemo(); }}/>
+        {confirmingReset() ? <View class="gap-2">
+          <Copy size={13}>重置将清除这台手机上的演示对话、记忆和跟进记录。</Copy>
+          <Action title="取消" onPress={() => confirmingReset.set(false)}/>
+          <Action title="清除并重置" destructive onPress={() => {
+            hapticSelection();
+            resetDemo();
+            confirmingReset.set(false);
+          }}/>
+        </View> : <Action title="重置演示数据" onPress={() => confirmingReset.set(true)}/>}
         <Copy muted size={12}>跨平台架构：NSH 0.8.1 原生 iOS / Android，以及 HarmonyOS（nsh-platform-harmonyos）。</Copy>
       </View>
     </Scroll>

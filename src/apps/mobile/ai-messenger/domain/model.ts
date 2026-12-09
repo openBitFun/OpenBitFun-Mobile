@@ -4,7 +4,10 @@ import type {
   Run, SpaceItem, State, Task, TaskInstruction, TaskProposal, TaskStatus
 } from "./types.ts";
 
+import { outingContact, reduceOuting, type OutingAction } from "./outings.ts";
+
 export type Action =
+  | OutingAction
   | { type: "send_message"; conversationId: string; authorId: string; text: string; now: number }
   | { type: "create_topic"; id: string; title: string; now: number }
   | { type: "propose_task"; id: string; conversationId: string; title: string; objective: string;
@@ -56,7 +59,7 @@ function postMessage(
   text: string,
   now: number,
   kind: Message["kind"],
-  refs: Pick<Message, "proposalId" | "taskId" | "artifactId" | "sessionId"> = {},
+  refs: Pick<Message, "proposalId" | "taskId" | "artifactId" | "sessionId" | "outingId"> = {},
   unread = true,
   messageId?: string
 ): State {
@@ -124,13 +127,25 @@ function createConnectedApproval(state: State, task: Task, approvalId: string,
   return recordActivity(next, updatedTask, "approval_required", `等待授权：${detail.resource}`, now);
 }
 
+function sendText(state: State, conversationId: string, authorId: string, body: string, now: number, outingId?: string): State {
+  const text = body.trim();
+  const conversation = findConversation(state, conversationId);
+  if (!text || !conversation) return state;
+  if (conversation.kind === "direct" && !conversation.participantIds.includes(authorId)) return state;
+  return postMessage(state, conversationId, authorId, text, now, "text", outingId ? { outingId } : {}, authorId !== "user");
+}
+
 export function reduce(state: State, action: Action): State {
   switch (action.type) {
-    case "send_message": {
-      const text = action.text.trim();
-      if (!text || !findConversation(state, action.conversationId)) return state;
-      return postMessage(state, action.conversationId, action.authorId, text, action.now, "text", {}, action.authorId !== "user");
-    }
+    case "start_outing":
+    case "outing_note":
+    case "remember_outing_period":
+    case "share_outing":
+    case "outing_reply":
+    case "close_outing":
+      return reduceOuting(state, action, sendText);
+    case "send_message":
+      return sendText(state, action.conversationId, action.authorId, action.text, action.now);
     case "mark_read":
       return { ...state, conversations: state.conversations.map(item =>
         item.id === action.conversationId ? { ...item, unreadCount: 0 } : item) };
@@ -145,7 +160,7 @@ export function reduce(state: State, action: Action): State {
     }
     case "propose_task": {
       const conversation = findConversation(state, action.conversationId);
-      if (!conversation || !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
+      if (!conversation || conversation.kind === "direct" || !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
           state.proposals.some(item => item.id === action.id)) return state;
       const proposal: TaskProposal = {
         id: action.id, conversationId: conversation.id, proposerAgentId: "bifang", ownerAgentId: "bifang",
@@ -249,7 +264,7 @@ export function reduce(state: State, action: Action): State {
     }
     case "delegate_task": {
       const conversation = findConversation(state, action.conversationId);
-      if (!conversation || !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
+      if (!conversation || conversation.kind === "direct" || !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
           state.tasks.some(item => item.id === action.id)) return state;
       const deviceId = action.target === "connected" ? (action.deviceId ?? state.devices[0]?.id) : action.deviceId;
       if (!targetAvailable(state, action.target, deviceId)) return state;
@@ -519,7 +534,8 @@ export function initialState(): State {
   ];
   const conversations: Conversation[] = [
     { id: "primary", title: "毕方", subtitle: "你的个人 Agent · 持续对话", kind: "primary", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 },
-    { id: "topic-harmony", title: "鸿蒙 NSH 适配", subtitle: "专题会话 · 你的毕方", kind: "topic", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 }
+    { id: "topic-harmony", title: "鸿蒙 NSH 适配", subtitle: "专题会话 · 你的毕方", kind: "topic", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 },
+    outingContact()
   ];
   return {
     agents, devices, remoteSessions, memories, routines, spaces,

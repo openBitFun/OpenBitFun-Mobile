@@ -1,4 +1,14 @@
-export type ConversationKind = "primary" | "topic";
+export type ConversationKind = "primary" | "topic" | "direct";
+export type OutingPeriod = "any" | "morning" | "afternoon" | "evening";
+
+export interface Outing {
+  id: string;
+  phase: "draft" | "shared" | "replied" | "closed";
+  period: OutingPeriod;
+  notes: string[];
+  sharedBody?: string;
+  reply?: string;
+}
 export type ExecutionTarget = "mobile" | "connected";
 export type TaskStatus =
   | "draft" | "queued" | "running" | "needs_input" | "paused"
@@ -37,7 +47,7 @@ export interface RemoteSession {
 }
 export interface MemoryItem {
   id: string;
-  scope: "偏好" | "工作" | "边界";
+  scope: "偏好" | "工作" | "边界" | "备忘";
   text: string;
   source: string;
 }
@@ -64,6 +74,7 @@ export interface Message {
   text: string;
   createdAt: number;
   proposalId?: string;
+  outingId?: string;
   taskId?: string;
   artifactId?: string;
   sessionId?: string;
@@ -176,6 +187,7 @@ export interface RuntimeAvailability {
   connectedLabel: string;
 }
 export interface State {
+  outing?: Outing;
   agents: Agent[];
   devices: ConnectedDevice[];
   remoteSessions: RemoteSession[];

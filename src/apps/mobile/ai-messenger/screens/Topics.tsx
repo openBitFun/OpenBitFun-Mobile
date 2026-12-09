@@ -21,7 +21,7 @@ export function TopicsScreen() {
   }
 
   return <View class="flex-1 bg-background">
-    <PageHeader title="对话与专题" subtitle="依然是你的同一只毕方" back={() => navigation.pop()}/>
+    <PageHeader title="会话" back={() => navigation.pop()}/>
     <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-3 pb-8">
       <View class="rounded-3xl border border-border bg-card overflow-hidden">
         {state().conversations.map((conv, idx) => {
@@ -30,15 +30,17 @@ export function TopicsScreen() {
           const active = activeConversationId() === conv.id;
           return <View role="button" focusable onPress={() => { hapticSelection(); openChat(conv.id); }}
             class={`px-4 py-3.5 flex-row items-center gap-3 active:bg-muted ${idx === state().conversations.length - 1 ? "" : "border-b border-border"} ${active ? "bg-accent" : ""}`}>
-            <BifangAvatar size={44} mood="idle"/>
+            {conv.kind === "direct" ? <View class="h-11 w-11 items-center justify-center rounded-full bg-secondary">
+              <Copy bold size={17}>林</Copy>
+            </View> : <BifangAvatar size={44} mood="idle"/>}
             <View class="min-w-0 flex-1 gap-0.5">
               <View class="flex-row items-center gap-2">
                 <Copy bold size={15} class={active ? "text-accent-foreground" : ""}>{conv.title}</Copy>
                 <View class="rounded-full bg-background px-2 py-0.5">
-                  <Copy size={10} muted>{conv.kind === "primary" ? "主对话" : "专题"}</Copy>
+                  <Copy size={10} muted>{conv.kind === "primary" ? "私人助理" : conv.kind === "direct" ? "本机演示" : "私密专题"}</Copy>
                 </View>
               </View>
-              <Copy size={12} muted>{last?.text ?? "点击开始这个专题"}</Copy>
+              <Copy size={12} muted>{last?.text ?? (conv.kind === "direct" ? "你和小林的消息" : "和毕方聊聊这件事")}</Copy>
             </View>
             <Copy size={16} muted>›</Copy>
           </View>;
@@ -46,7 +48,7 @@ export function TopicsScreen() {
       </View>
 
       <View class="gap-2">
-        <SectionTitle title="新建专题"/>
+        <SectionTitle title="和毕方开个专题"/>
         <View class="flex-row items-center gap-2">
           <View class="min-w-0 flex-1">
             <Input value={newTitle()} onChange={({ value }) => newTitle.set(value)} onSubmit={createTopic}
@@ -57,7 +59,7 @@ export function TopicsScreen() {
             <Copy size={13} bold class="text-primary-foreground">创建</Copy>
           </View>
         </View>
-        <Copy size={12} muted>专题仅按事情隔离上下文；未来接入外部 IM 联系人或团队群聊时也将自然收纳在这里。</Copy>
+        <Copy size={12} muted>专题里的内容只有你和毕方可见。</Copy>
       </View>
     </Scroll>
   </View>;

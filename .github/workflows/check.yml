@@ -26,7 +26,7 @@ jobs:
       - run: pnpm run test:miniapps
       - run: pnpm run test:brand
       - run: node --test tests/mobile-package.test.mjs
-      - run: node --experimental-strip-types --test src/apps/mobile/ai-messenger/domain/model.test.ts
+      - run: node --experimental-strip-types --test src/apps/mobile/ai-messenger/domain/*.test.ts
       - run: node --test src/apps/mobile/ai-messenger/theme/tokens.test.mjs
       - run: pnpm run test:browser
   android:
@@ -131,7 +131,7 @@ jobs:
         working-directory: src/apps/mobile/ai-messenger
       - name: Run domain and token tests
         run: |
-          node --experimental-strip-types --test domain/model.test.ts
+          node --experimental-strip-types --test domain/*.test.ts
           node --test theme/tokens.test.mjs
         working-directory: src/apps/mobile/ai-messenger
       - name: Build NSH app bundle

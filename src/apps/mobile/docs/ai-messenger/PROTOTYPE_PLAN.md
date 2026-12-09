@@ -1,56 +1,36 @@
-# NSH Prototype Plan and Acceptance
+# NSH 交互原型验收
 
-## Purpose
-A high-fidelity product prototype with deterministic local fixtures. It validates the interaction model; it is not connected to production Agent, Cloud or Connected Runtime services.
+## 第一次试用
 
-## Required end-to-end scenarios
-1. First launch → primary assistant → ordinary conversation (no task created).
-2. Assistant proposes a structured Task Proposal card inside the conversation; user reviews target/owner and confirms with one tap (or dismisses without creating a task), alongside an explicit manual "Create task" entry.
-3. Navigate away while task runs; Activity shows the same Task and latest confirmed state.
-4. Pause/resume/cancel with supported state transitions.
-5. Create an Agent DM (including any specialist such as Code Assistant) and inspect capabilities/availability.
-6. Create a group with multiple Agents; mention a member and assign one accountable owner.
-7. Connected task requests exact-scope approval; approve/deny; denial cannot start a Run.
-8. Connected host disconnect interrupts only its Run; mobile foreground work remains unaffected.
-9. Retry creates a new Run under the same Task and re-requests approval.
-10. Completion creates one Artifact and posts one result message to the originating Conversation.
-11. Open Artifact from Activity and return to the same source conversation without stacking duplicate routes.
-12. Switch light/dark appearance; all screens use canonical semantic tokens.
-13. **Deferred:** restart fixture app and restore a last-confirmed snapshot; stale states must be visibly marked once persistence is added.
+先从主页体验一次「和小林约周末看展」，再检查设备委托。两条路径共用应用外壳，各自有独立的数据和参与者。测试时使用虚构的私人原因，这样容易检查收件人到底看见了什么。
 
-## Current implementation status
+| 操作 | 应观察到的结果 |
+| --- | --- |
+| 在主对话里开始约小林看展 | 毕方开始商量周末安排。没有新建执行任务或请求设备授权。 |
+| 选下午，再补一句私人原因 | 时间建议采用下午。私人补充仍可在主对话找到。 |
+| 草稿中点「先聊别的」，说一句完全无关的事，再点「继续商量看展」 | 普通消息留在主对话，看展时段保留，新消息没有写进邀请。 |
+| 预览给小林的邀请，修改正文后取消 | 可以回到私人对话继续改；小林没有收到这条草稿。 |
+| 重新预览并确认发送 | 两人会话只出现最终确认的正文，作者是用户。用户能明确区分毕方和小林。 |
+| 在两人会话触发演示回复 | 小林的回复出现在原会话。毕方在私人主对话带回进展，「此刻」也能回到这件事。 |
+| 回到毕方确认，随后重新开始 | 点「结束本次跟进」即可收起这一轮。小林若还没给出时间，会话保留原话。若先前显式保存了时段偏好，后一次建议会沿用；在「我的毕方」忘掉后，再开始一轮恢复默认。 |
+| 等本机保存完成，关闭并重开 | 可继续已保存的看展进度，已发送的邀请与回复均保持单份。此项须在目标平台单独验收。 |
+| 让已连接的演示设备离线，再走一次看展流程 | 个人安排仍可继续。会话里用到电脑资源的工作才需要该设备。 |
 
-Implemented in the current branch: inbox with native mobile TabBar + unread/attention badges, persistent-thread interaction within the running process, in-chat structured Task Proposal confirmation cards, agent directory/profile, direct conversations (including lazy DM creation for any specialist), group creation and mentions, explicit manual task creation, shared Task/Run/Approval/Artifact state, Activity filters, scoped approval/denial, pause/resume/cancel, task instructions, connected-host interruption/retry, artifact delivery, light/dark semantic theme, and Node state/token tests.
+## 用自己的事情试一次
 
-Deferred / not implemented yet: Cloud Runtime (explicitly deferred out of v1), account sign-in/onboarding, server-backed conversation/task sync, process-death restoration, real Connected Runtime transport/file access, push notifications, and live generated-UI schema rendering. The demo fixture resets on app restart. These are integration milestones, not capabilities the prototype claims to provide.
+在私人专题里输入一句没有预设答案的想法。选择「把这句留作备忘」后，从「此刻 → 我的备忘」找回原句和来源，删除后应从列表消失。去和小林的会话检查消息边界。备忘与时段偏好分开呈现；未发送的邀请草稿只留在编辑界面。
 
-## Acceptance criteria
-- No keyword-regex task creation.
-- No dead navigation controls.
-- All visible actions have an implemented result.
-- One shared state model drives inbox, conversation, Activity and task detail.
-- Task/Run/Approval/Artifact IDs remain stable across navigation.
-- Approval and completion actions are idempotent.
-- No fake percentage progress; use milestones unless runtime provides progress.
-- No hardcoded palette in screen files; use the NSH theme generated from the canonical mobile token contract.
-- No live network calls or credentials in fixtures.
-- Every fixture-only resource state is labelled as a simulation.
-- Node unit tests cover state transitions, idempotency, offline/retry and conversation/task linking.
+## 工作场景回归
 
-## NSH 0.8.1 and HarmonyOS platform path
-NSH 0.8.1 ships native iOS and Android targets plus a web preview. For HarmonyOS and OpenHarmony (ArkUI, API 20+), use the community NSH 0.8 platform extension [`huacnlee/nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos) (`nsh add nsh-platform-harmonyos`, `nsh run --target harmonyos`, `nsh package --target harmonyos`). It requires the OpenHarmony NDK (API 20+), Rust `aarch64-unknown-linux-ohos`, and DevEco Studio / hvigor tooling.
+- 在私人聊天的「＋」显式发起任务，或者打开鸿蒙适配专题中的提案。提案由用户确认后才产生 Task。
+- 在「此刻」打开设备会话，检查资源、操作和用途。拒绝不启动执行；断开设备只中断对应运行；重试产生新的 Run 并重新申请所需授权。
+- 任务结果交回来源专题。回到个人主对话应能继续原来的安排。
 
-## Commands
-From `src/apps/mobile/ai-messenger`:
-```sh
-nsh check .
-nsh run . --target web
-node --experimental-strip-types --test domain/model.test.ts
-node --test theme/tokens.test.mjs
-nsh package . --target ios-simulator --run
-nsh run . --target android
-# After adding nsh-platform-harmonyos:
-# nsh add nsh-platform-harmonyos && nsh run . --target harmonyos
-```
+## 后续接入顺序
 
-Run on real iOS and Android devices/simulators for keyboard, safe-area, back gesture, screen reader, dynamic text and process restoration. Record build/test results in the PR; do not claim them from source inspection alone.
+1. 接入对话与记忆服务。用同一个真实用户自选的三件事评审连续补充、跨次引用和删除记忆。评审者可以随时换人、换事、改主意。
+2. 接入两个真实账号的单聊。分别验证发送、离线重试、去重回执、来信触发的私下回访，以及收件端的数据边界。
+3. 在双账号路径通过后开放群聊与专项 Agent。以一个群成员退出、一个文档被再次分享为验收场景，校验成员权限和来源归属。
+4. 需要持续跟进时接入真实运行事件，区分前台、已连接设备和手机已离线三种状态。由用户决定即时打扰还是稍后汇总。
+
+NSH 0.8.1 命令和测试入口见[原型说明](../../ai-messenger/README.md)。键盘、安全区、读屏、进程恢复和真实后台通知各自需要对应的平台实测记录。

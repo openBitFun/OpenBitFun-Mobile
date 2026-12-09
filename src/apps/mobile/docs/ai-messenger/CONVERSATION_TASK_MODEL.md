@@ -3,7 +3,9 @@
 ## 1. Entities
 
 ### Conversation
-Durable message thread with type, participants, title, context policy, unread/read cursor, revision and archive/mute state. Types: primary assistant, agent direct, group. Conversation lifetime is independent of tasks.
+The current prototype distinguishes the private primary thread, a private topic with the same Bifang, and a local demonstration of a direct conversation with a person. Each thread owns its participants, ordered messages and unread state. Specialist Agent conversations, multi-person groups, server read cursors and membership changes are later service contracts. Conversation lifetime is independent of tasks.
+
+A private plan can lead to a message for another person. The recipient sees the approved invitation text under the user's identity. Private constraints and remembered preferences stay in the source thread. The human reply stays in the direct conversation. The personal assistant can bring that reply back to the user for a private decision. This round trip does not create a Task, a Run or a device approval.
 
 ### Agent
 Stable identity, role, capabilities, availability, policy and permission requirements. The primary assistant is a special persistent participant, not a separate UI mode.
@@ -70,7 +72,7 @@ Run states: queued, starting, running, waiting_for_approval, interrupted, succee
 
 Each Run is bound to one immutable execution target. Reconnection does not resume side effects automatically. A retry increments attempt and records the previous Run outcome.
 
-## 5. Group delegation
+## 5. Group delegation (planned)
 
 - A group message can address an Agent using @mention.
 - Mention is an intent signal, not a grant of access.

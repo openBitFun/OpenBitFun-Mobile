@@ -5,12 +5,13 @@ import {
   activeConversationId, activeTab, appState, bifangColor, dispatch, focusedCardId,
   hapticSelection, hopBifangToCard, hopPulse, wardrobeBounce, type Tab
 } from "../store";
-import { navigation } from "../navigation";
+import { navigation, openChat } from "../navigation";
 import { attentionCount, deviceById, latestMessages, proposalById, taskById } from "../domain/model";
-import { ART, BIFANG_COLORS, moodFromTaskStatus, orbColorForMood, type BifangMood } from "../assets";
+import { ART, BIFANG_COLORS, orbColorForMood, type BifangMood } from "../assets";
 import { BifangSprite } from "../components/BifangCompanion";
-import { Copy, SectionTitle } from "../components/Primitives";
+import { Action, Card, Copy, SectionTitle } from "../components/Primitives";
 import { ProposalCard } from "../components/ProposalCard";
+import { focusedOutingDraft, OutingActions, OutingNow, startOuting } from "../components/Outing";
 import { TaskCard } from "../components/TaskCard";
 import type { RemoteSession, RemoteSessionStatus, State } from "../domain/types";
 
@@ -34,17 +35,6 @@ function moodFromSession(status: RemoteSessionStatus): BifangMood {
   }
 }
 
-function workspaceMood(state: State): BifangMood {
-  if (state.tasks.some(t => t.status === "needs_input") || state.remoteSessions.some(s => s.status === "awaiting_approval")) {
-    return "awaiting";
-  }
-  if (state.tasks.some(t => t.status === "running") || state.remoteSessions.some(s => s.status === "running")) {
-    return "running";
-  }
-  if (state.tasks.some(t => t.status === "completed")) return "done";
-  return "idle";
-}
-
 function StudioBadgeButton(p: { onPress: () => void }) {
   const coat = () => BIFANG_COLORS.find(c => c.key === bifangColor()) ?? BIFANG_COLORS[0];
   return <View role="button" focusable onPress={p.onPress}
@@ -56,69 +46,81 @@ function StudioBadgeButton(p: { onPress: () => void }) {
 }
 
 function ChatTab(p: { state: State }) {
-  const draft = signal("");
-  const thinking = signal(false);
+  const drafts = signal<Record<string, string>>({});
   const petQuip = signal<string | null>(null);
-  const lastUserTurn = signal<string | null>(null);
+  let scroll: import("nsh").ScrollRef | undefined;
+  let follow = true;
+  let lastThread = "";
 
-  const convId = () => activeConversationId();
-  const conversation = () => p.state.conversations.find(c => c.id === convId()) ?? p.state.conversations[0];
+  const conversation = () => p.state.conversations.find(c => c.id === activeConversationId()) ?? p.state.conversations[0];
+  const direct = () => conversation().kind === "direct";
+  const primary = () => conversation().kind === "primary";
   const messages = () => latestMessages(p.state, conversation().id);
-  const onlineDeviceCount = () => p.state.devices.filter(d => d.online).length;
-  const urgentSession = () => p.state.remoteSessions.find(s => s.status === "awaiting_approval");
+  const editingPlan = () => primary() && p.state.outing?.phase === "draft" && focusedOutingDraft() === p.state.outing.id;
+  const draftKey = () => editingPlan() ? "private-note-" + p.state.outing?.id : conversation().id;
+  const draft = () => drafts()[draftKey()] ?? "";
+
+  function latestMemoCandidate() {
+    if (direct()) return undefined;
+    const thread = messages();
+    const last = thread[thread.length - 1];
+    if (last?.authorId === "user" && last.kind === "text" && !last.outingId) return last;
+    const note = thread[thread.length - 2];
+    if (last?.authorId === "bifang" && note?.authorId === "user" && note.outingId === p.state.outing?.id &&
+        p.state.outing?.notes.includes(note.text) && !["我想约上午", "我想约下午", "我想约晚上"].includes(note.text)) return note;
+    return undefined;
+  }
+
+  function saveMemo() {
+    const message = latestMemoCandidate();
+    if (!message) return;
+    dispatch({ type: "add_memory", id: "memo-" + message.id, scope: "备忘", text: message.text, source: conversation().title + " · 你选择保留的消息" });
+  }
+
+  const memoSaved = () => p.state.memories.some(m => m.id === "memo-" + latestMemoCandidate()?.id);
+
+  function editDraft(value: string) {
+    drafts.set({ ...drafts(), [draftKey()]: value });
+  }
 
   effect(() => {
-    if (conversation().unreadCount > 0) {
-      dispatch({ type: "mark_read", conversationId: conversation().id });
+    if (lastThread !== conversation().id) {
+      lastThread = conversation().id;
+      follow = true;
     }
+    if (conversation().unreadCount > 0) dispatch({ type: "mark_read", conversationId: conversation().id });
   });
 
   function send() {
     const text = draft().trim();
     if (!text) return;
     const now = Date.now();
-    dispatch({ type: "send_message", conversationId: conversation().id, authorId: "user", text, now });
-    thinking.set(true);
-    setTimeout(() => thinking.set(false), 650);
-    dispatch({
-      type: "send_message", conversationId: conversation().id, authorId: "bifang",
-      text: "收到，我记在上下文里了。如果你想让我正式立项推进，或去操控电脑上的 OpenBitFun 会话，点下方「整理成任务提案」确认就行。",
-      now: now + 1
-    });
-    lastUserTurn.set(text);
-    draft.set("");
-  }
-
-  function proposeFromLastTurn() {
-    const text = lastUserTurn();
-    if (!text) return;
-    hapticSelection();
-    const title = text.length > 18 ? text.slice(0, 18) + "…" : text;
-    const now = Date.now();
-    dispatch({
-      type: "propose_task",
-      id: "proposal-" + now,
-      conversationId: conversation().id,
-      title,
-      objective: text,
-      suggestedTarget: "mobile",
-      deviceId: p.state.devices[0]?.id,
-      approval: {
-        resource: `${p.state.devices[0]?.name ?? "已连接电脑"} / OpenBitFun 会话`,
-        operation: "execute",
-        purpose: text,
-        ttlMs: 30 * 60 * 1000
-      },
-      now
-    });
-    lastUserTurn.set(null);
+    const id = conversation().id;
+    follow = true;
+    editDraft("");
+    if (editingPlan()) {
+      dispatch({ type: "outing_note", outingId: p.state.outing?.id, text, now });
+      return;
+    }
+    if (primary() && (!p.state.outing || p.state.outing.phase === "closed") &&
+        ["帮我约小林看展", "周末想和小林去看展", "想约小林看展"].includes(text)) {
+      startOuting(text);
+      return;
+    }
+    dispatch({ type: "send_message", conversationId: id, authorId: "user", text, now });
+    if (direct()) return;
+    if (["你好", "你好呀", "在吗", "在吗？", "嗨"].includes(text)) {
+      dispatch({ type: "send_message", conversationId: id, authorId: "bifang", text: "在呢。最近有什么想一起琢磨的？", now: now + 1 });
+      return;
+    }
+    // Unscripted text remains a message. The local prototype has no language model.
   }
 
   const subtitle = () => {
+    if (direct()) return "你和小林 · 本机演示";
     if (petQuip()) return petQuip()!;
-    if (thinking()) return "毕方思考中…";
-    if (conversation().kind === "topic") return `专题 · ${conversation().title}`;
-    return onlineDeviceCount() > 0 ? `${onlineDeviceCount()} 台设备在线 · 随时可代控` : "仅手机在线 · 独立对话";
+    if (!primary()) return "私密专题";
+    return "私人对话 · 本机演示";
   };
 
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
@@ -134,46 +136,39 @@ function ChatTab(p: { state: State }) {
           <View role="button" focusable onPress={() => navigation.push({ name: "topics" })}
             class="h-10 min-w-10 flex-row items-center justify-center gap-1.5 rounded-full bg-card border border-border px-3 active:opacity-75"
             style={{ boxShadow: [{ x: 0, y: 2, blur: 8, color: "rgba(23, 23, 23, 0.05)" }] }}>
-            <Copy size={15} bold>≡</Copy>
+            <Copy size={13} bold>会话</Copy>
             {conversation().kind === "topic" ? <Copy size={12} bold>{conversation().title.slice(0, 6)}</Copy> : null}
           </View>
 
           <View class="flex-row items-center gap-2">
-            <BifangSprite
-              mood={thinking() ? "running" : workspaceMood(p.state)}
+            {direct() ? <View class="h-12 w-12 items-center justify-center rounded-full bg-accent">
+              <Copy bold size={18} class="text-accent-foreground">林</Copy>
+            </View> : <BifangSprite
+              mood={p.state.outing?.phase === "closed" ? "done" : "idle"}
               size={48}
               hopTrigger={wardrobeBounce()}
               interactive
               onPet={(q) => { petQuip.set(q); setTimeout(() => petQuip.set(null), 2600); }}
-            />
+            />}
             <View class="gap-0.5">
-              <Copy bold size={16}>毕方</Copy>
+              <Copy bold size={16}>{direct() ? "小林" : "毕方"}</Copy>
               <Copy size={11} muted>{subtitle()}</Copy>
             </View>
           </View>
 
-          <StudioBadgeButton onPress={() => navigation.push({ name: "studio" })}/>
+          {direct() ? <View role="button" focusable onPress={() => openChat()} class="min-h-11 justify-center px-2">
+            <Copy size={13} class="text-obf-link">找毕方</Copy>
+          </View> : <StudioBadgeButton onPress={() => navigation.push({ name: "studio" })}/>}
         </View>
 
-        {/* Quiet live device-session awareness pill */}
-        {urgentSession() ? <View role="button" focusable
-          onPress={() => navigation.push({ name: "session", id: urgentSession()!.id })}
-          class="flex-row items-center gap-2 rounded-full bg-card border border-border px-3.5 py-2 active:opacity-80"
-          style={{
-            borderColor: "rgba(217, 119, 6, 0.40)",
-            boxShadow: [{ x: 0, y: 4, blur: 14, color: "rgba(217, 119, 6, 0.08)" }]
-          }}>
-          <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: "#D97706" }}/>
-          <Copy size={12} class="flex-1">
-            {deviceById(p.state, urgentSession()!.deviceId)?.name} · {urgentSession()!.title} 等你拍板
-          </Copy>
-          <Copy size={12} bold class="text-obf-link">查看 ›</Copy>
-        </View> : null}
       </View>
     </View>
 
-    {/* Pure Muse-style continuous message stream */}
-    <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass="gap-3.5 px-4 pt-2 pb-4">
+    <Scroll class="flex-1" keyboardDismissMode="interactive" ref={node => { scroll = node; }}
+      onScroll={e => { follow = e.contentSize.height - e.size.height - e.offset.y < 80; }}>
+      <View class="gap-3.5 px-4 pt-2 pb-4" onLayout={e => {
+        if (follow) scroll?.scrollTo({ y: e.bounds.size.height, animated: false });
+      }}>
       {messages().map(message => {
         const mine = message.authorId === "user";
         const linkedTask = message.taskId ? taskById(p.state, message.taskId) : undefined;
@@ -219,36 +214,37 @@ function ChatTab(p: { state: State }) {
       })}
       {!messages().length ? <View class="items-center py-10 gap-2">
         <Copy bold size={16}>{conversation().title}</Copy>
-        <Copy muted size={13}>随时发消息，需要立项或代控电脑时再确认任务。</Copy>
+        <Copy muted size={13}>{direct() ? "这是你和小林的本机演示对话。" : "只有你和毕方能看到这里的消息。"}</Copy>
       </View> : null}
-    </Scroll>
-
-    {lastUserTurn() ? <View class="px-4 pb-2">
-      <View role="button" focusable onPress={proposeFromLastTurn}
-        class="flex-row items-center justify-between rounded-2xl bg-accent px-4 py-2.5 active:opacity-80">
-        <Copy size={13} bold class="text-accent-foreground">把刚聊的内容整理成任务提案</Copy>
-        <Copy size={13} bold class="text-accent-foreground">生成卡片 ›</Copy>
+      {latestMemoCandidate() ? <View class="items-start gap-1.5">
+        {memoSaved() ? <View role="button" focusable onPress={() => activeTab.set("此刻")} class="min-h-11 justify-center px-2">
+          <Copy size={13} class="text-obf-link">已留作备忘 · 去「此刻」回看或删除 ›</Copy>
+        </View> : <Action title="把这句留作备忘" onPress={saveMemo}/>}
+        {!latestMemoCandidate()?.outingId ? <Copy size={12} muted>本机演示 · 自由输入暂未接入模型</Copy> : null}
+      </View> : null}
+      {primary() ? <OutingActions state={p.state} direct={false}/> : null}
+      {direct() ? <OutingActions state={p.state} direct={true}/> : null}
       </View>
-    </View> : null}
+    </Scroll>
 
     {/* Floating tactile composer pill */}
     <View class="px-4 pt-1" style={{ paddingBottom: isAvailable ? 12 : 10 }}>
       <View class="flex-row items-center gap-2 rounded-full bg-card border border-border pl-2 pr-1.5 py-1.5"
         style={{ boxShadow: [{ x: 0, y: 8, blur: 24, color: "rgba(23, 23, 23, 0.09)" }] }}>
-        <View role="button" focusable onPress={() => navigation.push({ name: "new_task", conversationId: conversation().id })}
+        {!direct() ? <View role="button" focusable accessibilityLabel="创建任务" onPress={() => navigation.push({ name: "new_task", conversationId: conversation().id })}
           class="h-10 w-10 items-center justify-center rounded-full bg-secondary active:opacity-70">
           <Copy size={20}>＋</Copy>
-        </View>
+        </View> : null}
         <View class="min-w-0 flex-1">
           <Input
             value={draft()}
-            onChange={({ value }) => draft.set(value)}
+            onChange={({ value }) => editDraft(value)}
             onSubmit={send}
-            placeholder="跟毕方说句话…"
+            placeholder={direct() ? "写给小林 · 本机演示" : editingPlan() ? "补充时间或私下的考虑…" : "跟毕方说句话…"}
             class="min-h-10 text-foreground"
           />
         </View>
-        <View role="button" focusable disabled={!draft().trim()} onPress={send}
+        <View role="button" focusable accessibilityLabel={direct() ? "发给小林（本机演示）" : "发给毕方"} disabled={!draft().trim()} onPress={send}
           class="h-10 w-10 items-center justify-center rounded-full bg-primary disabled:opacity-35 active:opacity-80">
           <Copy bold class="text-primary-foreground">↑</Copy>
         </View>
@@ -319,6 +315,27 @@ function SessionFocusCard(p: {
   </View>;
 }
 
+function PersonalMemos(p: { state: State }) {
+  const open = signal(false);
+  const notes = () => p.state.memories.filter(item => item.scope === "备忘");
+  return <Card class="gap-2">
+    <View role="button" focusable accessibilityState={{ expanded: open() }} onPress={() => open.set(!open())}
+      class="min-h-11 flex-row items-center justify-between">
+      <Copy bold size={16}>我的备忘</Copy>
+      <Copy size={13} class="text-obf-link">{open() ? "收起" : "回看 · " + notes().length}</Copy>
+    </View>
+    {open() && !notes().length ? <Copy size={13} muted>在私聊里选择「把这句留作备忘」，就可以在这里找到它。</Copy> : null}
+    {open() ? notes().map(note => <View class="border-t border-border pt-2 gap-1">
+      <Copy size={15}>{note.text}</Copy>
+      <View class="flex-row items-center justify-between gap-2">
+        <Copy size={12} muted>{note.source}</Copy>
+        <View role="button" focusable accessibilityLabel={"删除备忘：" + note.text} onPress={() => dispatch({ type: "forget_memory", memoryId: note.id })}
+          class="min-h-11 justify-center px-2"><Copy size={13} class="text-obf-link">删除</Copy></View>
+      </View>
+    </View>) : null}
+  </Card>;
+}
+
 function NowSpacesTab(p: { state: State }) {
   const petQuip = signal<string | null>(null);
   const onlineDevices = () => p.state.devices.filter(d => d.online);
@@ -327,14 +344,6 @@ function NowSpacesTab(p: { state: State }) {
     const allIds = [...sessions().map(s => s.id), ...p.state.spaces.map(sp => sp.id)];
     return allIds.includes(focusedCardId()) ? focusedCardId() : allIds[0];
   };
-  const focusedSession = () => sessions().find(s => s.id === currentFocusId());
-  const topLine = () => {
-    if (petQuip()) return petQuip()!;
-    if (focusedSession()) return focusedSession()!.headline;
-    return `${onlineDevices().length} 台账号设备在线，点任意卡片让毕方跳过去汇报`;
-  };
-  const topOrb = () => focusedSession() ? orbColorForMood(moodFromSession(focusedSession()!.status)) : "#2FCFD8";
-
   return <Scroll class="flex-1" contentClass={isAvailable ? "pb-28" : "pb-10"}>
     {/* Seamless feathered dawn header */}
     <View style={{ position: "relative" }} class="pt-[env(safe-area-inset-top)]">
@@ -348,27 +357,13 @@ function NowSpacesTab(p: { state: State }) {
           <Copy bold size={28}>{greetingByHour()}</Copy>
           <StudioBadgeButton onPress={() => navigation.push({ name: "studio" })}/>
         </View>
-        <View class="flex-row items-center gap-2">
-          <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: topOrb() }}/>
-          <Copy size={14} muted class="flex-1">{topLine()}</Copy>
-        </View>
+        {petQuip() ? <Copy size={14} muted>{petQuip()}</Copy> : null}
       </View>
     </View>
 
     <View class="px-5 gap-6">
-      {/* 1. Account Devices & OpenBitFun Session Awareness (AI-Delegated, NOT remote clicking) */}
-      <View class="gap-3">
-        <SectionTitle title="设备与 OpenBitFun 会话" subtitle="只读感知状态 · 随时吩咐毕方代控" action={`${onlineDevices().length} 台在线`} onAction={() => navigation.push({ name: "studio" })}/>
-        {sessions().map(session =>
-          <SessionFocusCard
-            state={p.state}
-            session={session}
-            focused={currentFocusId() === session.id}
-            onFocus={() => { petQuip.set(null); hopBifangToCard(session.id); }}
-            onInspect={() => { hopBifangToCard(session.id); navigation.push({ name: "session", id: session.id }); }}
-            onPet={(q) => petQuip.set(q)}
-          />)}
-      </View>
+      <OutingNow state={p.state}/>
+      <PersonalMemos state={p.state}/>
 
       {/* 2. Personal Spaces, MiniApps & Artifacts (Muse Spaces + OpenBitFun GenUI) */}
       <View class="gap-3">
@@ -382,7 +377,7 @@ function NowSpacesTab(p: { state: State }) {
             } else if (space.linkedTaskId) {
               navigation.push({ name: "task", id: space.linkedTaskId });
             } else {
-              activeTab.set("对话");
+              openChat();
             }
           };
           return <View style={{ position: "relative", paddingTop: isFocused ? 54 : 0, overflow: "visible" }}>
@@ -413,7 +408,20 @@ function NowSpacesTab(p: { state: State }) {
         })}
       </View>
 
-      {/* 3. Proactive Personal Agent Routines */}
+      <View class="gap-3">
+        <SectionTitle title="设备与 OpenBitFun 会话" subtitle="本机演示 · 按需查看工作站进展" action={`${onlineDevices().length} 台在线`} onAction={() => navigation.push({ name: "studio" })}/>
+        {sessions().map(session =>
+          <SessionFocusCard
+            state={p.state}
+            session={session}
+            focused={currentFocusId() === session.id}
+            onFocus={() => { petQuip.set(null); hopBifangToCard(session.id); }}
+            onInspect={() => { hopBifangToCard(session.id); navigation.push({ name: "session", id: session.id }); }}
+            onPet={(q) => petQuip.set(q)}
+          />)}
+      </View>
+
+      {/* Proactive personal routines */}
       <View class="gap-2.5">
         <SectionTitle title="自动跟进" subtitle="让毕方按习惯主动照看你的工作与设备"/>
         <View class="rounded-3xl border border-border bg-card overflow-hidden"
@@ -442,7 +450,7 @@ export function Home() {
   const state = () => appState();
   const tab = () => activeTab();
   const selectedIndex = () => TABS.indexOf(tab());
-  const attention = () => attentionCount(state());
+  const attention = () => attentionCount(state()) + (state().outing?.phase === "replied" ? 1 : 0);
 
   function switchTab(next: Tab) {
     if (next === tab()) return;

@@ -1,25 +1,45 @@
-# OpenBitFun Mobile — Personal Bifang Agent Specification
+# OpenBitFun Mobile 产品方案
 
-This directory is the canonical product and architecture specification for OpenBitFun Mobile — an independent **Personal Agent** app centered on your single **Bifang (`毕方`)** companion.
+OpenBitFun Mobile 是用户和同一只毕方长期相处、必要时找人一起办事的手机应用。打开手机就能告诉毕方一件还没想清楚的事。等到另一位参与者需要选时间、给意见或看一份结果，由用户决定分享什么。
 
-## Product thesis
-OpenBitFun Mobile combines two capabilities into one unmistakable surface:
-1. **Personal Agent Companion (Muse-class personal workflow)**: one continuous relationship with your own customizable Bifang, featuring persistent conversation, transparent Memory (inspectable & forgettable), proactive Routines, and personal Spaces / Artifacts / local GenUI & MiniApps.
-2. **Account Device & OpenBitFun Session Awareness + AI-Delegated Control**: the phone observes online devices signed into the same OpenBitFun account and the live status of OpenBitFun sessions running on those devices. Instead of turning the phone into a manual remote-control IDE, **the user inspects read-only status and instructs Bifang; Bifang observes and acts on the remote session under explicit scoped approval**.
+## 从哪一刻看得出它认识我
 
-## Information architecture (2 Primary Tabs + Avatar Studio)
-- **Tab 1 · 对话 (Chat)**: continuous conversation with your Bifang, topped by a subtle live device-awareness pill; top-left drawer manages optional focused Topic threads (and future external IM/contacts); top-right Bifang avatar opens Wardrobe, Memory, and Device settings.
-- **Tab 2 · 此刻 (Now / Awareness & Spaces)**: read-only awareness of online devices and their live OpenBitFun sessions (with one-tap "让毕方处理" AI-delegated handoff), personal Spaces & Artifacts, and toggleable proactive Routines. Your single Bifang hops interactively across focused cards here.
-- **Avatar Sheet / Studio (via top-right Bifang avatar)**: PR #4041 Bifang Wardrobe (6 official body colors × 2 finishes: 3D plush / 3D smooth × live antenna status orbs), inspectable/deletable Memory items, and connected device state.
+以周末看展为例。第一次约小林，用户说「想约在下午，上午有私事」。毕方可以据此准备两个下午的时间。只有用户选择记住，下午才成为下次约看展时的默认建议。用户能在毕方头像里的记忆页找到来源，也能让它忘掉。下次见面沿用的是生活习惯，发给小林的是一条经过用户确认的邀请。
 
-## Platform & runtime scope
-- **v1 execution classes**: Mobile foreground (`mobile`) + account-connected OpenBitFun desktop/CLI hosts (`connected`). Cloud Runtime is deferred out of v1 scope.
-- **Cross-platform UI**: NSH 0.8.1 native iOS and Android targets, plus HarmonyOS / OpenHarmony (ArkUI, API 20+) via [`huacnlee/nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos).
+| 用户正在做什么 | 毕方应该怎么做 | 谁看得到 |
+| --- | --- | --- |
+| 想法还没成形 | 在主对话里接住补充，缺一个会改变建议的条件才追问 | 用户与毕方 |
+| 这次约在下午 | 改这次的时间选项；将长期记忆留给用户决定 | 用户与毕方 |
+| 请小林选时间 | 显示收件人和完整草稿，允许编辑、取消和发送 | 发送前仅自己，发送后小林看到确认的正文 |
+| 小林回复 | 在两人会话保留原话，把需要决定的一件事带回主对话 | 回复保留在原会话，跟进提示属于自己 |
+| 隔天再打开 | 回到刚才那件事，说明在等谁、能继续做什么 | 自己 |
 
-## Documents
-- [Runtime architecture](RUNTIME_ARCHITECTURE.md)
-- [Conversation and task model](CONVERSATION_TASK_MODEL.md)
-- [Cross-device continuity](CROSS_DEVICE_CONTINUITY.md)
-- [GenUI and MiniApp integration](GENUI_INTEGRATION.md)
-- [Onboarding and permissions](ONBOARDING_AND_PERMISSION.md)
-- [Prototype implementation and review plan](PROTOTYPE_PLAN.md)
+评审关注三个实际问题。用户能否连续补两句话还接得上？小林收到的内容是否与预览逐字一致？回复到达后，用户能否在私人对话里做出下一步决定？用同一件事贯穿这三步，比增加入口数量更容易判断产品是否成立。
+
+## 手机上的入口
+
+- **对话**是日常入口。默认是私人主对话；抽屉区分私人专题和与人的消息。专题仍然是同一只毕方。人际会话清楚标出对方，用户可以自己的身份发言。
+- **此刻**优先回答「之前交代的事怎么样了」。优先展示和用户有关的跟进，再容纳空间、交付物和已连接设备。普通对话随时可用；任务、执行位置和授权在用户实际委托工作时出现。
+- **我的毕方**保留现有毕方形象、六色和两种材质。记忆可追溯、可删除。换装改变呈现；记住或忘记一条偏好会改变之后的建议。
+
+## 主助理、专项 Agent 和 IM
+
+主对话始终由毕方负责。专项 Agent 是处理具体工作的协作者；后续有独立工作成果或需要用户判断时，标明是谁完成或提出了什么。把它们放进多人群聊之前，先把人际对话做完整。
+
+IM 也有自己的入口。比如小林先来问「周六能改到四点吗」，用户应能直接回复，也应能选择这一条消息，私下找毕方商量后再答复。普通来信逐条由用户引入私人对话；已委托跟进的邀请则可按该条邀请回传回复。这个从来信发起的委托是双账号阶段的设计目标。
+
+本轮先用一个本机联系人演示私聊与人际消息之间的往返。多人群聊的设计沿用同一条边界。用户选择要分享的消息或产物、确认受众，群里的毕方只取得已分享的内容和它有权读取的群消息。私人原因、整段对话、设备授权和长期记忆各自留在原作用域。群内的 @ 只确定听众；外部操作仍需按具体资源授权。真人身份、投递回执、成员变更和多端消息同步属于后续接入工作。
+
+## 执行范围
+
+手机前台承接私聊、个人计划、记忆和本机消息演示。需要访问工作区或执行命令时，毕方使用用户批准的已连接 OpenBitFun 桌面或 CLI。设备会话保留在「此刻」，用户仍可检查、授权、拒绝和重试。v1 的两类执行位置为手机和已连接设备；云端常驻执行留待后续。本机脚本回访用于评审交互，真实异步回访需要可验证的事件来源。
+
+## 文档与原型
+
+- [原型启动与试用路径](../../ai-messenger/README.md)
+- [本轮验收与接入顺序](PROTOTYPE_PLAN.md)
+- [对话与任务对象](CONVERSATION_TASK_MODEL.md)
+- [运行时设计](RUNTIME_ARCHITECTURE.md)
+- [跨设备连续性](CROSS_DEVICE_CONTINUITY.md)
+- [GenUI 与 MiniApp](GENUI_INTEGRATION.md)
+- [引导与授权](ONBOARDING_AND_PERMISSION.md)

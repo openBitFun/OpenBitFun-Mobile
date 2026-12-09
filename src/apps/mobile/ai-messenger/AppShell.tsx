@@ -9,6 +9,8 @@ import { SessionInspector } from "./screens/SessionInspector";
 import { NewTask } from "./screens/NewTask";
 import { TaskDetail } from "./screens/TaskDetail";
 import { ArtifactScreen } from "./screens/Artifact";
+import { archiveNotice, archiveReady } from "./store";
+import { Copy } from "./components/Primitives";
 
 function Page(p: { route: Route }) {
   switch (p.route.name) {
@@ -24,7 +26,10 @@ function Page(p: { route: Route }) {
 
 export default function AppShell() {
   return <View class="flex-1 bg-background">
-    <NavStack state={navigation} style={{ flex: 1 }}>
+    {archiveNotice() ? <View class="pt-[env(safe-area-inset-top)] px-4 pb-2 bg-obf-warning">
+      <Copy size={13} class="text-obf-warning-ink">{archiveNotice()}</Copy>
+    </View> : null}
+    {archiveReady() ? <NavStack state={navigation} style={{ flex: 1 }}>
       {(route) => {
         const bleedTop = route.name === "home";
         const padBottom = route.name !== "home" || !isAvailable;
@@ -34,6 +39,8 @@ export default function AppShell() {
           </View>
         </NavPage>;
       }}
-    </NavStack>
+    </NavStack> : <View class="flex-1 items-center justify-center">
+      <Copy size={14} muted>正在打开本机对话…</Copy>
+    </View>}
   </View>;
 }

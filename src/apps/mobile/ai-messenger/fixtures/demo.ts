@@ -4,23 +4,21 @@ export function createDemoState(now = Date.now()) {
   let state = initialState();
   const base = now - 12 * 60 * 1000;
 
-  // Proactive message from Bifang noticing a session stuck on your signed-in MacBook Pro
   state = reduce(state, {
     type: "send_message", conversationId: "primary", authorId: "bifang",
-    text: "早安！我感知到你公司 MacBook Pro 上的「iOS 截图回归修复」会话刚跑完测试，发现 1 处深色对比度回归。需要我替你打补丁并重跑截图校验吗？",
-    now: base
+    text: "今天想一起琢磨什么？", now: base
   });
+
+  // Keep the device examples in a work topic so the first conversation is personal.
   state = reduce(state, {
-    type: "send_message", conversationId: "primary", authorId: "user",
-    text: "好，你直接帮我修完并验证一下，顺便把下午要评审的手机端定位整理成一页简报。",
-    now: base + 20_000
+    type: "create_topic", id: "topic-review", title: "手机端评审", now: base
   });
   state = reduce(state, {
     type: "delegate_task",
     id: "task-mac-fix",
     runId: "run-mac-unused",
     approvalId: "approval-mac-1",
-    conversationId: "primary",
+    conversationId: "topic-review",
     title: "代控修复 MacBook 截图回归",
     objective: "让毕方操作公司 MacBook Pro 上的 OpenBitFun 会话应用深色对比度补丁并重跑验证",
     target: "connected",
@@ -39,7 +37,7 @@ export function createDemoState(now = Date.now()) {
     id: "task-brief",
     runId: "run-brief-1",
     approvalId: "unused-brief",
-    conversationId: "primary",
+    conversationId: "topic-review",
     title: "独立手机端评审简报",
     objective: "汇总 Personal Agent 定位、AI 代控远程会话原则与毕方多状态体验",
     target: "mobile",
@@ -72,5 +70,5 @@ export function createDemoState(now = Date.now()) {
   state = reduce(state, { type: "mark_read", conversationId: "primary" });
   state = reduce(state, { type: "mark_read", conversationId: "topic-harmony" });
 
-  return state;
+  return reduce(state, { type: "mark_read", conversationId: "topic-review" });
 }
