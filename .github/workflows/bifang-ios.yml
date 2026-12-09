@@ -34,6 +34,7 @@ jobs:
           xcrun simctl bootstatus "$sim_id" -b
           mkdir -p .nsh/review
       - name: Install and launch the standalone app
+        id: install_app
         run: |
           nsh package App.tsx --target ios-simulator --device "$BIFANG_SIM_ID" --run
           bundle=$(xcrun simctl get_app_container "$BIFANG_SIM_ID" com.openbitfun.messenger.prototype app)
@@ -41,6 +42,7 @@ jobs:
       - name: Exercise the chat on UIKit
         run: nsh test App.ios.test.tsx --target ios --device "$BIFANG_SIM_ID"
       - name: Check the saved outing and wardrobe after a process restart
+        if: ${{ !cancelled() && steps.install_app.outcome == 'success' }}
         run: |
           url=https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.3.0/maestro.zip
           curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/maestro.zip"

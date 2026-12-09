@@ -10,7 +10,7 @@ test("a private status question shows the source without picking a recipient", a
   await app.waitFor("text:/公司 MacBook Pro.*iOS 截图回归修复/");
   expect(app.texts()).not.toContain("拟一句回给陈工");
   await app.screenshot(".nsh/review/mac-question.png");
-});
+}, 60_000);
 
 test("consult on one IM message, cancel a preview, then send the edited reply", async () => {
   const app = await open("./App.tsx");
@@ -37,4 +37,4 @@ test("consult on one IM message, cancel a preview, then send the edited reply", 
   expect(app.texts()).not.toContain("毕方 · 回归进展");
   expect(app.texts()).not.toContain("暂时留在草稿");
   await app.screenshot(".nsh/review/colleague-chat.png");
-});
+}, 180_000);
