@@ -1,15 +1,18 @@
-import { effect, keyboardFrame, Scroll, signal, View } from "nsh";
+import { effect, Image, keyboardFrame, Scroll, signal, View } from "nsh";
 import { Input } from "nsh/base";
-import { appState, dispatch, hapticSelection } from "../store";
+import { appState, dispatch, hapticSelection, hopBifangToTask } from "../store";
 import { navigation } from "../navigation";
 import { agentById, latestMessages, proposalById, taskById } from "../domain/model";
-import { Avatar, Copy, PageHeader } from "../components/Primitives";
+import { ART, moodFromTaskStatus } from "../assets";
+import { BifangAvatar } from "../components/BifangCompanion";
+import { Copy, PageHeader } from "../components/Primitives";
 import { ProposalCard } from "../components/ProposalCard";
 import { TaskCard } from "../components/TaskCard";
 
 export function Conversation(p: { id: string }) {
   const draft = signal("");
   const showMentions = signal(false);
+  const thinking = signal(false);
   const lastUserTurn = signal<{ text: string; ownerId: string } | null>(null);
   const state = () => appState();
   const conversation = () => state().conversations.find(item => item.id === p.id);
@@ -34,11 +37,13 @@ export function Conversation(p: { id: string }) {
     const responderId = group() ? mentioned?.id ?? "assistant" : dmAgentId();
     const now = Date.now();
     dispatch({ type: "send_message", conversationId: p.id, authorId: "user", text, now });
+    thinking.set(true);
+    setTimeout(() => thinking.set(false), 700);
     dispatch({
       type: "send_message", conversationId: p.id, authorId: responderId,
       text: group()
         ? mentioned
-          ? `收到你的想法。如果希望我正式推进这件事，可以点下方「整理成任务提案」确认目标和执行位置。`
+          ? `收到你的想法！如果希望我正式推进这件事，可以点下方「整理成任务提案」确认目标和执行位置。`
           : "我记下了这条讨论。需要分工交付时，可以整理成任务提案或点「＋」直接建任务。"
         : "收到，我会沿着这段对话继续跟进。如果想让我正式落地交付，可以点下方「整理成任务提案」一键确认。",
       now: now + 1
@@ -79,11 +84,13 @@ export function Conversation(p: { id: string }) {
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
     <PageHeader
       title={conversation()?.title ?? "会话"}
-      subtitle={group() ? `项目协作 · ${members().length} 位助理` : "持续对话"}
+      subtitle={thinking() ? "毕方思考中…" : (group() ? `项目协作 · ${members().length} 位毛绒助理` : "持续对话 · 随时接着聊")}
       back={() => navigation.pop()}
       action={group()
-        ? <View role="button" focusable onPress={() => navigation.push({ name: "agents" })} class="min-h-11 justify-center px-2"><Copy size={13} class="text-obf-link">查看助理</Copy></View>
-        : <View role="button" focusable onPress={() => navigation.push({ name: "agent", id: dmAgentId() })} class="min-h-11 justify-center px-2"><Copy size={13} class="text-obf-link">助理资料</Copy></View>}
+        ? <View role="button" focusable onPress={() => navigation.push({ name: "agents" })} class="min-h-10 justify-center rounded-full bg-secondary px-3"><Copy size={12} bold class="text-obf-link">助理成员</Copy></View>
+        : <View role="button" focusable onPress={() => navigation.push({ name: "agent", id: dmAgentId() })} class="items-center justify-center">
+            <BifangAvatar id={dmAgentId()} size={38} state={state()} mood={thinking() ? "thinking" : "idle"} showOrb/>
+          </View>}
     />
     <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-4">
       <View class="self-center rounded-full bg-muted px-3 py-1"><Copy size={11} muted>以下为本地演示会话</Copy></View>
@@ -95,10 +102,10 @@ export function Conversation(p: { id: string }) {
 
         if (message.kind === "system") {
           return <View class="items-center gap-1.5 py-0.5">
-            <View class="max-w-[92%] rounded-xl bg-muted px-3.5 py-2 gap-1">
+            <View class="max-w-[92%] rounded-2xl bg-muted px-3.5 py-2 gap-1">
               <Copy size={12} muted>{message.text}</Copy>
-              {linkedTask ? <View role="button" focusable onPress={() => navigation.push({ name: "task", id: linkedTask.id })} class="self-start pt-0.5">
-                <Copy size={12} class="text-obf-link">查看任务「{linkedTask.title}」 ›</Copy>
+              {linkedTask ? <View role="button" focusable onPress={() => { hopBifangToTask(linkedTask.id); navigation.push({ name: "task", id: linkedTask.id }); }} class="self-start pt-0.5">
+                <Copy size={12} bold class="text-obf-link">查看任务「{linkedTask.title}」 ›</Copy>
               </View> : null}
             </View>
           </View>;
@@ -106,46 +113,59 @@ export function Conversation(p: { id: string }) {
 
         return <View class={mine ? "items-end gap-1.5" : "items-start gap-1.5"}>
           {!mine
-            ? <View class="flex-row items-center gap-2"><Avatar id={message.authorId} size={24} state={state()}/><Copy muted size={12}>{author?.name ?? "系统"}</Copy></View>
+            ? <View class="flex-row items-center gap-2"><BifangAvatar id={message.authorId} size={28} state={state()} mood={linkedTask ? moodFromTaskStatus(linkedTask.status) : "idle"}/><Copy muted size={12}>{author?.name ?? "系统"}</Copy></View>
             : <Copy muted size={11}>我</Copy>}
-          <View class={`max-w-[88%] rounded-2xl px-3.5 py-3 ${mine ? "bg-accent" : "bg-secondary"}`}>
+          <View class={`max-w-[88%] rounded-2xl px-4 py-3 ${mine ? "bg-accent" : "bg-card border border-border"}`}
+            style={{ boxShadow: [{ x: 0, y: 3, blur: 10, color: "rgba(23, 23, 23, 0.04)" }] }}>
             <Copy class={mine ? "text-accent-foreground" : ""}>{message.text}</Copy>
           </View>
           {message.kind === "proposal" && linkedProposal ? <ProposalCard state={state()} proposal={linkedProposal}/> : null}
-          {message.kind === "task" && linkedTask ? <View class="w-full max-w-[360px]"><TaskCard state={state()} task={linkedTask} onPress={() => navigation.push({ name: "task", id: linkedTask.id })}/></View> : null}
+          {message.kind === "task" && linkedTask ? <View class="w-full max-w-[360px]">
+            <TaskCard state={state()} task={linkedTask} onPress={() => { hopBifangToTask(linkedTask.id); navigation.push({ name: "task", id: linkedTask.id }); }}/>
+          </View> : null}
           {message.kind === "artifact" && message.artifactId ? <View role="button" focusable onPress={() => navigation.push({ name: "artifact", id: message.artifactId! })}
-            class="w-full max-w-[360px] rounded-2xl border border-border bg-card p-3.5 gap-1.5 active:bg-muted">
-            <Copy muted size={12}>任务交付物</Copy>
-            <Copy bold size={15}>{state().artifacts.find(item => item.id === message.artifactId)?.title ?? "查看交付物"}</Copy>
-            <Copy size={13} class="text-obf-link">打开文稿 ›</Copy>
+            class="w-full max-w-[360px] rounded-3xl border border-border bg-card overflow-hidden active:opacity-85"
+            style={{ boxShadow: [{ x: 0, y: 8, blur: 20, color: "rgba(23, 23, 23, 0.08)" }] }}>
+            <Image src={ART.coverBrief} style={{ width: "100%", height: 108, objectFit: "cover" }}/>
+            <View class="p-3.5 gap-1">
+              <Copy size={11} bold class="text-[#2E8C86]">任务交付物已送达</Copy>
+              <Copy bold size={15}>{state().artifacts.find(item => item.id === message.artifactId)?.title ?? "查看交付物"}</Copy>
+              <Copy size={13} bold class="text-obf-link">打开阅读 ›</Copy>
+            </View>
           </View> : null}
         </View>;
       })}
-      {!messages().length ? <View class="rounded-2xl bg-secondary p-4"><Copy muted>从这里开始一段持续对话。普通消息不会自动创建任务。</Copy></View> : null}
+      {!messages().length ? <View class="rounded-3xl bg-secondary p-5 items-center gap-2">
+        <BifangAvatar id={group() ? "group" : dmAgentId()} size={64} state={state()} mood="idle"/>
+        <Copy muted size={13}>从这里开始一段持续对话。普通消息不会自动创建任务。</Copy>
+      </View> : null}
     </Scroll>
     {lastUserTurn() ? <View class="border-t border-border bg-background px-3 py-2">
       <View role="button" focusable onPress={proposeFromLastTurn}
-        class="flex-row items-center justify-between rounded-xl bg-accent px-3.5 py-2.5 active:opacity-80">
+        class="flex-row items-center justify-between rounded-2xl bg-accent px-4 py-2.5 active:opacity-80">
         <Copy size={13} bold class="text-accent-foreground">把刚聊的内容整理成任务提案</Copy>
-        <Copy size={13} class="text-accent-foreground">生成卡片 ›</Copy>
+        <Copy size={13} bold class="text-accent-foreground">生成卡片 ›</Copy>
       </View>
     </View> : null}
     {group() && showMentions() ? <Scroll horizontal class="max-h-14 border-t border-border" contentClass="flex-row items-center gap-2 px-3">
       {members().map(id => <View role="button" focusable onPress={() => { draft.set(draft() + "@" + (agentById(state(), id)?.name ?? id) + " "); showMentions.set(false); }}
-        class="rounded-full bg-secondary px-3 py-2"><Copy size={12}>@{agentById(state(), id)?.name ?? id}</Copy></View>)}
+        class="flex-row items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5">
+        <BifangAvatar id={id} size={22} state={state()}/>
+        <Copy size={12}>@{agentById(state(), id)?.name ?? id}</Copy>
+      </View>)}
     </Scroll> : null}
-    <View class="border-t border-border px-3 py-2 gap-1.5">
+    <View class="border-t border-border px-3 py-2 gap-1.5 bg-background">
       <View class="flex-row items-center gap-2">
         <View role="button" focusable onPress={() => navigation.push({ name: "new_task", conversationId: p.id })}
-          class="h-11 w-11 items-center justify-center rounded-xl bg-secondary active:opacity-70"><Copy size={20}>＋</Copy></View>
+          class="h-11 w-11 items-center justify-center rounded-2xl bg-secondary active:opacity-70"><Copy size={20}>＋</Copy></View>
         {group() ? <View role="button" focusable onPress={() => showMentions.set(!showMentions())}
-          class="h-11 w-10 items-center justify-center rounded-xl bg-secondary active:opacity-70"><Copy bold>@</Copy></View> : null}
+          class="h-11 w-10 items-center justify-center rounded-2xl bg-secondary active:opacity-70"><Copy bold>@</Copy></View> : null}
         <View class="min-w-0 flex-1">
           <Input value={draft()} onChange={({ value }) => draft.set(value)} onSubmit={send}
-            placeholder="发消息…" class="min-h-11 rounded-xl bg-secondary px-3 text-foreground"/>
+            placeholder="发消息给毕方…" class="min-h-11 rounded-2xl bg-secondary px-3.5 text-foreground"/>
         </View>
         <View role="button" focusable disabled={!draft().trim()} onPress={send}
-          class="h-11 w-11 items-center justify-center rounded-xl bg-primary disabled:opacity-40 active:opacity-80">
+          class="h-11 w-11 items-center justify-center rounded-2xl bg-primary disabled:opacity-40 active:opacity-80">
           <Copy bold class="text-primary-foreground">↑</Copy>
         </View>
       </View>
