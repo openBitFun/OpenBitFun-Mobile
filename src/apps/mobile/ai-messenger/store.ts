@@ -2,7 +2,7 @@ import { signal, Storage } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
 import { reduce, type Action } from "./domain/model.ts";
 import type { State } from "./domain/types.ts";
-import type { BifangColor, BifangFinish } from "./assets";
+import { defaultWardrobe, type BifangColor, type BifangFinish } from "./domain/appearance";
 import { createDemoState } from "./fixtures/demo";
 import { personalArchive } from "./domain/personal-storage";
 
@@ -16,13 +16,17 @@ export const archiveNotice = signal<string | null>(null);
 export const focusedCardId = signal<string>("sess-mobile-ui");
 export const hopPulse = signal<number>(0);
 
-export const bifangColor = signal<BifangColor>("bifang");
-export const bifangFinish = signal<BifangFinish>("plush");
+const wardrobe = signal(defaultWardrobe);
+export const bifangColor = () => wardrobe().color;
+export const bifangFinish = () => wardrobe().finish;
 export const wardrobeBounce = signal<number>(0);
 
 const archive = personalArchive(Storage, message => archiveNotice.set(message));
 void archive.load().then(saved => {
-  if (saved) appState.set(saved);
+  if (saved) {
+    wardrobe.set(saved.appearance);
+    appState.set(saved.state);
+  }
   archiveReady.set(true);
 });
 
@@ -31,18 +35,22 @@ export function dispatch(action: Action) {
   const previous = appState();
   const next = reduce(previous, action);
   if (next === previous) return;
-  void archive.save(next);
+  void archive.save(next, wardrobe());
   appState.set(next);
 }
 
 export function setBifangColor(color: BifangColor) {
-  bifangColor.set(color);
+  if (!archiveReady() || bifangColor() === color) return;
+  wardrobe.set({ ...wardrobe(), color });
+  void archive.save(appState(), wardrobe());
   wardrobeBounce.set(wardrobeBounce() + 1);
   if (isAvailable) Haptics.impact("light");
 }
 
 export function setBifangFinish(finish: BifangFinish) {
-  bifangFinish.set(finish);
+  if (!archiveReady() || bifangFinish() === finish) return;
+  wardrobe.set({ ...wardrobe(), finish });
+  void archive.save(appState(), wardrobe());
   wardrobeBounce.set(wardrobeBounce() + 1);
   if (isAvailable) Haptics.selection();
 }
@@ -55,6 +63,7 @@ export function hopBifangToCard(cardId: string) {
 
 export function resetDemo() {
   const fresh = createDemoState();
+  wardrobe.set(defaultWardrobe);
   void archive.reset(fresh);
   appState.set(fresh);
   activeConversationId.set("primary");

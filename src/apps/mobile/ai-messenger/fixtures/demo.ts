@@ -1,4 +1,4 @@
-import { initialState, reduce } from "../domain/model.ts";
+import { ensureWorkExample, initialState, reduce } from "../domain/model.ts";
 
 export function createDemoState(now = Date.now()) {
   let state = initialState();
@@ -70,5 +70,6 @@ export function createDemoState(now = Date.now()) {
   state = reduce(state, { type: "mark_read", conversationId: "primary" });
   state = reduce(state, { type: "mark_read", conversationId: "topic-harmony" });
 
-  return reduce(state, { type: "mark_read", conversationId: "topic-review" });
+  state = reduce(state, { type: "mark_read", conversationId: "topic-review" });
+  return ensureWorkExample(state, base + 150_000);
 }

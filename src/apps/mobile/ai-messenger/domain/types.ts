@@ -75,10 +75,12 @@ export interface Message {
   createdAt: number;
   proposalId?: string;
   outingId?: string;
+  sourceMessageId?: string;
+  replyToId?: string;
   taskId?: string;
   artifactId?: string;
   sessionId?: string;
-  kind: "text" | "proposal" | "task" | "artifact" | "system";
+  kind: "text" | "proposal" | "task" | "artifact" | "system" | "work_summary";
 }
 export interface Conversation {
   id: string;

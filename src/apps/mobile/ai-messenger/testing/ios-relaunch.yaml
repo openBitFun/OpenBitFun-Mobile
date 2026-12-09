@@ -1,0 +1,18 @@
+appId: com.openbitfun.messenger.prototype
+---
+- launchApp
+- tapOn: "帮我约小林看展"
+- tapOn: "下午"
+- tapOn:
+    id: "open-bifang-studio"
+- tapOn:
+    id: "wardrobe-color-orange"
+- tapOn:
+    id: "wardrobe-finish-smooth"
+- assertVisible: "暖橙 · 3D 光滑"
+- stopApp
+- launchApp
+- assertVisible: "继续商量看展"
+- tapOn:
+    id: "open-bifang-studio"
+- assertVisible: "暖橙 · 3D 光滑"

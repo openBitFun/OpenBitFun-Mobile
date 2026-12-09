@@ -6,8 +6,15 @@ import type {
 
 import { outingContact, reduceOuting, type OutingAction } from "./outings.ts";
 
+import {
+  isWorkQuestion, workContact, workConversationId, workEvidence, workQuestionId,
+  workQuestionText, workReplyContext, workSessionId
+} from "./work-reply.ts";
+
 export type Action =
   | OutingAction
+  | { type: "consult_work"; text?: string; sourceMessageId?: string; now: number }
+  | { type: "send_work_reply"; summaryId: string; body: string; expectedSuggestion: string; threadRevision: number; now: number }
   | { type: "send_message"; conversationId: string; authorId: string; text: string; now: number }
   | { type: "create_topic"; id: string; title: string; now: number }
   | { type: "propose_task"; id: string; conversationId: string; title: string; objective: string;
@@ -59,7 +66,7 @@ function postMessage(
   text: string,
   now: number,
   kind: Message["kind"],
-  refs: Pick<Message, "proposalId" | "taskId" | "artifactId" | "sessionId" | "outingId"> = {},
+  refs: Pick<Message, "proposalId" | "taskId" | "artifactId" | "sessionId" | "outingId" | "sourceMessageId" | "replyToId"> = {},
   unread = true,
   messageId?: string
 ): State {
@@ -135,8 +142,45 @@ function sendText(state: State, conversationId: string, authorId: string, body: 
   return postMessage(state, conversationId, authorId, text, now, "text", outingId ? { outingId } : {}, authorId !== "user");
 }
 
+// Add the new example to a first launch or a persisted pre-example snapshot.
+// Stable IDs keep repeated launches from inserting or marking it unread twice.
+export function ensureWorkExample(state: State, now = Date.now()): State {
+  const existing = findConversation(state, workConversationId);
+  if (existing && (existing.kind !== "direct" || !existing.participantIds.includes("chen") ||
+      !existing.participantIds.includes("user"))) return state;
+  if (state.messages.some(item => item.id === workQuestionId)) return state;
+  const next = existing ? state : { ...state, conversations: [...state.conversations, workContact()] };
+  return postMessage(next, workConversationId, "chen", workQuestionText, now, "text", {}, true, workQuestionId);
+}
+
 export function reduce(state: State, action: Action): State {
   switch (action.type) {
+    case "consult_work": {
+      const source = action.sourceMessageId ? state.messages.find(item => item.id === action.sourceMessageId) : undefined;
+      const thread = source && findConversation(state, source.conversationId);
+      if (action.sourceMessageId && (!isWorkQuestion(source) || thread?.kind !== "direct" ||
+          !thread.messageIds.includes(action.sourceMessageId) || !thread.participantIds.includes("chen") ||
+          !thread.participantIds.includes("user"))) return state;
+      const question = source ? `帮我核对${thread!.title}问的这句：「${source.text}」` : action.text?.trim();
+      if (!question) return state;
+      const evidence = workEvidence(state, action.now);
+      // A second tap on the same incoming message reopens its existing answer.
+      const history = latestMessages(state, "primary");
+      const latest = history[history.length - 1];
+      if (source && latest?.kind === "work_summary" &&
+          latest.sourceMessageId === source.id && latest.text === evidence.summary) return state;
+      const next = postMessage(state, "primary", "user", question, action.now, "text", {}, false);
+      return postMessage(next, "primary", "bifang", evidence.summary, action.now, "work_summary",
+        { sessionId: workSessionId, ...(source ? { sourceMessageId: source.id } : {}) });
+    }
+    case "send_work_reply": {
+      const summary = state.messages.find(item => item.id === action.summaryId);
+      const context = summary && workReplyContext(state, summary);
+      if (!context || context.sent || !action.body.trim() || context.thread.revision !== action.threadRevision ||
+          action.expectedSuggestion !== workEvidence(state, action.now).reply) return state;
+      return postMessage(state, context.thread.id, "user", action.body, action.now, "text",
+        { replyToId: context.source.id }, false);
+    }
     case "start_outing":
     case "outing_note":
     case "remember_outing_period":

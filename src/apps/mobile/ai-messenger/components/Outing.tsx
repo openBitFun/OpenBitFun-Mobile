@@ -47,8 +47,11 @@ export function OutingActions(p: { state: State; direct: boolean }) {
   </View>;
 
   return <View class="gap-2">
-    {!outing() || outing()?.phase === "closed" ? <Action
-      title={outing() ? "再约一次看展" : "帮我约小林看展"} onPress={() => startOuting()}/> : null}
+    {!outing() && !p.state.messages.some(message => message.conversationId === "primary" && message.authorId === "user")
+      ? <View role="button" focusable onPress={() => startOuting()}
+          class="self-start min-h-10 justify-center rounded-full border border-border bg-background px-3">
+          <Copy size={13} class="text-obf-link">帮我约小林看展</Copy>
+        </View> : null}
 
     {outing()?.phase === "draft" && !focused() ? <Action title="继续商量看展" onPress={() =>
       focusedOutingDraft.set(outing()?.id ?? null)}/> : null}
@@ -114,8 +117,8 @@ export function OutingNow(p: { state: State }) {
       case "draft": return "继续和毕方商量";
       case "shared": return "打开与小林的消息";
       case "replied": return "回到毕方确认回复";
-      case "closed": return "回看对话";
-      default: return "去找毕方";
+      case "closed": return "再约一次看展";
+      default: return "和毕方约一次看展";
     }
   };
   return <Card class="gap-2">
@@ -124,6 +127,7 @@ export function OutingNow(p: { state: State }) {
     {outing()?.reply ? <Copy size={14} muted>{outing()?.reply}</Copy> : null}
     <Action title={action()} onPress={() => {
       const current = outing();
+      if (!current || current.phase === "closed") startOuting();
       if (current?.phase === "draft") focusedOutingDraft.set(current.id);
       openChat(current?.phase === "shared" ? outingConversationId : "primary");
     }}/>

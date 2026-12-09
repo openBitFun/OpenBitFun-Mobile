@@ -24,6 +24,7 @@ export function StudioScreen() {
   const newMemDraft = signal("");
   const confirmingReset = signal(false);
   const selectedMeta = () => BIFANG_COLORS.find(c => c.key === bifangColor()) ?? BIFANG_COLORS[0];
+  const currentLook = () => selectedMeta().name + " · " + (bifangFinish() === "plush" ? "3D 毛绒" : "3D 光滑");
 
   function addMemory() {
     const text = newMemDraft().trim();
@@ -50,9 +51,9 @@ export function StudioScreen() {
               interactive
               onPet={(q) => petMsg.set(q)}
             />
-            <Copy bold size={20} class="text-[#162927]">
-              {selectedMeta().name} · {bifangFinish() === "plush" ? "3D 毛绒" : "3D 光滑"}
-            </Copy>
+            <View accessible accessibilityLabel={currentLook()} testID="wardrobe-current">
+              <Copy bold size={20} class="text-[#162927]">{currentLook()}</Copy>
+            </View>
             <Copy size={12} class="text-[#2C4A46]">{petMsg()}</Copy>
           </View>
         </View>
@@ -60,7 +61,7 @@ export function StudioScreen() {
         <View class="p-4 gap-4">
           <View class="flex-row gap-2">
             {(["plush", "smooth"] as const).map(item =>
-              <View role="radio" focusable accessibilityState={{ checked: bifangFinish() === item }}
+              <View role="radio" focusable testID={"wardrobe-finish-" + item} accessibilityState={{ checked: bifangFinish() === item }}
                 onPress={() => setBifangFinish(item)}
                 class={`flex-1 min-h-10 items-center justify-center rounded-2xl px-3 py-2 ${bifangFinish() === item ? "bg-primary" : "bg-secondary"}`}>
                 <Copy size={13} bold class={bifangFinish() === item ? "text-primary-foreground" : ""}>
@@ -72,7 +73,7 @@ export function StudioScreen() {
           <View class="flex-row flex-wrap gap-2">
             {BIFANG_COLORS.map(opt => {
               const active = bifangColor() === opt.key;
-              return <View role="radio" focusable accessibilityState={{ checked: active }}
+              return <View role="radio" focusable testID={"wardrobe-color-" + opt.key} accessibilityState={{ checked: active }}
                 onPress={() => setBifangColor(opt.key)}
                 class={`flex-row items-center gap-2 rounded-2xl px-3 py-2 ${active ? "bg-accent border border-primary" : "bg-secondary"}`}
                 style={{ width: "31%" }}>
@@ -150,7 +151,7 @@ export function StudioScreen() {
 
       <View class="gap-2 pt-1">
         {confirmingReset() ? <View class="gap-2">
-          <Copy size={13}>重置将清除这台手机上的演示对话、记忆和跟进记录。</Copy>
+          <Copy size={13}>重置会清除本机演示对话、记忆和跟进记录，并恢复毕方的初始装扮。</Copy>
           <Action title="取消" onPress={() => confirmingReset.set(false)}/>
           <Action title="清除并重置" destructive onPress={() => {
             hapticSelection();

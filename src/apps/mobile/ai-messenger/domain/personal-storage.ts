@@ -1,3 +1,5 @@
+import { defaultWardrobe, isWardrobe, type Wardrobe } from "./appearance.ts";
+import { ensureWorkExample } from "./model.ts";
 import type { State } from "./types.ts";
 
 const storageKey = "personal-agent.state";
@@ -13,9 +15,11 @@ function strings(value: unknown): value is string[] {
 
 // Restore the complete reducer snapshot together so that conversation links,
 // task approvals and private/shared records keep the same identities.
-function readSnapshot(raw: string): State {
+function readSnapshot(raw: string) {
   const record = JSON.parse(raw);
-  if (record?.version !== 1) throw new Error("Unknown snapshot version");
+  if (record?.version !== 1 && record?.version !== 2) throw new Error("Unknown snapshot version");
+  const appearance: unknown = record.version === 1 ? defaultWardrobe : record.appearance;
+  if (!isWardrobe(appearance)) throw new Error("Damaged wardrobe");
   const state: State = record.state;
   if (!state || !Number.isSafeInteger(state.sequence) || state.sequence < 0 ||
       typeof state.runtime?.mobile !== "boolean" || typeof state.runtime.connected !== "boolean" ||
@@ -30,7 +34,9 @@ function readSnapshot(raw: string): State {
       !state.conversations.every(thread => typeof thread.title === "string" &&
         strings(thread.participantIds) && strings(thread.messageIds) &&
         thread.messageIds.every(id => messages.get(id)?.conversationId === thread.id)) ||
-      !state.messages.every(message => typeof message.text === "string" && typeof message.authorId === "string") ||
+      !state.messages.every(message => typeof message.text === "string" && typeof message.authorId === "string" &&
+        (message.sourceMessageId === undefined || messages.has(message.sourceMessageId)) &&
+        (message.replyToId === undefined || messages.get(message.replyToId)?.conversationId === message.conversationId)) ||
       !state.memories.every(memory => typeof memory.text === "string" && typeof memory.source === "string") ||
       !state.tasks.every(task => strings(task.runIds) && strings(task.instructionIds)) ||
       !state.remoteSessions.every(session => strings(session.recentSteps))) {
@@ -44,7 +50,7 @@ function readSnapshot(raw: string): State {
       ((outing.phase === "replied" || outing.phase === "closed") && typeof outing.reply !== "string"))) {
     throw new Error("Damaged outing");
   }
-  return state;
+  return { state: ensureWorkExample(state), appearance };
 }
 
 interface LocalStorage {
@@ -54,10 +60,11 @@ interface LocalStorage {
 
 export function personalArchive(storage: LocalStorage, report: (message: string | null) => void) {
   let writable = false;
-  let pending: State | undefined;
-  let writing = false;
+  let pending: { state: State; appearance: Wardrobe } | undefined;
+  let writing: Promise<void> | undefined;
 
   async function load() {
+    writable = false;
     try {
       const raw = await storage.getItem(storageKey);
       const saved = raw === null ? null : readSnapshot(raw);
@@ -69,28 +76,31 @@ export function personalArchive(storage: LocalStorage, report: (message: string 
     }
   }
 
-  async function save(state: State) {
-    if (!writable) return;
-    pending = state;
-    if (writing) return;
-    writing = true;
+  async function flush() {
     while (pending) {
       const current = pending;
       pending = undefined;
       try {
-        await storage.setItem(storageKey, JSON.stringify({ version: 1, state: current }));
+        await storage.setItem(storageKey, JSON.stringify({ version: 2, ...current }));
         report(null);
       } catch {
         report("本次更改尚未保存到本机。");
       }
     }
-    writing = false;
+    writing = undefined;
+  }
+
+  function save(state: State, appearance: Wardrobe) {
+    if (!writable) return;
+    pending = { state, appearance };
+    writing ??= Promise.resolve().then(flush);
+    return writing;
   }
 
   function reset(state: State) {
     // Explicitly confirmed in Studio. A failed load alone never overwrites data.
     writable = true;
-    return save(state);
+    return save(state, defaultWardrobe);
   }
   return { load, save, reset };
 }
