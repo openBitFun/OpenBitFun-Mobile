@@ -19,7 +19,8 @@ export function Conversation(p: { id: string }) {
   const messages = () => latestMessages(state(), p.id);
   const members = () => conversation()?.participantIds ?? [];
   const group = () => conversation()?.kind === "group";
-  const dmAgentId = () => members()[0] ?? "assistant";
+  const topic = () => conversation()?.kind === "topic";
+  const dmAgentId = () => members()[0] ?? "bifang";
 
   effect(() => {
     if ((conversation()?.unreadCount ?? 0) > 0) {
@@ -34,7 +35,9 @@ export function Conversation(p: { id: string }) {
     const mentioned = group()
       ? snapshot.agents.find(agent => members().includes(agent.id) && text.includes("@" + agent.name))
       : undefined;
-    const responderId = group() ? mentioned?.id ?? "assistant" : dmAgentId();
+    const responderId = group()
+      ? (mentioned && mentioned.kind !== "human" ? mentioned.id : "bifang")
+      : dmAgentId();
     const now = Date.now();
     dispatch({ type: "send_message", conversationId: p.id, authorId: "user", text, now });
     thinking.set(true);
@@ -42,10 +45,12 @@ export function Conversation(p: { id: string }) {
     dispatch({
       type: "send_message", conversationId: p.id, authorId: responderId,
       text: group()
-        ? mentioned
-          ? `收到你的想法！如果希望我正式推进这件事，可以点下方「整理成任务提案」确认目标和执行位置。`
-          : "我记下了这条讨论。需要分工交付时，可以整理成任务提案或点「＋」直接建任务。"
-        : "收到，我会沿着这段对话继续跟进。如果想让我正式落地交付，可以点下方「整理成任务提案」一键确认。",
+        ? mentioned?.id === "linlan-bifang"
+          ? "收到！我会在群聊上下文里配合跟进，不会读取你的私人记忆。"
+          : "我记下了！如果希望我正式推进并把结果发回群里，可以点下方「整理成任务提案」。"
+        : responderId === "repo-guard"
+          ? "已收到仓库巡检指令。如需启动任务并读取工作站文件，可以点下方「整理成任务提案」。"
+          : "收到，我会沿着这段对话继续跟进。如果想让我正式落地交付，可以点下方「整理成任务提案」一键确认。",
       now: now + 1
     });
     lastUserTurn.set({ text, ownerId: responderId });
@@ -60,13 +65,15 @@ export function Conversation(p: { id: string }) {
     const cleanText = turn.text.replace(/@\S+\s*/g, "").trim() || turn.text;
     const title = cleanText.length > 18 ? cleanText.slice(0, 18) + "…" : cleanText;
     const now = Date.now();
-    const proposerId = group() ? "assistant" : dmAgentId();
+    const proposerId = group() ? "bifang" : dmAgentId();
+    const ownerAgent = agentById(state(), turn.ownerId);
+    const ownerId = ownerAgent && ownerAgent.kind !== "human" ? ownerAgent.id : "bifang";
     dispatch({
       type: "propose_task",
       id: "proposal-" + now,
       conversationId: p.id,
       proposerAgentId: proposerId,
-      ownerAgentId: turn.ownerId,
+      ownerAgentId: ownerId,
       title,
       objective: cleanText,
       suggestedTarget: "mobile",
@@ -81,15 +88,22 @@ export function Conversation(p: { id: string }) {
     lastUserTurn.set(null);
   }
 
+  const headerSubtitle = () => {
+    if (thinking()) return "毕方正在思考…";
+    if (group()) return `真实协作群 · 你与 ${members().length} 位成员`;
+    if (topic()) return "专题会话 · 你的毕方";
+    return conversation()?.subtitle ?? "持续对话 · 随时接着聊";
+  };
+
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
     <PageHeader
       title={conversation()?.title ?? "会话"}
-      subtitle={thinking() ? "毕方思考中…" : (group() ? `项目协作 · ${members().length} 位毛绒助理` : "持续对话 · 随时接着聊")}
+      subtitle={headerSubtitle()}
       back={() => navigation.pop()}
       action={group()
-        ? <View role="button" focusable onPress={() => navigation.push({ name: "agents" })} class="min-h-10 justify-center rounded-full bg-secondary px-3"><Copy size={12} bold class="text-obf-link">助理成员</Copy></View>
+        ? <View role="button" focusable onPress={() => navigation.push({ name: "agents" })} class="min-h-10 justify-center rounded-full bg-secondary px-3"><Copy size={12} bold class="text-obf-link">群成员</Copy></View>
         : <View role="button" focusable onPress={() => navigation.push({ name: "agent", id: dmAgentId() })} class="items-center justify-center">
-            <BifangAvatar id={dmAgentId()} size={38} state={state()} mood={thinking() ? "thinking" : "idle"} showOrb/>
+            <BifangAvatar id={dmAgentId()} size={38} state={state()} mood={thinking() ? "running" : "idle"} showOrb/>
           </View>}
     />
     <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-4">
@@ -97,6 +111,7 @@ export function Conversation(p: { id: string }) {
       {messages().map(message => {
         const mine = message.authorId === "user";
         const author = agentById(state(), message.authorId);
+        const isHumanPeer = author?.kind === "human";
         const linkedTask = message.taskId ? taskById(state(), message.taskId) : undefined;
         const linkedProposal = message.proposalId ? proposalById(state(), message.proposalId) : undefined;
 
@@ -113,7 +128,12 @@ export function Conversation(p: { id: string }) {
 
         return <View class={mine ? "items-end gap-1.5" : "items-start gap-1.5"}>
           {!mine
-            ? <View class="flex-row items-center gap-2"><BifangAvatar id={message.authorId} size={28} state={state()} mood={linkedTask ? moodFromTaskStatus(linkedTask.status) : "idle"}/><Copy muted size={12}>{author?.name ?? "系统"}</Copy></View>
+            ? <View class="flex-row items-center gap-2">
+                <BifangAvatar id={message.authorId} size={28} state={state()} mood={linkedTask ? moodFromTaskStatus(linkedTask.status) : "idle"}/>
+                <Copy muted size={12}>{author?.name ?? "系统"}</Copy>
+                {isHumanPeer ? <View class="rounded-full bg-secondary px-2 py-0.5"><Copy size={10} muted>真人</Copy></View> : null}
+                {author?.kind === "external_agent" ? <View class="rounded-full bg-secondary px-2 py-0.5"><Copy size={10} muted>Agent</Copy></View> : null}
+              </View>
             : <Copy muted size={11}>我</Copy>}
           <View class={`max-w-[88%] rounded-2xl px-4 py-3 ${mine ? "bg-accent" : "bg-card border border-border"}`}
             style={{ boxShadow: [{ x: 0, y: 3, blur: 10, color: "rgba(23, 23, 23, 0.04)" }] }}>
@@ -162,14 +182,14 @@ export function Conversation(p: { id: string }) {
           class="h-11 w-10 items-center justify-center rounded-2xl bg-secondary active:opacity-70"><Copy bold>@</Copy></View> : null}
         <View class="min-w-0 flex-1">
           <Input value={draft()} onChange={({ value }) => draft.set(value)} onSubmit={send}
-            placeholder="发消息给毕方…" class="min-h-11 rounded-2xl bg-secondary px-3.5 text-foreground"/>
+            placeholder={group() ? "发消息，或 @毕方…" : "发消息给毕方…"} class="min-h-11 rounded-2xl bg-secondary px-3.5 text-foreground"/>
         </View>
         <View role="button" focusable disabled={!draft().trim()} onPress={send}
           class="h-11 w-11 items-center justify-center rounded-2xl bg-primary disabled:opacity-40 active:opacity-80">
           <Copy bold class="text-primary-foreground">↑</Copy>
         </View>
       </View>
-      <Copy muted size={11}>＋ 手动建任务 · {group() ? "@ 指定群成员 · " : ""}消息与任务分别管理</Copy>
+      <Copy muted size={11}>＋ 手动建任务 · {group() ? "@ 提及群成员 · " : ""}消息与任务分别管理</Copy>
     </View>
   </View>;
 }

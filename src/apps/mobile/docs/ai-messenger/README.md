@@ -3,8 +3,9 @@
 This directory is the canonical product and architecture specification for the independent AI Messenger product line. The earlier `docs/product/mobile-v2/` files are retained as the v0.1 concept brief; implementation decisions should follow the specifications here.
 
 ## Agreed product decisions
-- Hybrid AI Messenger + persistent personal assistant.
-- Primary assistant, independent specialist-agent contacts and multi-agent group conversations.
+- Hybrid Muse-style Living Companion Home (`毕方`) + Authentic IM (`消息`) + Wardrobe & Devices (`我的`).
+- Single general-purpose personal Bifang (`你的毕方`) rather than artificial role-split worker bots; additional Agents appear only at real human/social or permission/memory boundaries (e.g. a teammate's Bifang in a group chat, or a repo-scoped guard Agent).
+- Customizable Bifang identity using PR #4041 official multi-state & palette assets (6 body colors × 2 finishes: 3D plush / 3D smooth × live antenna status orbs) that hop interactively across active task cards.
 - Independent mobile experience (mobile-side conversation & foreground tasks) plus optional connected external execution resources; Cloud Runtime is deferred out of v1 scope.
 - NSH 0.8.1 is the UI framework for the standalone prototype and shared mobile UI surface: iOS and Android use NSH's built-in native targets, and HarmonyOS / OpenHarmony targets use [`huacnlee/nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos) (`nsh add nsh-platform-harmonyos`, rendering via ArkUI on API 20+).
 

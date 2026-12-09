@@ -8,8 +8,8 @@ import { createDemoState } from "../fixtures/demo.ts";
 
 const createConnectedTask = () => reduce(initialState(), {
   type: "delegate_task", id: "task-a", runId: "run-a1", approvalId: "approval-a1",
-  conversationId: "project", title: "归纳访谈场景", objective: "读取访谈摘录并整理两个场景",
-  ownerAgentId: "research", target: "connected",
+  conversationId: "group-product", title: "归纳访谈场景", objective: "读取访谈摘录并整理两个场景",
+  ownerAgentId: "bifang", target: "connected",
   approval: { resource: "项目资料/访谈摘录.md", operation: "read", purpose: "完成本次研究任务", expiresAt: 10_000 },
   now: 100
 });
@@ -22,10 +22,31 @@ test("ordinary messages never create tasks implicitly and user sends do not incr
   assert.equal(conversationById(next, "primary")?.unreadCount, 0);
 });
 
+test("topic threads share the same single personal Bifang while keeping isolated conversation history", () => {
+  let state = reduce(initialState(), { type: "create_topic", id: "topic-trip", title: "周末出行计划", now: 50 });
+  const topic = conversationById(state, "topic-trip");
+  assert.equal(topic?.kind, "topic");
+  assert.deepEqual(topic?.participantIds, ["bifang"]);
+  state = reduce(state, { type: "send_message", conversationId: "topic-trip", authorId: "user", text: "查一下天气", now: 60 });
+  assert.equal(latestMessages(state, "topic-trip").length, 1);
+  assert.equal(latestMessages(state, "primary").length, 0);
+});
+
+test("human teammates in group chats cannot be delegated automated agent tasks", () => {
+  const initial = initialState();
+  const attempt = reduce(initial, {
+    type: "delegate_task", id: "bad-task", runId: "r1", approvalId: "a1",
+    conversationId: "group-product", title: "自动任务", objective: "测试",
+    ownerAgentId: "linlan", target: "mobile", now: 100
+  });
+  assert.equal(attempt, initial);
+  assert.equal(attempt.tasks.length, 0);
+});
+
 test("in-chat task proposal requires explicit user confirmation and is idempotent", () => {
   let state = reduce(initialState(), {
     type: "propose_task", id: "prop-1", conversationId: "primary",
-    proposerAgentId: "assistant", ownerAgentId: "assistant",
+    proposerAgentId: "bifang", ownerAgentId: "bifang",
     title: "整理鸿蒙适配清单", objective: "梳理构建与验证步骤",
     suggestedTarget: "mobile", now: 100
   });
@@ -55,8 +76,8 @@ test("in-chat task proposal requires explicit user confirmation and is idempoten
 
 test("accepting a proposal with connected target override requests exact-scope approval", () => {
   let state = reduce(initialState(), {
-    type: "propose_task", id: "prop-2", conversationId: "project",
-    proposerAgentId: "assistant", ownerAgentId: "research",
+    type: "propose_task", id: "prop-2", conversationId: "group-product",
+    proposerAgentId: "bifang", ownerAgentId: "bifang",
     title: "分析代码仓", objective: "读取目录结构并汇总风险",
     suggestedTarget: "mobile",
     approval: { resource: "src/apps/mobile/", operation: "read", purpose: "分析结构", ttlMs: 60_000 },
@@ -73,16 +94,16 @@ test("accepting a proposal with connected target override requests exact-scope a
   assert.equal(state.approvals[0]?.expiresAt, 60_200);
 });
 
-test("opening any specialist DM (including code) ensures a valid writable conversation", () => {
+test("opening any contact or external agent DM ensures a valid writable conversation", () => {
   let state = initialState();
-  assert.equal(conversationById(state, "code"), undefined);
-  state = reduce(state, { type: "open_agent_conversation", agentId: "code" });
-  const convId = directConversationIdForAgent(state, "code");
-  assert.equal(convId, "code");
-  assert.equal(conversationById(state, convId)?.title, "代码助理");
-  state = reduce(state, { type: "send_message", conversationId: convId, authorId: "user", text: "帮我看看这段 reducer", now: 50 });
+  assert.equal(conversationById(state, "linlan-bifang"), undefined);
+  state = reduce(state, { type: "open_agent_conversation", agentId: "linlan-bifang" });
+  const convId = directConversationIdForAgent(state, "linlan-bifang");
+  assert.equal(convId, "linlan-bifang");
+  assert.equal(conversationById(state, convId)?.title, "林岚的毕方");
+  state = reduce(state, { type: "send_message", conversationId: convId, authorId: "user", text: "你好呀", now: 50 });
   assert.equal(latestMessages(state, convId).length, 1);
-  assert.equal(directConversationIdForAgent(state, "assistant"), "primary");
+  assert.equal(directConversationIdForAgent(state, "bifang"), "primary");
 });
 
 test("demo fixture connected approval is live at creation time and approves cleanly", () => {
@@ -121,12 +142,12 @@ test("connected disconnect interrupts only connected runs; mobile work remains r
   state = reduce(state, {
     type: "delegate_task", id: "local", runId: "local-run", approvalId: "unused",
     conversationId: "primary", title: "整理今天的讨论", objective: "生成一页摘要",
-    ownerAgentId: "assistant", target: "mobile", now: 100
+    ownerAgentId: "bifang", target: "mobile", now: 100
   });
   state = reduce(state, {
     type: "delegate_task", id: "remote", runId: "remote-run", approvalId: "remote-approval",
-    conversationId: "project", title: "读取访谈", objective: "总结两个场景",
-    ownerAgentId: "research", target: "connected",
+    conversationId: "group-product", title: "读取访谈", objective: "总结两个场景",
+    ownerAgentId: "bifang", target: "connected",
     approval: { resource: "notes.md", operation: "read", purpose: "研究", expiresAt: 5000 }, now: 110
   });
   state = reduce(state, { type: "approve", approvalId: "remote-approval", runId: "remote-run-2", now: 120 });
@@ -152,7 +173,7 @@ test("retry keeps Task identity, creates a new Run and re-requests connected app
 test("pause/resume and task instructions preserve the source conversation", () => {
   let state = reduce(initialState(), {
     type: "delegate_task", id: "task-b", runId: "run-b1", approvalId: "unused",
-    conversationId: "primary", title: "整理讨论", objective: "形成摘要", ownerAgentId: "assistant", target: "mobile", now: 100
+    conversationId: "primary", title: "整理讨论", objective: "形成摘要", ownerAgentId: "bifang", target: "mobile", now: 100
   });
   state = reduce(state, { type: "pause", taskId: "task-b", now: 200 });
   assert.equal(taskById(state, "task-b")?.status, "paused");
@@ -166,7 +187,7 @@ test("pause/resume and task instructions preserve the source conversation", () =
 test("completion posts one artifact message; duplicate completion is idempotent", () => {
   let state = reduce(initialState(), {
     type: "delegate_task", id: "task-c", runId: "run-c1", approvalId: "unused",
-    conversationId: "primary", title: "产品简报", objective: "写一页简报", ownerAgentId: "assistant", target: "mobile", now: 100
+    conversationId: "primary", title: "产品简报", objective: "写一页简报", ownerAgentId: "bifang", target: "mobile", now: 100
   });
   state = reduce(state, { type: "complete", taskId: "task-c", artifactId: "artifact-c", title: "评审简报", body: "产品方向与任务流", messageId: "artifact-message-c", now: 200 });
   const completed = state;

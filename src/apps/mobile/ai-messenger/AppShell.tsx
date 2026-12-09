@@ -4,7 +4,7 @@ import { isAvailable } from "nsh/mobile";
 import { navigation, type Route } from "./navigation";
 import { Home } from "./screens/Home";
 import { Conversation } from "./screens/Conversation";
-import { Agents, AgentProfile, NewGroup } from "./screens/Agents";
+import { Agents, AgentProfile, NewGroup, NewTopic } from "./screens/Agents";
 import { NewTask } from "./screens/NewTask";
 import { TaskDetail } from "./screens/TaskDetail";
 import { ArtifactScreen } from "./screens/Artifact";
@@ -15,6 +15,7 @@ function Page(p: { route: Route }) {
     case "conversation": return <Conversation id={p.route.id}/>;
     case "agents": return <Agents/>;
     case "agent": return <AgentProfile id={p.route.id}/>;
+    case "new_topic": return <NewTopic/>;
     case "new_group": return <NewGroup/>;
     case "new_task": return <NewTask conversationId={p.route.conversationId}/>;
     case "task": return <TaskDetail id={p.route.id}/>;

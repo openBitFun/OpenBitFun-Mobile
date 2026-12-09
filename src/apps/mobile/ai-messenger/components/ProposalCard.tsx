@@ -71,10 +71,10 @@ export function ProposalCard(p: { state: State; proposal: TaskProposal }) {
       boxShadow: [{ x: 0, y: 10, blur: 24, color: "rgba(46, 140, 134, 0.12)" }]
     }}>
     <View class="flex-row items-center gap-2.5">
-      <BifangSprite agentId={p.proposal.ownerAgentId} mood="thinking" size={44} interactive/>
+      <BifangSprite agentId={p.proposal.ownerAgentId} state={p.state} mood="awaiting" size={46} interactive/>
       <View class="min-w-0 flex-1">
         <Copy size={11} bold class="text-obf-assistant-ink">结构化任务提案</Copy>
-        <Copy size={12} muted>建议由 {owner()?.name ?? "毕方"} 负责推进</Copy>
+        <Copy size={12} muted>将由 {owner()?.name ?? "毕方"} 负责推进</Copy>
       </View>
       <View class="rounded-full bg-accent px-2.5 py-1"><Copy size={11} bold class="text-accent-foreground">待确认</Copy></View>
     </View>

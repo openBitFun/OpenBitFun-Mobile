@@ -6,6 +6,7 @@ import type {
 export type Action =
   | { type: "send_message"; conversationId: string; authorId: string; text: string; now: number }
   | { type: "open_agent_conversation"; agentId: string }
+  | { type: "create_topic"; id: string; title: string; now: number }
   | { type: "create_group"; id: string; title: string; participantIds: string[]; now: number }
   | { type: "propose_task"; id: string; conversationId: string; proposerAgentId: string; ownerAgentId: string;
       collaboratorAgentIds?: string[]; title: string; objective: string; suggestedTarget: ExecutionTarget;
@@ -121,7 +122,8 @@ export function reduce(state: State, action: Action): State {
       const conversation: Conversation = {
         id: targetId,
         title: agent.name,
-        kind: agent.isPrimary ? "primary" : "agent",
+        subtitle: agent.role,
+        kind: agent.isPrimary ? "primary" : "direct",
         participantIds: [agent.id],
         messageIds: [],
         unreadCount: 0,
@@ -129,12 +131,27 @@ export function reduce(state: State, action: Action): State {
       };
       return { ...state, sequence: nextSequence(state), conversations: [...state.conversations, conversation] };
     }
+    case "create_topic": {
+      const title = action.title.trim();
+      if (!action.id.trim() || !title || state.conversations.some(item => item.id === action.id)) return state;
+      const conversation: Conversation = {
+        id: action.id,
+        title,
+        subtitle: "与毕方的专题会话",
+        kind: "topic",
+        participantIds: ["bifang"],
+        messageIds: [],
+        unreadCount: 0,
+        revision: 0
+      };
+      return { ...state, sequence: nextSequence(state), conversations: [conversation, ...state.conversations] };
+    }
     case "create_group": {
       const participants = [...new Set(action.participantIds)].filter(id => state.agents.some(agent => agent.id === id));
       if (!action.id.trim() || !action.title.trim() || participants.length < 2 ||
           state.conversations.some(item => item.id === action.id)) return state;
       const conversation: Conversation = {
-        id: action.id, title: action.title.trim(), kind: "group",
+        id: action.id, title: action.title.trim(), subtitle: "协作群聊", kind: "group",
         participantIds: participants, messageIds: [], unreadCount: 0, revision: 0
       };
       return { ...state, sequence: nextSequence(state), conversations: [conversation, ...state.conversations] };
@@ -142,7 +159,7 @@ export function reduce(state: State, action: Action): State {
     case "propose_task": {
       const conversation = findConversation(state, action.conversationId);
       const proposer = state.agents.find(agent => agent.id === action.proposerAgentId);
-      const owner = state.agents.find(agent => agent.id === action.ownerAgentId);
+      const owner = state.agents.find(agent => agent.id === action.ownerAgentId && agent.kind !== "human");
       if (!conversation || !proposer || !owner || !conversation.participantIds.includes(owner.id) ||
           !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
           state.proposals.some(item => item.id === action.id)) return state;
@@ -220,7 +237,7 @@ export function reduce(state: State, action: Action): State {
         next,
         proposal.conversationId,
         proposal.proposerAgentId,
-        "好的，暂不创建任务，我们继续在对话里讨论。",
+        "好的，暂不创建任务，我们继续在对话里聊。",
         action.now,
         "system",
         {},
@@ -229,7 +246,7 @@ export function reduce(state: State, action: Action): State {
     }
     case "delegate_task": {
       const conversation = findConversation(state, action.conversationId);
-      const owner = state.agents.find(agent => agent.id === action.ownerAgentId);
+      const owner = state.agents.find(agent => agent.id === action.ownerAgentId && agent.kind !== "human");
       const collaborators = [...new Set(action.collaboratorAgentIds ?? [])].filter(id => conversation?.participantIds.includes(id));
       if (!conversation || !owner || !conversation.participantIds.includes(owner.id) ||
           !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
@@ -389,16 +406,53 @@ export function reduce(state: State, action: Action): State {
 
 export function initialState(): State {
   const agents: Agent[] = [
-    { id: "assistant", name: "主助理", role: "个人助理", description: "持续理解你的目标，协调其他助理并跟进交付。", capabilities: ["conversation", "task_coordination"], availability: "available", isPrimary: true },
-    { id: "research", name: "研究助理", role: "资料研究", description: "搜索、比较资料，整理证据与结论。", capabilities: ["web_research", "document_read"], availability: "available" },
-    { id: "writing", name: "写作助理", role: "文稿编辑", description: "把讨论整理为提纲、简报和可交付文稿。", capabilities: ["writing", "document_edit"], availability: "available" },
-    { id: "code", name: "代码助理", role: "工程协作", description: "分析仓库、解释实现并协助代码评审。", capabilities: ["repository_read", "code_review"], availability: "available" }
+    {
+      id: "bifang",
+      name: "毕方",
+      role: "你的专属伙伴",
+      kind: "self_bifang",
+      description: "同一个通用 Agent，持续记住你的上下文，能聊天、调研、写稿、并在获得授权后调用你工作站上的本地工具。",
+      capabilities: ["持续记忆", "联网与资料整理", "文稿交付", "工作站协作"],
+      availability: "available",
+      isPrimary: true
+    },
+    {
+      id: "linlan",
+      name: "林岚",
+      role: "产品设计 · 同事",
+      kind: "human",
+      description: "移动端产品设计负责人（真实联系人，非 Agent）。",
+      capabilities: ["真人联系人"],
+      availability: "available"
+    },
+    {
+      id: "linlan-bifang",
+      name: "林岚的毕方",
+      role: "外部伙伴 Agent",
+      kind: "external_agent",
+      description: "林岚的个人毕方，仅在共同群聊中共享群内上下文，不读取你的私人记忆。",
+      capabilities: ["群内协作", "设计资料汇总"],
+      availability: "available",
+      mascotColor: "lavender",
+      mascotFinish: "plush"
+    },
+    {
+      id: "repo-guard",
+      name: "仓库值守毕方",
+      role: "独立权限 Agent · OpenBitFun-Mobile",
+      kind: "external_agent",
+      description: "单独绑定在 OpenBitFun-Mobile 代码仓的值守 Agent，拥有独立记忆与只读仓库权限。",
+      capabilities: ["代码仓只读", "PR 变更巡检", "CI 状态追踪"],
+      availability: "available",
+      mascotColor: "black",
+      mascotFinish: "smooth"
+    }
   ];
   const conversations: Conversation[] = [
-    { id: "primary", title: "主助理", kind: "primary", participantIds: ["assistant"], messageIds: [], unreadCount: 0, revision: 0 },
-    { id: "research", title: "研究助理", kind: "agent", participantIds: ["research"], messageIds: [], unreadCount: 0, revision: 0 },
-    { id: "writing", title: "写作助理", kind: "agent", participantIds: ["writing"], messageIds: [], unreadCount: 0, revision: 0 },
-    { id: "project", title: "移动端设计小组", kind: "group", participantIds: ["assistant", "research", "writing", "code"], messageIds: [], unreadCount: 0, revision: 0 }
+    { id: "primary", title: "毕方", subtitle: "你的专属伙伴 · 主对话", kind: "primary", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 },
+    { id: "topic-review", title: "独立手机端评审", subtitle: "专题会话 · 你和毕方", kind: "topic", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 },
+    { id: "group-product", title: "移动端产品群", subtitle: "你、林岚和各自的毕方", kind: "group", participantIds: ["bifang", "linlan", "linlan-bifang"], messageIds: [], unreadCount: 0, revision: 0 },
+    { id: "repo-guard", title: "仓库值守毕方", subtitle: "OpenBitFun-Mobile · 独立值守", kind: "direct", participantIds: ["repo-guard"], messageIds: [], unreadCount: 0, revision: 0 }
   ];
   return {
     agents, conversations, messages: [], proposals: [], tasks: [], runs: [], approvals: [], artifacts: [], activities: [], instructions: [],

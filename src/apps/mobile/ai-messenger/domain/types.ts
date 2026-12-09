@@ -1,5 +1,6 @@
-export type ConversationKind = "primary" | "agent" | "group";
+export type ConversationKind = "primary" | "topic" | "direct" | "group";
 export type ExecutionTarget = "mobile" | "connected";
+export type ParticipantKind = "self_bifang" | "human" | "external_agent";
 export type TaskStatus =
   | "draft" | "queued" | "running" | "needs_input" | "paused"
   | "waiting_resource" | "completed" | "failed" | "cancelled";
@@ -11,10 +12,14 @@ export interface Agent {
   id: string;
   name: string;
   role: string;
+  kind: ParticipantKind;
   description: string;
   capabilities: string[];
   availability: "available" | "busy" | "offline";
   isPrimary?: boolean;
+  /** Fixed mascot look for external agents; primary Bifang follows the user's wardrobe choice. */
+  mascotColor?: "bifang" | "black" | "orange" | "cyan" | "lavender" | "tomato";
+  mascotFinish?: "plush" | "smooth";
 }
 export interface Message {
   id: string;
@@ -30,6 +35,7 @@ export interface Message {
 export interface Conversation {
   id: string;
   title: string;
+  subtitle?: string;
   kind: ConversationKind;
   participantIds: string[];
   messageIds: string[];

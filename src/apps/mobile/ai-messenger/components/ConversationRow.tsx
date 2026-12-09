@@ -11,28 +11,39 @@ export function ConversationRow(p: { state: State; id: string; onPress: () => vo
   const messages = latestMessages(p.state, p.id);
   const lastMsg = messages[messages.length - 1];
   const preview = lastMsg?.text ?? (conversation.kind === "group" ? "群聊已创建，开始讨论" : "发送第一条消息");
-  const agent = p.state.agents.find(item => item.id === lastMsg?.authorId);
+  const author = p.state.agents.find(item => item.id === lastMsg?.authorId);
   const activeTask = p.state.tasks.find(task => task.conversationId === p.id && !["completed", "cancelled"].includes(task.status));
   const avatarId = conversation.kind === "group" ? "group" : conversation.participantIds[0];
+
+  const badgeText = conversation.kind === "topic"
+    ? "专题"
+    : conversation.kind === "group"
+      ? "群聊"
+      : conversation.kind === "direct"
+        ? "独立 Agent"
+        : undefined;
 
   return <View
     role="button"
     focusable
     onPress={p.onPress}
-    class={`min-h-[76px] flex-row items-center gap-3 px-4 py-3 active:bg-muted ${p.last ? "" : "border-b border-border"}`}>
+    class={`min-h-[78px] flex-row items-center gap-3 px-4 py-3 active:bg-muted ${p.last ? "" : "border-b border-border"}`}>
     <BifangAvatar
       id={avatarId}
       size={50}
       state={p.state}
       mood={activeTask ? moodFromTaskStatus(activeTask.status) : "idle"}
-      showOrb={!!activeTask}
+      showOrb={!!activeTask || conversation.kind === "direct"}
     />
     <View class="min-w-0 flex-1 gap-1">
       <View class="flex-row items-center gap-2">
         <Copy bold size={15} class="flex-1">{conversation.title}</Copy>
-        {conversation.kind === "group" ? <View class="rounded-full bg-secondary px-2 py-0.5"><Copy size={10} muted>{conversation.participantIds.length} 助理</Copy></View> : null}
+        {badgeText ? <View class="rounded-full bg-secondary px-2 py-0.5"><Copy size={10} muted>{badgeText}</Copy></View> : null}
       </View>
-      <Copy muted size={13}>{lastMsg && agent && lastMsg.authorId !== "user" && conversation.kind === "group" ? agent.name + "：" : ""}{preview}</Copy>
+      <Copy muted size={13}>
+        {lastMsg && author && lastMsg.authorId !== "user" && conversation.kind === "group" ? author.name + "：" : ""}
+        {preview}
+      </Copy>
     </View>
     {conversation.unreadCount > 0 ? <View style={{
       minWidth: 20,

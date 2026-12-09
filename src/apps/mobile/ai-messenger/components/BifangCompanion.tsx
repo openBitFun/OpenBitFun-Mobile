@@ -1,18 +1,47 @@
 import { effect, Image, signal, View } from "nsh";
-import { mascotForAgent, orbColorForMood, type BifangMood } from "../assets";
-import { hapticImpact } from "../store";
+import {
+  cushionForColor, mascotImage, orbColorForMood,
+  type BifangColor, type BifangFinish, type BifangMood
+} from "../assets";
+import { bifangColor, bifangFinish, hapticImpact } from "../store";
+import { agentById } from "../domain/model";
 import type { State } from "../domain/types";
 import { Copy } from "./Primitives";
 
 const PET_QUIPS = [
-  "毛绒绒充能完毕！随时出发",
-  "天线球亮着呢，有事直接叫我",
-  "刚巡检了一圈，工作站也在待命",
-  "揉揉头很开心，今天也要顺顺利利！"
+  "充能完毕！随时出发",
+  "天线球亮着呢，有事直接说",
+  "换新皮肤好开心，去巡检一圈～",
+  "揉揉头！今天也要顺顺利利"
 ];
+
+export function resolveMascotLook(
+  participantId: string,
+  state?: State
+): { color: BifangColor; finish: BifangFinish; isHuman: boolean } {
+  const agent = state ? agentById(state, participantId) : undefined;
+  if (agent?.kind === "human") {
+    return { color: "orange", finish: "smooth", isHuman: true };
+  }
+  if (agent?.kind === "external_agent") {
+    return {
+      color: agent.mascotColor ?? "lavender",
+      finish: agent.mascotFinish ?? "plush",
+      isHuman: false
+    };
+  }
+  return {
+    color: bifangColor(),
+    finish: bifangFinish(),
+    isHuman: false
+  };
+}
 
 export function BifangSprite(p: {
   agentId?: string;
+  state?: State;
+  colorOverride?: BifangColor;
+  finishOverride?: BifangFinish;
   mood?: BifangMood;
   size?: number;
   hopTrigger?: number;
@@ -57,6 +86,16 @@ export function BifangSprite(p: {
     return "translateY(0px) scale(1, 1) rotate(0deg)";
   };
 
+  const look = () => {
+    if (p.colorOverride || p.finishOverride) {
+      return {
+        color: p.colorOverride ?? bifangColor(),
+        finish: p.finishOverride ?? bifangFinish()
+      };
+    }
+    return resolveMascotLook(p.agentId ?? "bifang", p.state);
+  };
+
   return <View
     role={p.interactive ? "button" : undefined}
     focusable={p.interactive}
@@ -71,7 +110,7 @@ export function BifangSprite(p: {
       transitionTimingFunction: "spring(320, 16)"
     }}>
     <Image
-      src={mascotForAgent(p.agentId ?? "assistant", effectiveMood())}
+      src={mascotImage(look().color, look().finish, effectiveMood())}
       style={{ width: size(), height: size(), objectFit: "contain" }}
     />
   </View>;
@@ -87,29 +126,46 @@ export function BifangAvatar(p: {
   const size = p.size ?? 48;
 
   if (p.id === "group") {
-    const mini = Math.round(size * 0.62);
+    const mini = Math.round(size * 0.58);
+    const selfImg = mascotImage(bifangColor(), bifangFinish(), "idle");
+    const peerImg = mascotImage("lavender", "plush", "idle");
     return <View style={{
       width: size,
       height: size,
       borderRadius: Math.round(size * 0.34),
-      backgroundColor: "rgba(46, 140, 134, 0.12)",
+      backgroundColor: cushionForColor(bifangColor()),
       overflow: "hidden",
       position: "relative"
     }}>
-      <Image src={mascotForAgent("assistant", "idle")} style={{ position: "absolute", left: 2, bottom: 2, width: mini, height: mini, objectFit: "contain" }}/>
-      <Image src={mascotForAgent("research", "idle")} style={{ position: "absolute", right: 2, top: 2, width: mini, height: mini, objectFit: "contain" }}/>
-      <Image src={mascotForAgent("writing", "idle")} style={{ position: "absolute", right: 4, bottom: 1, width: Math.round(mini * 0.85), height: Math.round(mini * 0.85), objectFit: "contain" }}/>
+      <Image src={selfImg} style={{ position: "absolute", left: 1, bottom: 1, width: mini, height: mini, objectFit: "contain" }}/>
+      <Image src={peerImg} style={{ position: "absolute", right: 1, top: 2, width: mini, height: mini, objectFit: "contain" }}/>
+      <View style={{
+        position: "absolute", right: 3, bottom: 3,
+        width: Math.round(size * 0.36), height: Math.round(size * 0.36),
+        borderRadius: 999, backgroundColor: "#E87A5D",
+        alignItems: "center", justifyContent: "center"
+      }}>
+        <Copy size={Math.max(9, Math.round(size * 0.19))} bold class="text-white">林</Copy>
+      </View>
     </View>;
   }
 
-  const cushionBg = p.id === "assistant"
-    ? "rgba(46, 140, 134, 0.14)"
-    : p.id === "research"
-      ? "rgba(7, 135, 154, 0.14)"
-      : p.id === "writing"
-        ? "rgba(212, 118, 40, 0.15)"
-        : "rgba(47, 207, 216, 0.13)";
+  const agent = agentById(p.state, p.id);
+  if (agent?.kind === "human") {
+    return <View style={{
+      width: size,
+      height: size,
+      borderRadius: Math.round(size * 0.5),
+      backgroundImage: "linear-gradient(145deg, #F3B391 0%, #E87A5D 100%)",
+      alignItems: "center",
+      justifyContent: "center",
+      flexShrink: 0
+    }}>
+      <Copy size={Math.round(size * 0.42)} bold class="text-white">{agent.name.slice(0, 1)}</Copy>
+    </View>;
+  }
 
+  const look = resolveMascotLook(p.id, p.state);
   const imgSize = Math.round(size * 0.92);
   const orb = p.mood ? orbColorForMood(p.mood) : "#2FCFD8";
 
@@ -118,11 +174,11 @@ export function BifangAvatar(p: {
       width: size,
       height: size,
       borderRadius: Math.round(size * 0.34),
-      backgroundColor: cushionBg,
+      backgroundColor: cushionForColor(look.color),
       alignItems: "center",
       justifyContent: "center"
     }}>
-      <Image src={mascotForAgent(p.id, p.mood ?? "idle")} style={{ width: imgSize, height: imgSize, objectFit: "contain" }}/>
+      <Image src={mascotImage(look.color, look.finish, p.mood ?? "idle")} style={{ width: imgSize, height: imgSize, objectFit: "contain" }}/>
     </View>
     {p.showOrb ? <View class="border-card" style={{
       position: "absolute",

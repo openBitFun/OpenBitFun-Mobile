@@ -6,6 +6,7 @@ export type Route =
   | { name: "conversation"; id: string }
   | { name: "agents" }
   | { name: "agent"; id: string }
+  | { name: "new_topic" }
   | { name: "new_group" }
   | { name: "new_task"; conversationId: string }
   | { name: "task"; id: string }

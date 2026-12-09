@@ -58,6 +58,7 @@ export function TaskDetail(p: { id: string }) {
         <View class="p-4 flex-row items-center gap-3.5" style={{ position: "relative" }}>
           <BifangSprite
             agentId={current.ownerAgentId}
+            state={state()}
             mood={mood}
             size={88}
             hopTrigger={localBounce()}
