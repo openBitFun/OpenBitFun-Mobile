@@ -1,6 +1,6 @@
 import { Image, Scroll, View } from "nsh";
 import { appState } from "../store";
-import { navigation, openConversation } from "../navigation";
+import { navigation, openChat } from "../navigation";
 import { ART } from "../assets";
 import { PageHeader, Copy, Action } from "../components/Primitives";
 
@@ -28,7 +28,7 @@ export function ArtifactScreen(p: { id: string }) {
           </View>;
         })}
         <View class="pt-2">
-          <Action title="回到来源对话" primary onPress={() => openConversation(item.conversationId)}/>
+          <Action title="回到对话" primary onPress={() => openChat(item.conversationId)}/>
         </View>
       </View>
     </Scroll>

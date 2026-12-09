@@ -1,25 +1,61 @@
-export type ConversationKind = "primary" | "topic" | "direct" | "group";
+export type ConversationKind = "primary" | "topic";
 export type ExecutionTarget = "mobile" | "connected";
-export type ParticipantKind = "self_bifang" | "human" | "external_agent";
 export type TaskStatus =
   | "draft" | "queued" | "running" | "needs_input" | "paused"
   | "waiting_resource" | "completed" | "failed" | "cancelled";
 export type RunStatus = "queued" | "running" | "waiting_approval" | "paused" | "interrupted" | "succeeded" | "failed" | "cancelled";
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "cancelled";
 export type ProposalStatus = "pending" | "accepted" | "dismissed";
+export type RemoteSessionStatus = "running" | "awaiting_approval" | "completed" | "idle" | "offline";
 
 export interface Agent {
   id: string;
   name: string;
   role: string;
-  kind: ParticipantKind;
   description: string;
   capabilities: string[];
   availability: "available" | "busy" | "offline";
   isPrimary?: boolean;
-  /** Fixed mascot look for external agents; primary Bifang follows the user's wardrobe choice. */
-  mascotColor?: "bifang" | "black" | "orange" | "cyan" | "lavender" | "tomato";
-  mascotFinish?: "plush" | "smooth";
+}
+export interface ConnectedDevice {
+  id: string;
+  name: string;
+  platform: "macOS" | "Linux" | "Windows";
+  online: boolean;
+  summary: string;
+}
+export interface RemoteSession {
+  id: string;
+  deviceId: string;
+  workspaceName: string;
+  title: string;
+  status: RemoteSessionStatus;
+  headline: string;
+  recentSteps: string[];
+  updatedLabel: string;
+  linkedTaskId?: string;
+}
+export interface MemoryItem {
+  id: string;
+  scope: "偏好" | "工作" | "边界";
+  text: string;
+  source: string;
+}
+export interface RoutineItem {
+  id: string;
+  title: string;
+  trigger: string;
+  detail: string;
+  enabled: boolean;
+}
+export interface SpaceItem {
+  id: string;
+  title: string;
+  kind: "简报" | "小工具" | "追踪";
+  summary: string;
+  metric: string;
+  linkedTaskId?: string;
+  linkedArtifactId?: string;
 }
 export interface Message {
   id: string;
@@ -30,6 +66,7 @@ export interface Message {
   proposalId?: string;
   taskId?: string;
   artifactId?: string;
+  sessionId?: string;
   kind: "text" | "proposal" | "task" | "artifact" | "system";
 }
 export interface Conversation {
@@ -53,10 +90,11 @@ export interface TaskProposal {
   conversationId: string;
   proposerAgentId: string;
   ownerAgentId: string;
-  collaboratorAgentIds: string[];
   title: string;
   objective: string;
   suggestedTarget: ExecutionTarget;
+  deviceId?: string;
+  sessionId?: string;
   approval?: ProposalApprovalTemplate;
   status: ProposalStatus;
   taskId?: string;
@@ -68,6 +106,7 @@ export interface Run {
   taskId: string;
   attempt: number;
   target: ExecutionTarget;
+  deviceId?: string;
   status: RunStatus;
   startedAt: number;
   endedAt?: number;
@@ -78,6 +117,7 @@ export interface Approval {
   taskId: string;
   requesterAgentId: string;
   target: "connected";
+  deviceId?: string;
   resource: string;
   operation: "read" | "write" | "execute";
   purpose: string;
@@ -92,9 +132,10 @@ export interface Task {
   title: string;
   objective: string;
   ownerAgentId: string;
-  collaboratorAgentIds: string[];
   requestedTarget: ExecutionTarget;
   effectiveTarget: ExecutionTarget;
+  deviceId?: string;
+  sessionId?: string;
   status: TaskStatus;
   runIds: string[];
   currentRunId?: string;
@@ -136,6 +177,11 @@ export interface RuntimeAvailability {
 }
 export interface State {
   agents: Agent[];
+  devices: ConnectedDevice[];
+  remoteSessions: RemoteSession[];
+  memories: MemoryItem[];
+  routines: RoutineItem[];
+  spaces: SpaceItem[];
   conversations: Conversation[];
   messages: Message[];
   proposals: TaskProposal[];

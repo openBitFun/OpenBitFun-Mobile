@@ -1,21 +1,22 @@
 import type {
-  Activity, Agent, Approval, Conversation, ExecutionTarget, Message,
-  ProposalApprovalTemplate, Run, State, Task, TaskInstruction, TaskProposal, TaskStatus
+  Activity, Agent, Approval, ConnectedDevice, Conversation, ExecutionTarget,
+  MemoryItem, Message, ProposalApprovalTemplate, RemoteSession, RoutineItem,
+  Run, SpaceItem, State, Task, TaskInstruction, TaskProposal, TaskStatus
 } from "./types.ts";
 
 export type Action =
   | { type: "send_message"; conversationId: string; authorId: string; text: string; now: number }
-  | { type: "open_agent_conversation"; agentId: string }
   | { type: "create_topic"; id: string; title: string; now: number }
-  | { type: "create_group"; id: string; title: string; participantIds: string[]; now: number }
-  | { type: "propose_task"; id: string; conversationId: string; proposerAgentId: string; ownerAgentId: string;
-      collaboratorAgentIds?: string[]; title: string; objective: string; suggestedTarget: ExecutionTarget;
+  | { type: "propose_task"; id: string; conversationId: string; title: string; objective: string;
+      suggestedTarget: ExecutionTarget; deviceId?: string; sessionId?: string;
       approval?: ProposalApprovalTemplate; now: number }
   | { type: "accept_proposal"; proposalId: string; taskId: string; runId: string; approvalId: string;
-      targetOverride?: ExecutionTarget; ownerOverride?: string; now: number }
+      targetOverride?: ExecutionTarget; now: number }
   | { type: "dismiss_proposal"; proposalId: string; now: number }
+  | { type: "delegate_session_to_bifang"; sessionId: string; instruction: string; taskId: string;
+      runId: string; approvalId: string; requiresApproval: boolean; now: number }
   | { type: "delegate_task"; id: string; runId: string; approvalId: string; conversationId: string; title: string;
-      objective: string; ownerAgentId: string; collaboratorAgentIds?: string[]; target: ExecutionTarget;
+      objective: string; target: ExecutionTarget; deviceId?: string; sessionId?: string;
       approval?: { resource: string; operation: "read" | "write" | "execute"; purpose: string; expiresAt: number }; now: number }
   | { type: "add_instruction"; id: string; taskId: string; authorId: string; text: string; now: number }
   | { type: "approve"; approvalId: string; runId: string; now: number }
@@ -24,7 +25,11 @@ export type Action =
   | { type: "resume"; taskId: string; now: number }
   | { type: "cancel"; taskId: string; now: number }
   | { type: "retry"; runId: string; approvalId: string; taskId: string; now: number }
+  | { type: "set_device_online"; deviceId: string; online: boolean; now: number }
   | { type: "set_connected_online"; online: boolean; now: number }
+  | { type: "toggle_routine"; routineId: string }
+  | { type: "forget_memory"; memoryId: string }
+  | { type: "add_memory"; id: string; scope: MemoryItem["scope"]; text: string; source: string }
   | { type: "complete"; taskId: string; artifactId: string; title: string; body: string; messageId: string; now: number }
   | { type: "mark_read"; conversationId: string };
 
@@ -35,6 +40,8 @@ const findConversation = (state: State, id: string) => state.conversations.find(
 const findRun = (state: State, id: string) => state.runs.find(item => item.id === id);
 const findApproval = (state: State, id: string) => state.approvals.find(item => item.id === id);
 const findProposal = (state: State, id: string) => state.proposals.find(item => item.id === id);
+const findDevice = (state: State, id?: string) => id ? state.devices.find(item => item.id === id) : state.devices[0];
+const findSession = (state: State, id?: string) => id ? state.remoteSessions.find(item => item.id === id) : undefined;
 const isTerminal = (status: TaskStatus) => ["completed", "failed", "cancelled"].includes(status);
 
 function recordActivity(state: State, task: Task, type: Activity["type"], summary: string, now: number): State {
@@ -49,7 +56,7 @@ function postMessage(
   text: string,
   now: number,
   kind: Message["kind"],
-  refs: Pick<Message, "proposalId" | "taskId" | "artifactId"> = {},
+  refs: Pick<Message, "proposalId" | "taskId" | "artifactId" | "sessionId"> = {},
   unread = true,
   messageId?: string
 ): State {
@@ -69,19 +76,32 @@ function postMessage(
 function updateTask(state: State, task: Task): State {
   return { ...state, tasks: state.tasks.map(item => item.id === task.id ? task : item) };
 }
-function targetAvailable(state: State, target: ExecutionTarget): boolean {
-  return state.runtime[target];
+function targetAvailable(state: State, target: ExecutionTarget, deviceId?: string): boolean {
+  if (target === "mobile") return state.runtime.mobile;
+  const device = findDevice(state, deviceId);
+  return device ? device.online : state.runtime.connected;
+}
+function syncRuntimeFlag(devices: ConnectedDevice[], current: State["runtime"]): State["runtime"] {
+  const primary = devices[0];
+  return {
+    ...current,
+    connected: primary ? primary.online : devices.some(d => d.online),
+    connectedLabel: primary ? `${primary.name}（演示）` : current.connectedLabel
+  };
 }
 function startRun(state: State, task: Task, runId: string, now: number): State {
   const run: Run = {
     id: runId, taskId: task.id, attempt: task.runIds.length + 1, target: task.effectiveTarget,
-    status: "running", startedAt: now
+    deviceId: task.deviceId, status: "running", startedAt: now
   };
   let next: State = {
     ...state, sequence: nextSequence(state), runs: [...state.runs, run],
     tasks: state.tasks.map(item => item.id === task.id
       ? { ...item, status: "running", currentRunId: runId, runIds: [...item.runIds, runId], updatedAt: now }
-      : item)
+      : item),
+    remoteSessions: task.sessionId ? state.remoteSessions.map(s =>
+      s.id === task.sessionId ? { ...s, status: "running", headline: "毕方正在代为处理这个会话…", linkedTaskId: task.id } : s
+    ) : state.remoteSessions
   };
   const updated = findTask(next, task.id)!;
   next = recordActivity(next, updated, "run_started", `已开始第 ${run.attempt} 次执行`, now);
@@ -90,8 +110,8 @@ function startRun(state: State, task: Task, runId: string, now: number): State {
 function createConnectedApproval(state: State, task: Task, approvalId: string,
   detail: NonNullable<Extract<Action, { type: "delegate_task" }>["approval"]>, now: number): State {
   const approval: Approval = {
-    id: approvalId, taskId: task.id, requesterAgentId: task.ownerAgentId, target: "connected",
-    resource: detail.resource, operation: detail.operation, purpose: detail.purpose,
+    id: approvalId, taskId: task.id, requesterAgentId: "bifang", target: "connected",
+    deviceId: task.deviceId, resource: detail.resource, operation: detail.operation, purpose: detail.purpose,
     status: "pending", createdAt: now, expiresAt: detail.expiresAt
   };
   const updatedTask: Task = { ...task, status: "needs_input", approvalId, updatedAt: now };
@@ -99,8 +119,8 @@ function createConnectedApproval(state: State, task: Task, approvalId: string,
     ...state, sequence: nextSequence(state), approvals: [...state.approvals, approval],
     tasks: state.tasks.map(item => item.id === task.id ? updatedTask : item)
   };
-  next = postMessage(next, task.conversationId, task.ownerAgentId,
-    `需要你授权：${detail.operation} ${detail.resource}。用途：${detail.purpose}`, now, "system", { taskId: task.id }, false);
+  next = postMessage(next, task.conversationId, "bifang",
+    `需要你确认一次设备操作权限：${detail.operation} ${detail.resource}。用途：${detail.purpose}`, now, "system", { taskId: task.id }, false);
   return recordActivity(next, updatedTask, "approval_required", `等待授权：${detail.resource}`, now);
 }
 
@@ -114,115 +134,54 @@ export function reduce(state: State, action: Action): State {
     case "mark_read":
       return { ...state, conversations: state.conversations.map(item =>
         item.id === action.conversationId ? { ...item, unreadCount: 0 } : item) };
-    case "open_agent_conversation": {
-      const agent = state.agents.find(item => item.id === action.agentId);
-      if (!agent) return state;
-      const targetId = agent.isPrimary ? "primary" : agent.id;
-      if (findConversation(state, targetId)) return state;
-      const conversation: Conversation = {
-        id: targetId,
-        title: agent.name,
-        subtitle: agent.role,
-        kind: agent.isPrimary ? "primary" : "direct",
-        participantIds: [agent.id],
-        messageIds: [],
-        unreadCount: 0,
-        revision: 0
-      };
-      return { ...state, sequence: nextSequence(state), conversations: [...state.conversations, conversation] };
-    }
     case "create_topic": {
       const title = action.title.trim();
       if (!action.id.trim() || !title || state.conversations.some(item => item.id === action.id)) return state;
       const conversation: Conversation = {
-        id: action.id,
-        title,
-        subtitle: "与毕方的专题会话",
-        kind: "topic",
-        participantIds: ["bifang"],
-        messageIds: [],
-        unreadCount: 0,
-        revision: 0
+        id: action.id, title, subtitle: "与毕方的专题会话", kind: "topic",
+        participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0
       };
-      return { ...state, sequence: nextSequence(state), conversations: [conversation, ...state.conversations] };
-    }
-    case "create_group": {
-      const participants = [...new Set(action.participantIds)].filter(id => state.agents.some(agent => agent.id === id));
-      if (!action.id.trim() || !action.title.trim() || participants.length < 2 ||
-          state.conversations.some(item => item.id === action.id)) return state;
-      const conversation: Conversation = {
-        id: action.id, title: action.title.trim(), subtitle: "协作群聊", kind: "group",
-        participantIds: participants, messageIds: [], unreadCount: 0, revision: 0
-      };
-      return { ...state, sequence: nextSequence(state), conversations: [conversation, ...state.conversations] };
+      return { ...state, sequence: nextSequence(state), conversations: [...state.conversations, conversation] };
     }
     case "propose_task": {
       const conversation = findConversation(state, action.conversationId);
-      const proposer = state.agents.find(agent => agent.id === action.proposerAgentId);
-      const owner = state.agents.find(agent => agent.id === action.ownerAgentId && agent.kind !== "human");
-      if (!conversation || !proposer || !owner || !conversation.participantIds.includes(owner.id) ||
-          !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
+      if (!conversation || !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
           state.proposals.some(item => item.id === action.id)) return state;
-      const collaborators = [...new Set(action.collaboratorAgentIds ?? [])]
-        .filter(id => id !== owner.id && conversation.participantIds.includes(id));
       const proposal: TaskProposal = {
-        id: action.id,
-        conversationId: conversation.id,
-        proposerAgentId: proposer.id,
-        ownerAgentId: owner.id,
-        collaboratorAgentIds: collaborators,
-        title: action.title.trim(),
-        objective: action.objective.trim(),
-        suggestedTarget: action.suggestedTarget,
-        approval: action.approval,
-        status: "pending",
-        createdAt: action.now
+        id: action.id, conversationId: conversation.id, proposerAgentId: "bifang", ownerAgentId: "bifang",
+        title: action.title.trim(), objective: action.objective.trim(),
+        suggestedTarget: action.suggestedTarget, deviceId: action.deviceId, sessionId: action.sessionId,
+        approval: action.approval, status: "pending", createdAt: action.now
       };
       const next: State = { ...state, sequence: nextSequence(state), proposals: [proposal, ...state.proposals] };
       return postMessage(
-        next,
-        conversation.id,
-        proposer.id,
-        `我整理了一个任务提案「${proposal.title}」，确认目标和执行位置后即可开始。`,
-        action.now,
-        "proposal",
-        { proposalId: proposal.id },
-        false
+        next, conversation.id, "bifang",
+        `我整理了一个任务提案「${proposal.title}」，确认目标和执行位置后我马上开始。`,
+        action.now, "proposal", { proposalId: proposal.id }, false
       );
     }
     case "accept_proposal": {
       const proposal = findProposal(state, action.proposalId);
       if (!proposal || proposal.status !== "pending") return state;
       const target = action.targetOverride ?? proposal.suggestedTarget;
-      const ownerAgentId = action.ownerOverride ?? proposal.ownerAgentId;
-      if (!targetAvailable(state, target)) return state;
+      const deviceId = target === "connected" ? (proposal.deviceId ?? state.devices[0]?.id) : undefined;
+      if (!targetAvailable(state, target, deviceId)) return state;
       const approval = target === "connected" ? {
-        resource: proposal.approval?.resource ?? "项目资料/访谈摘录.md",
+        resource: proposal.approval?.resource ?? "MacBook Pro · OpenBitFun 会话",
         operation: proposal.approval?.operation ?? "read",
         purpose: proposal.approval?.purpose ?? proposal.objective,
         expiresAt: action.now + (proposal.approval?.ttlMs ?? 30 * 60 * 1000)
       } : undefined;
       const delegated = reduce(state, {
-        type: "delegate_task",
-        id: action.taskId,
-        runId: action.runId,
-        approvalId: action.approvalId,
-        conversationId: proposal.conversationId,
-        title: proposal.title,
-        objective: proposal.objective,
-        ownerAgentId,
-        collaboratorAgentIds: proposal.collaboratorAgentIds,
-        target,
-        approval,
-        now: action.now
+        type: "delegate_task", id: action.taskId, runId: action.runId, approvalId: action.approvalId,
+        conversationId: proposal.conversationId, title: proposal.title, objective: proposal.objective,
+        target, deviceId, sessionId: proposal.sessionId, approval, now: action.now
       });
       if (delegated === state) return state;
       return {
         ...delegated,
         proposals: delegated.proposals.map(item =>
-          item.id === proposal.id
-            ? { ...item, status: "accepted", taskId: action.taskId, decidedAt: action.now }
-            : item)
+          item.id === proposal.id ? { ...item, status: "accepted", taskId: action.taskId, decidedAt: action.now } : item)
       };
     }
     case "dismiss_proposal": {
@@ -233,34 +192,76 @@ export function reduce(state: State, action: Action): State {
         proposals: state.proposals.map(item =>
           item.id === proposal.id ? { ...item, status: "dismissed", decidedAt: action.now } : item)
       };
-      return postMessage(
-        next,
-        proposal.conversationId,
-        proposal.proposerAgentId,
-        "好的，暂不创建任务，我们继续在对话里聊。",
-        action.now,
-        "system",
-        {},
-        false
+      return postMessage(next, proposal.conversationId, "bifang", "好的，先不立项，我们继续在对话里聊。", action.now, "system", {}, false);
+    }
+    case "delegate_session_to_bifang": {
+      const session = findSession(state, action.sessionId);
+      const device = session && findDevice(state, session.deviceId);
+      const instruction = action.instruction.trim();
+      if (!session || !device || !device.online || !instruction) return state;
+      if (state.tasks.some(t => t.id === action.taskId)) return state;
+      let next = postMessage(
+        state, "primary", "user",
+        `帮我处理 ${device.name} 上的「${session.title}」会话：${instruction}`,
+        action.now, "text", { sessionId: session.id }, false
       );
+      if (action.requiresApproval) {
+        next = reduce(next, {
+          type: "delegate_task",
+          id: action.taskId,
+          runId: action.runId,
+          approvalId: action.approvalId,
+          conversationId: "primary",
+          title: `代控：${session.title}`,
+          objective: instruction,
+          target: "connected",
+          deviceId: device.id,
+          sessionId: session.id,
+          approval: {
+            resource: `${device.name} / ${session.workspaceName} (${session.title})`,
+            operation: "execute",
+            purpose: instruction,
+            expiresAt: action.now + 30 * 60 * 1000
+          },
+          now: action.now + 1
+        });
+      } else {
+        // Read-only watch/observe task on mobile foreground tracking the remote session
+        next = reduce(next, {
+          type: "delegate_task",
+          id: action.taskId,
+          runId: action.runId,
+          approvalId: action.approvalId,
+          conversationId: "primary",
+          title: `盯梢：${session.title}`,
+          objective: instruction,
+          target: "mobile",
+          deviceId: device.id,
+          sessionId: session.id,
+          now: action.now + 1
+        });
+      }
+      return {
+        ...next,
+        remoteSessions: next.remoteSessions.map(s =>
+          s.id === session.id ? { ...s, linkedTaskId: action.taskId } : s)
+      };
     }
     case "delegate_task": {
       const conversation = findConversation(state, action.conversationId);
-      const owner = state.agents.find(agent => agent.id === action.ownerAgentId && agent.kind !== "human");
-      const collaborators = [...new Set(action.collaboratorAgentIds ?? [])].filter(id => conversation?.participantIds.includes(id));
-      if (!conversation || !owner || !conversation.participantIds.includes(owner.id) ||
-          !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
+      if (!conversation || !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
           state.tasks.some(item => item.id === action.id)) return state;
-      if (!targetAvailable(state, action.target)) return state;
+      const deviceId = action.target === "connected" ? (action.deviceId ?? state.devices[0]?.id) : action.deviceId;
+      if (!targetAvailable(state, action.target, deviceId)) return state;
       if (action.target === "connected" && !action.approval) return state;
       const task: Task = {
         id: action.id, conversationId: conversation.id, title: action.title.trim(), objective: action.objective.trim(),
-        ownerAgentId: owner.id, collaboratorAgentIds: collaborators, requestedTarget: action.target,
-        effectiveTarget: action.target, status: "queued", runIds: [], instructionIds: [],
+        ownerAgentId: "bifang", requestedTarget: action.target, effectiveTarget: action.target,
+        deviceId, sessionId: action.sessionId, status: "queued", runIds: [], instructionIds: [],
         createdAt: action.now, updatedAt: action.now
       };
       let next: State = { ...state, sequence: nextSequence(state), tasks: [task, ...state.tasks] };
-      next = postMessage(next, conversation.id, owner.id, `接下任务：${task.title}`, action.now, "task", { taskId: task.id }, false);
+      next = postMessage(next, conversation.id, "bifang", `接下任务：${task.title}`, action.now, "task", { taskId: task.id, sessionId: task.sessionId }, false);
       next = recordActivity(next, task, "task_created", `已创建任务：${task.title}`, action.now);
       if (action.target === "connected") {
         return createConnectedApproval(next, task, action.approvalId, action.approval!, action.now);
@@ -281,7 +282,8 @@ export function reduce(state: State, action: Action): State {
       const approval = findApproval(state, action.approvalId);
       const task = approval && findTask(state, approval.taskId);
       if (!approval || !task || approval.status !== "pending" || task.status !== "needs_input") return state;
-      if (approval.expiresAt <= action.now || !state.runtime.connected) {
+      const online = targetAvailable(state, "connected", task.deviceId);
+      if (approval.expiresAt <= action.now || !online) {
         const expired: Approval = { ...approval, status: "expired", decidedAt: action.now };
         const blocked: Task = { ...task, status: "waiting_resource", updatedAt: action.now };
         const next: State = {
@@ -289,11 +291,11 @@ export function reduce(state: State, action: Action): State {
           approvals: state.approvals.map(item => item.id === approval.id ? expired : item),
           tasks: state.tasks.map(item => item.id === task.id ? blocked : item)
         };
-        return recordActivity(next, blocked, "task_blocked", "授权已过期或执行资源不可用；重新尝试会创建新的授权请求", action.now);
+        return recordActivity(next, blocked, "task_blocked", "授权已过期或设备离线；重连后重新尝试会再次请求授权", action.now);
       }
       const decided: Approval = { ...approval, status: "approved", decidedAt: action.now };
       const next = { ...state, approvals: state.approvals.map(item => item.id === approval.id ? decided : item) };
-      const withEvent = recordActivity(next, task, "approval_decided", "你已允许本次资源访问", action.now);
+      const withEvent = recordActivity(next, task, "approval_decided", "你已允许本次设备操作", action.now);
       return startRun(withEvent, { ...task, status: "queued", approvalId: approval.id }, action.runId, action.now);
     }
     case "deny": {
@@ -304,15 +306,15 @@ export function reduce(state: State, action: Action): State {
       const updated: Task = { ...task, status: "cancelled", updatedAt: action.now };
       let next: State = { ...state, approvals: state.approvals.map(item => item.id === approval.id ? denied : item) };
       next = updateTask(next, updated);
-      next = postMessage(next, task.conversationId, task.ownerAgentId, "你拒绝了本次访问；任务已取消，未读取该资源。", action.now, "system", { taskId: task.id });
-      return recordActivity(next, updated, "approval_decided", "已拒绝本次资源访问", action.now);
+      next = postMessage(next, task.conversationId, "bifang", "你拒绝了本次设备操作；任务已取消，远程会话未被修改。", action.now, "system", { taskId: task.id });
+      return recordActivity(next, updated, "approval_decided", "已拒绝本次设备操作", action.now);
     }
     case "pause": {
       const task = findTask(state, action.taskId);
       const run = task?.currentRunId && findRun(state, task.currentRunId);
       if (!task || task.status !== "running" || !run || run.status !== "running") return state;
       const updated: Task = { ...task, status: "paused", updatedAt: action.now };
-      let next: State = {
+      const next: State = {
         ...state, tasks: state.tasks.map(item => item.id === task.id ? updated : item),
         runs: state.runs.map(item => item.id === run.id ? { ...item, status: "paused" } : item)
       };
@@ -321,7 +323,7 @@ export function reduce(state: State, action: Action): State {
     case "resume": {
       const task = findTask(state, action.taskId);
       const run = task?.currentRunId && findRun(state, task.currentRunId);
-      if (!task || task.status !== "paused" || !run || run.status !== "paused" || !targetAvailable(state, run.target)) return state;
+      if (!task || task.status !== "paused" || !run || run.status !== "paused" || !targetAvailable(state, run.target, task.deviceId)) return state;
       const updated: Task = { ...task, status: "running", updatedAt: action.now };
       return {
         ...state, tasks: state.tasks.map(item => item.id === task.id ? updated : item),
@@ -333,36 +335,53 @@ export function reduce(state: State, action: Action): State {
       if (!task || isTerminal(task.status)) return state;
       const run = task.currentRunId && findRun(state, task.currentRunId);
       const updated: Task = { ...task, status: "cancelled", updatedAt: action.now };
-      let next: State = {
+      const next: State = {
         ...state,
         tasks: state.tasks.map(item => item.id === task.id ? updated : item),
         runs: run ? state.runs.map(item => item.id === run.id ? { ...item, status: "cancelled", endedAt: action.now } : item) : state.runs,
         approvals: state.approvals.map(item => item.taskId === task.id && item.status === "pending"
           ? { ...item, status: "cancelled", decidedAt: action.now } : item)
       };
-      return postMessage(next, task.conversationId, task.ownerAgentId, "任务已取消。", action.now, "system", { taskId: task.id });
+      return postMessage(next, task.conversationId, "bifang", "任务已取消。", action.now, "system", { taskId: task.id });
     }
     case "retry": {
       const task = findTask(state, action.taskId);
-      if (!task || !["waiting_resource", "failed"].includes(task.status) || !targetAvailable(state, task.effectiveTarget)) return state;
+      if (!task || !["waiting_resource", "failed"].includes(task.status) || !targetAvailable(state, task.effectiveTarget, task.deviceId)) return state;
       if (task.effectiveTarget === "connected") {
-        const approvalId = action.approvalId;
         const detail = state.approvals.find(item => item.taskId === task.id);
         if (!detail) return state;
         const retryTask: Task = { ...task, status: "queued", updatedAt: action.now };
         const next = updateTask(state, retryTask);
-        return createConnectedApproval(next, retryTask, approvalId, {
-          resource: detail.resource, operation: detail.operation, purpose: detail.purpose, expiresAt: action.now + Math.max(60_000, detail.expiresAt - detail.createdAt)
+        return createConnectedApproval(next, retryTask, action.approvalId, {
+          resource: detail.resource, operation: detail.operation, purpose: detail.purpose,
+          expiresAt: action.now + Math.max(60_000, detail.expiresAt - detail.createdAt)
         }, action.now);
       }
       const retryTask: Task = { ...task, status: "queued", updatedAt: action.now };
       return startRun(updateTask(state, retryTask), retryTask, action.runId, action.now);
     }
     case "set_connected_online": {
-      if (state.runtime.connected === action.online) return state;
-      let next: State = { ...state, runtime: { ...state.runtime, connected: action.online } };
+      const primaryDeviceId = state.devices[0]?.id ?? "macbook-pro";
+      return reduce(state, { type: "set_device_online", deviceId: primaryDeviceId, online: action.online, now: action.now });
+    }
+    case "set_device_online": {
+      const device = findDevice(state, action.deviceId);
+      if (!device || device.online === action.online) return state;
+      const devices = state.devices.map(d => d.id === device.id ? { ...d, online: action.online } : d);
+      const remoteSessions = state.remoteSessions.map(s => {
+        if (s.deviceId !== device.id) return s;
+        if (!action.online) return { ...s, status: "offline" as const };
+        return { ...s, status: s.linkedTaskId ? "running" as const : "idle" as const };
+      });
+      let next: State = {
+        ...state,
+        devices,
+        remoteSessions,
+        runtime: syncRuntimeFlag(devices, state.runtime)
+      };
       if (action.online) return next;
       const affected = next.tasks.filter(task => task.effectiveTarget === "connected" &&
+        (task.deviceId === device.id || !task.deviceId) &&
         ["running", "needs_input", "paused"].includes(task.status));
       for (const task of affected) {
         const run = task.currentRunId && findRun(next, task.currentRunId);
@@ -376,9 +395,27 @@ export function reduce(state: State, action: Action): State {
           approvals: next.approvals.map(item => item.taskId === task.id && item.status === "pending"
             ? { ...item, status: "expired", decidedAt: action.now } : item)
         };
-        next = recordActivity(next, updated, "task_blocked", "工作站断开，等待重新连接后重试", action.now);
+        next = recordActivity(next, updated, "task_blocked", `${device.name} 断开，等待重新连接后重试`, action.now);
       }
       return next;
+    }
+    case "toggle_routine":
+      return {
+        ...state,
+        routines: state.routines.map(item => item.id === action.routineId ? { ...item, enabled: !item.enabled } : item)
+      };
+    case "forget_memory":
+      return {
+        ...state,
+        memories: state.memories.filter(item => item.id !== action.memoryId)
+      };
+    case "add_memory": {
+      const text = action.text.trim();
+      if (!text || state.memories.some(m => m.id === action.id)) return state;
+      return {
+        ...state,
+        memories: [{ id: action.id, scope: action.scope, text, source: action.source }, ...state.memories]
+      };
     }
     case "complete": {
       const task = findTask(state, action.taskId);
@@ -394,10 +431,13 @@ export function reduce(state: State, action: Action): State {
       let next: State = {
         ...state, sequence: nextSequence(state), artifacts: [...state.artifacts, artifact],
         tasks: state.tasks.map(item => item.id === task.id ? updated : item),
-        runs: state.runs.map(item => item.id === run.id ? { ...item, status: "succeeded", endedAt: action.now } : item)
+        runs: state.runs.map(item => item.id === run.id ? { ...item, status: "succeeded", endedAt: action.now } : item),
+        remoteSessions: task.sessionId ? state.remoteSessions.map(s =>
+          s.id === task.sessionId ? { ...s, status: "completed", headline: `毕方已完成：${artifact.title}` } : s
+        ) : state.remoteSessions
       };
       next = recordActivity(next, updated, "task_completed", "任务已完成", action.now);
-      next = postMessage(next, task.conversationId, task.ownerAgentId, `已交付：${artifact.title}`, action.now, "artifact",
+      next = postMessage(next, task.conversationId, "bifang", `已交付：${artifact.title}`, action.now, "artifact",
         { taskId: task.id, artifactId: artifact.id }, true, action.messageId);
       return recordActivity(next, updated, "artifact_ready", `交付物已返回「${findConversation(next, task.conversationId)?.title}」`, action.now);
     }
@@ -409,70 +449,95 @@ export function initialState(): State {
     {
       id: "bifang",
       name: "毕方",
-      role: "你的专属伙伴",
-      kind: "self_bifang",
-      description: "同一个通用 Agent，持续记住你的上下文，能聊天、调研、写稿、并在获得授权后调用你工作站上的本地工具。",
-      capabilities: ["持续记忆", "联网与资料整理", "文稿交付", "工作站协作"],
+      role: "你的个人 Agent",
+      description: "持续记住你的上下文，陪你对话、构建小空间，并感知你账号下所有在线设备的 OpenBitFun 会话，按你的吩咐代为处理。",
+      capabilities: ["持续记忆", "设备会话感知", "AI 代控远程会话", "个人空间与交付"],
       availability: "available",
       isPrimary: true
-    },
-    {
-      id: "linlan",
-      name: "林岚",
-      role: "产品设计 · 同事",
-      kind: "human",
-      description: "移动端产品设计负责人（真实联系人，非 Agent）。",
-      capabilities: ["真人联系人"],
-      availability: "available"
-    },
-    {
-      id: "linlan-bifang",
-      name: "林岚的毕方",
-      role: "外部伙伴 Agent",
-      kind: "external_agent",
-      description: "林岚的个人毕方，仅在共同群聊中共享群内上下文，不读取你的私人记忆。",
-      capabilities: ["群内协作", "设计资料汇总"],
-      availability: "available",
-      mascotColor: "lavender",
-      mascotFinish: "plush"
-    },
-    {
-      id: "repo-guard",
-      name: "仓库值守毕方",
-      role: "独立权限 Agent · OpenBitFun-Mobile",
-      kind: "external_agent",
-      description: "单独绑定在 OpenBitFun-Mobile 代码仓的值守 Agent，拥有独立记忆与只读仓库权限。",
-      capabilities: ["代码仓只读", "PR 变更巡检", "CI 状态追踪"],
-      availability: "available",
-      mascotColor: "black",
-      mascotFinish: "smooth"
     }
   ];
+  const devices: ConnectedDevice[] = [
+    { id: "macbook-pro", name: "公司 MacBook Pro", platform: "macOS", online: true, summary: "OpenBitFun 桌面端在线 · 2 个活跃会话" },
+    { id: "mac-studio", name: "家里 Mac Studio", platform: "macOS", online: true, summary: "OpenBitFun CLI 在线 · 1 个已完成会话" }
+  ];
+  const remoteSessions: RemoteSession[] = [
+    {
+      id: "sess-mobile-ui",
+      deviceId: "macbook-pro",
+      workspaceName: "OpenBitFun-Mobile",
+      title: "iOS 截图回归修复",
+      status: "awaiting_approval",
+      headline: "发现 1 处深色模式对比度回归，等待确认是否运行修复补丁",
+      recentSteps: [
+        "已跑完 13 项状态机单元测试（全部通过）",
+        "检测到深色模式下输入胶囊占位符对比度偏低",
+        "已准备最小修复补丁，等待确认执行并重新截图验证"
+      ],
+      updatedLabel: "2 分钟前",
+      linkedTaskId: "task-mac-fix"
+    },
+    {
+      id: "sess-genui",
+      deviceId: "macbook-pro",
+      workspaceName: "OpenBitFun-Mobile",
+      title: "本地 GenUI 组件适配",
+      status: "running",
+      headline: "正在同步鸿蒙与 NSH 语义 Token 映射表…",
+      recentSteps: [
+        "读取 design-system/tokens/mobile-tokens.json",
+        "校验浅/深色 8 项核心语义色对齐"
+      ],
+      updatedLabel: "刚刚"
+    },
+    {
+      id: "sess-weekly",
+      deviceId: "mac-studio",
+      workspaceName: "notes-vault",
+      title: "本周研发进展整理",
+      status: "completed",
+      headline: "已汇总本周 4 个 PR 与会议纪要，可让毕方提炼成一页手机简报",
+      recentSteps: [
+        "汇总 4 个已合并 PR 的关键改动",
+        "提取 3 条下周待拍板事项"
+      ],
+      updatedLabel: "昨晚 22:40"
+    }
+  ];
+  const memories: MemoryItem[] = [
+    { id: "mem-1", scope: "偏好", text: "汇报和简报偏好结论先行，控制在手机一屏可读长度。", source: "主对话 · 3 天前" },
+    { id: "mem-2", scope: "工作", text: "鸿蒙端移动端优先采用社区 nsh-platform-harmonyos 路线。", source: "产品讨论 · 今天" },
+    { id: "mem-3", scope: "边界", text: "对电脑上的代码仓执行写入或运行命令前，必须先在手机上问我确认。", source: "安全策略 · 默认" }
+  ];
+  const routines: RoutineItem[] = [
+    { id: "rt-1", title: "卡点主动敲我", trigger: "实时监听账号在线设备", detail: "任意电脑上的 OpenBitFun 会话报错或等待确认时，由毕方第一时间整理要点通知你。", enabled: true },
+    { id: "rt-2", title: "晨间设备与日程简报", trigger: "每天 09:00", detail: "汇总昨晚电脑跑完的会话产出与今天的重点事项。", enabled: true },
+    { id: "rt-3", title: "会话结束自动提炼摘要", trigger: "远程会话完成时", detail: "把长会话自动压缩成一页手机可读的交付卡片，不用打开电脑翻日志。", enabled: false }
+  ];
+  const spaces: SpaceItem[] = [
+    { id: "sp-brief", title: "独立手机端评审简报", kind: "简报", summary: "汇总 Personal Agent 定位、AI 代控设备原则与交互原型", metric: "进行中 · 此手机", linkedTaskId: "task-brief" },
+    { id: "sp-release", title: "发版检查清单", kind: "小工具", summary: "iOS 模拟器实测、鸿蒙适配项与核心单测状态看板", metric: "4 / 5 已就绪" }
+  ];
   const conversations: Conversation[] = [
-    { id: "primary", title: "毕方", subtitle: "你的专属伙伴 · 主对话", kind: "primary", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 },
-    { id: "topic-review", title: "独立手机端评审", subtitle: "专题会话 · 你和毕方", kind: "topic", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 },
-    { id: "group-product", title: "移动端产品群", subtitle: "你、林岚和各自的毕方", kind: "group", participantIds: ["bifang", "linlan", "linlan-bifang"], messageIds: [], unreadCount: 0, revision: 0 },
-    { id: "repo-guard", title: "仓库值守毕方", subtitle: "OpenBitFun-Mobile · 独立值守", kind: "direct", participantIds: ["repo-guard"], messageIds: [], unreadCount: 0, revision: 0 }
+    { id: "primary", title: "毕方", subtitle: "你的个人 Agent · 持续对话", kind: "primary", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 },
+    { id: "topic-harmony", title: "鸿蒙 NSH 适配", subtitle: "专题会话 · 你的毕方", kind: "topic", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 }
   ];
   return {
-    agents, conversations, messages: [], proposals: [], tasks: [], runs: [], approvals: [], artifacts: [], activities: [], instructions: [],
-    runtime: { mobile: true, connected: true, connectedLabel: "设计工作站（演示）" }, sequence: 0
+    agents, devices, remoteSessions, memories, routines, spaces,
+    conversations, messages: [], proposals: [], tasks: [], runs: [], approvals: [], artifacts: [], activities: [], instructions: [],
+    runtime: syncRuntimeFlag(devices, { mobile: true, connected: true, connectedLabel: "公司 MacBook Pro（演示）" }),
+    sequence: 0
   };
 }
 
 export function taskById(state: State, id: string) { return findTask(state, id); }
 export function conversationById(state: State, id: string) { return findConversation(state, id); }
-export function agentById(state: State, id: string) { return state.agents.find(agent => agent.id === id); }
+export function deviceById(state: State, id?: string) { return findDevice(state, id); }
+export function sessionById(state: State, id?: string) { return findSession(state, id); }
 export function proposalById(state: State, id: string) { return findProposal(state, id); }
-export function directConversationIdForAgent(state: State, agentId: string): string {
-  const agent = agentById(state, agentId);
-  return agent?.isPrimary ? "primary" : agentId;
-}
-export function unreadTotal(state: State): number {
-  return state.conversations.reduce((sum, item) => sum + item.unreadCount, 0);
-}
 export function attentionCount(state: State): number {
-  return state.tasks.filter(task => ["needs_input", "waiting_resource"].includes(task.status)).length;
+  const taskNeeds = state.tasks.filter(task => ["needs_input", "waiting_resource"].includes(task.status)).length;
+  const unlinkedSessionNeeds = state.remoteSessions.filter(s => s.status === "awaiting_approval" && !s.linkedTaskId).length;
+  return taskNeeds + unlinkedSessionNeeds;
 }
 export function latestMessages(state: State, conversationId: string) {
   const conversation = findConversation(state, conversationId);

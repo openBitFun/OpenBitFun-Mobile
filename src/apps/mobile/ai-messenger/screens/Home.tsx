@@ -1,24 +1,20 @@
-import { Image, keyboardFrame, Scroll, signal, View } from "nsh";
+import { effect, Image, keyboardFrame, Scroll, signal, View } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, TabBar } from "nsh/mobile";
 import {
-  activeTab, appState, bifangColor, bifangFinish, dispatch, focusedTaskId,
-  hapticSelection, hopBifangToTask, hopPulse, resetDemo,
-  setBifangColor, setBifangFinish, wardrobeBounce, type Tab
+  activeConversationId, activeTab, appState, bifangColor, dispatch, focusedCardId,
+  hapticSelection, hopBifangToCard, hopPulse, wardrobeBounce, type Tab
 } from "../store";
-import { navigation, openConversation } from "../navigation";
-import { attentionCount, unreadTotal } from "../domain/model";
+import { navigation } from "../navigation";
+import { attentionCount, deviceById, latestMessages, proposalById, taskById } from "../domain/model";
 import { ART, BIFANG_COLORS, moodFromTaskStatus, orbColorForMood, type BifangMood } from "../assets";
-import { BifangAvatar, BifangSprite } from "../components/BifangCompanion";
-import { ConversationRow } from "../components/ConversationRow";
-import { Action, Copy, PageHeader, SectionTitle } from "../components/Primitives";
-import type { State, Task, TaskProposal } from "../domain/types";
+import { BifangSprite } from "../components/BifangCompanion";
+import { Copy, SectionTitle } from "../components/Primitives";
+import { ProposalCard } from "../components/ProposalCard";
+import { TaskCard } from "../components/TaskCard";
+import type { RemoteSession, RemoteSessionStatus, State } from "../domain/types";
 
-const TABS: readonly Tab[] = ["毕方", "消息", "我的"];
-
-type FocusCard =
-  | { kind: "task"; id: string; task: Task; mood: BifangMood; statusLine: string; title: string; cta: string; speech: string }
-  | { kind: "proposal"; id: string; proposal: TaskProposal; mood: BifangMood; statusLine: string; title: string; cta: string; speech: string };
+const TABS: readonly Tab[] = ["对话", "此刻"];
 
 function greetingByHour(): string {
   const hour = new Date().getHours();
@@ -28,36 +24,266 @@ function greetingByHour(): string {
   return "晚上好";
 }
 
+function moodFromSession(status: RemoteSessionStatus): BifangMood {
+  switch (status) {
+    case "awaiting_approval": return "awaiting";
+    case "running": return "running";
+    case "completed": return "done";
+    case "offline": return "sleeping";
+    default: return "idle";
+  }
+}
+
 function workspaceMood(state: State): BifangMood {
-  if (state.tasks.some(t => t.status === "needs_input")) return "awaiting";
-  if (state.tasks.some(t => t.status === "running")) return "running";
+  if (state.tasks.some(t => t.status === "needs_input") || state.remoteSessions.some(s => s.status === "awaiting_approval")) {
+    return "awaiting";
+  }
+  if (state.tasks.some(t => t.status === "running") || state.remoteSessions.some(s => s.status === "running")) {
+    return "running";
+  }
   if (state.tasks.some(t => t.status === "completed")) return "done";
   return "idle";
 }
 
-function LightFocusCard(p: {
+function StudioBadgeButton(p: { onPress: () => void }) {
+  const coat = () => BIFANG_COLORS.find(c => c.key === bifangColor()) ?? BIFANG_COLORS[0];
+  return <View role="button" focusable onPress={p.onPress}
+    class="flex-row items-center gap-2 rounded-full bg-card border border-border px-3 py-1.5 active:opacity-75"
+    style={{ boxShadow: [{ x: 0, y: 2, blur: 8, color: "rgba(23, 23, 23, 0.06)" }] }}>
+    <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: coat().hex }}/>
+    <Copy size={12} bold>{coat().name}</Copy>
+  </View>;
+}
+
+function ChatTab(p: { state: State }) {
+  const draft = signal("");
+  const thinking = signal(false);
+  const petQuip = signal<string | null>(null);
+  const lastUserTurn = signal<string | null>(null);
+
+  const convId = () => activeConversationId();
+  const conversation = () => p.state.conversations.find(c => c.id === convId()) ?? p.state.conversations[0];
+  const messages = () => latestMessages(p.state, conversation().id);
+  const onlineDeviceCount = () => p.state.devices.filter(d => d.online).length;
+  const urgentSession = () => p.state.remoteSessions.find(s => s.status === "awaiting_approval");
+
+  effect(() => {
+    if (conversation().unreadCount > 0) {
+      dispatch({ type: "mark_read", conversationId: conversation().id });
+    }
+  });
+
+  function send() {
+    const text = draft().trim();
+    if (!text) return;
+    const now = Date.now();
+    dispatch({ type: "send_message", conversationId: conversation().id, authorId: "user", text, now });
+    thinking.set(true);
+    setTimeout(() => thinking.set(false), 650);
+    dispatch({
+      type: "send_message", conversationId: conversation().id, authorId: "bifang",
+      text: "收到，我记在上下文里了。如果你想让我正式立项推进，或去操控电脑上的 OpenBitFun 会话，点下方「整理成任务提案」确认就行。",
+      now: now + 1
+    });
+    lastUserTurn.set(text);
+    draft.set("");
+  }
+
+  function proposeFromLastTurn() {
+    const text = lastUserTurn();
+    if (!text) return;
+    hapticSelection();
+    const title = text.length > 18 ? text.slice(0, 18) + "…" : text;
+    const now = Date.now();
+    dispatch({
+      type: "propose_task",
+      id: "proposal-" + now,
+      conversationId: conversation().id,
+      title,
+      objective: text,
+      suggestedTarget: "mobile",
+      deviceId: p.state.devices[0]?.id,
+      approval: {
+        resource: `${p.state.devices[0]?.name ?? "已连接电脑"} / OpenBitFun 会话`,
+        operation: "execute",
+        purpose: text,
+        ttlMs: 30 * 60 * 1000
+      },
+      now
+    });
+    lastUserTurn.set(null);
+  }
+
+  const subtitle = () => {
+    if (petQuip()) return petQuip()!;
+    if (thinking()) return "毕方思考中…";
+    if (conversation().kind === "topic") return `专题 · ${conversation().title}`;
+    return onlineDeviceCount() > 0 ? `${onlineDeviceCount()} 台设备在线 · 随时可代控` : "仅手机在线 · 独立对话";
+  };
+
+  return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
+    {/* Seamless dawn header with ONE living Bifang */}
+    <View style={{ position: "relative" }} class="pt-[env(safe-area-inset-top)]">
+      <Image src={ART.heroCanvas} style={{
+        position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
+        width: "100%", height: "100%", objectFit: "cover", opacity: 0.45,
+        maskImage: "linear-gradient(to bottom, black 0%, black 52%, transparent 100%)"
+      }}/>
+      <View class="px-4 pt-2 pb-3 gap-2.5" style={{ position: "relative" }}>
+        <View class="flex-row items-center justify-between gap-2">
+          <View role="button" focusable onPress={() => navigation.push({ name: "topics" })}
+            class="h-10 min-w-10 flex-row items-center justify-center gap-1.5 rounded-full bg-card border border-border px-3 active:opacity-75"
+            style={{ boxShadow: [{ x: 0, y: 2, blur: 8, color: "rgba(23, 23, 23, 0.05)" }] }}>
+            <Copy size={15} bold>≡</Copy>
+            {conversation().kind === "topic" ? <Copy size={12} bold>{conversation().title.slice(0, 6)}</Copy> : null}
+          </View>
+
+          <View class="flex-row items-center gap-2">
+            <BifangSprite
+              mood={thinking() ? "running" : workspaceMood(p.state)}
+              size={48}
+              hopTrigger={wardrobeBounce()}
+              interactive
+              onPet={(q) => { petQuip.set(q); setTimeout(() => petQuip.set(null), 2600); }}
+            />
+            <View class="gap-0.5">
+              <Copy bold size={16}>毕方</Copy>
+              <Copy size={11} muted>{subtitle()}</Copy>
+            </View>
+          </View>
+
+          <StudioBadgeButton onPress={() => navigation.push({ name: "studio" })}/>
+        </View>
+
+        {/* Quiet live device-session awareness pill */}
+        {urgentSession() ? <View role="button" focusable
+          onPress={() => navigation.push({ name: "session", id: urgentSession()!.id })}
+          class="flex-row items-center gap-2 rounded-full bg-card border border-border px-3.5 py-2 active:opacity-80"
+          style={{
+            borderColor: "rgba(217, 119, 6, 0.40)",
+            boxShadow: [{ x: 0, y: 4, blur: 14, color: "rgba(217, 119, 6, 0.08)" }]
+          }}>
+          <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: "#D97706" }}/>
+          <Copy size={12} class="flex-1">
+            {deviceById(p.state, urgentSession()!.deviceId)?.name} · {urgentSession()!.title} 等你拍板
+          </Copy>
+          <Copy size={12} bold class="text-obf-link">查看 ›</Copy>
+        </View> : null}
+      </View>
+    </View>
+
+    {/* Pure Muse-style continuous message stream */}
+    <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass="gap-3.5 px-4 pt-2 pb-4">
+      {messages().map(message => {
+        const mine = message.authorId === "user";
+        const linkedTask = message.taskId ? taskById(p.state, message.taskId) : undefined;
+        const linkedProposal = message.proposalId ? proposalById(p.state, message.proposalId) : undefined;
+
+        if (message.kind === "system") {
+          return <View class="items-center py-0.5">
+            <View class="max-w-[92%] rounded-2xl bg-muted px-3.5 py-2 gap-1">
+              <Copy size={12} muted>{message.text}</Copy>
+              {linkedTask ? <View role="button" focusable onPress={() => navigation.push({ name: "task", id: linkedTask.id })} class="self-start">
+                <Copy size={12} bold class="text-obf-link">进入任务「{linkedTask.title}」 ›</Copy>
+              </View> : null}
+            </View>
+          </View>;
+        }
+
+        if (message.kind === "task" && linkedTask) {
+          return <View class="items-start w-full">
+            <View class="w-full max-w-[356px]">
+              <TaskCard state={p.state} task={linkedTask} onPress={() => navigation.push({ name: "task", id: linkedTask.id })}/>
+            </View>
+          </View>;
+        }
+
+        return <View class={mine ? "items-end gap-2" : "items-start gap-2"}>
+          <View class={`max-w-[86%] rounded-3xl px-4 py-3 ${mine ? "bg-accent" : "bg-card border border-border"}`}
+            style={{ boxShadow: [{ x: 0, y: 3, blur: 10, color: "rgba(23, 23, 23, 0.04)" }] }}>
+            <Copy class={mine ? "text-accent-foreground" : ""}>{message.text}</Copy>
+          </View>
+          {message.kind === "proposal" && linkedProposal ? <ProposalCard state={p.state} proposal={linkedProposal}/> : null}
+          {message.kind === "artifact" && message.artifactId ? <View role="button" focusable
+            onPress={() => navigation.push({ name: "artifact", id: message.artifactId! })}
+            class="w-full max-w-[356px] rounded-3xl border border-border bg-card overflow-hidden active:opacity-85"
+            style={{ boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(23, 23, 23, 0.07)" }] }}>
+            <Image src={ART.coverBrief} style={{ width: "100%", height: 104, objectFit: "cover" }}/>
+            <View class="p-3.5 gap-0.5">
+              <Copy size={11} bold class="text-[#2E8C86]">毕方已交付</Copy>
+              <Copy bold size={15}>{p.state.artifacts.find(item => item.id === message.artifactId)?.title ?? "查看交付物"}</Copy>
+              <Copy size={12} bold class="text-obf-link">打开阅读 ›</Copy>
+            </View>
+          </View> : null}
+        </View>;
+      })}
+      {!messages().length ? <View class="items-center py-10 gap-2">
+        <Copy bold size={16}>{conversation().title}</Copy>
+        <Copy muted size={13}>随时发消息，需要立项或代控电脑时再确认任务。</Copy>
+      </View> : null}
+    </Scroll>
+
+    {lastUserTurn() ? <View class="px-4 pb-2">
+      <View role="button" focusable onPress={proposeFromLastTurn}
+        class="flex-row items-center justify-between rounded-2xl bg-accent px-4 py-2.5 active:opacity-80">
+        <Copy size={13} bold class="text-accent-foreground">把刚聊的内容整理成任务提案</Copy>
+        <Copy size={13} bold class="text-accent-foreground">生成卡片 ›</Copy>
+      </View>
+    </View> : null}
+
+    {/* Floating tactile composer pill */}
+    <View class="px-4 pt-1" style={{ paddingBottom: isAvailable ? 12 : 10 }}>
+      <View class="flex-row items-center gap-2 rounded-full bg-card border border-border pl-2 pr-1.5 py-1.5"
+        style={{ boxShadow: [{ x: 0, y: 8, blur: 24, color: "rgba(23, 23, 23, 0.09)" }] }}>
+        <View role="button" focusable onPress={() => navigation.push({ name: "new_task", conversationId: conversation().id })}
+          class="h-10 w-10 items-center justify-center rounded-full bg-secondary active:opacity-70">
+          <Copy size={20}>＋</Copy>
+        </View>
+        <View class="min-w-0 flex-1">
+          <Input
+            value={draft()}
+            onChange={({ value }) => draft.set(value)}
+            onSubmit={send}
+            placeholder="跟毕方说句话…"
+            class="min-h-10 text-foreground"
+          />
+        </View>
+        <View role="button" focusable disabled={!draft().trim()} onPress={send}
+          class="h-10 w-10 items-center justify-center rounded-full bg-primary disabled:opacity-35 active:opacity-80">
+          <Copy bold class="text-primary-foreground">↑</Copy>
+        </View>
+      </View>
+    </View>
+  </View>;
+}
+
+function SessionFocusCard(p: {
   state: State;
-  card: FocusCard;
+  session: RemoteSession;
   focused: boolean;
   onFocus: () => void;
-  onOpen: () => void;
-  onPet: (quip: string) => void;
+  onInspect: () => void;
+  onPet: (q: string) => void;
 }) {
-  const orb = orbColorForMood(p.card.mood);
-  const isUrgent = p.card.mood === "awaiting";
+  const device = deviceById(p.state, p.session.deviceId);
+  const mood = moodFromSession(p.session.status);
+  const orb = orbColorForMood(mood);
+  const isUrgent = p.session.status === "awaiting_approval";
+  const statusLabel = p.session.status === "awaiting_approval"
+    ? "等待确认"
+    : p.session.status === "running"
+      ? "运行中"
+      : p.session.status === "completed"
+        ? "已完成"
+        : p.session.status === "offline"
+          ? "设备离线"
+          : "空闲";
+  const cta = isUrgent ? "让毕方处理" : "看态势";
 
   return <View style={{ position: "relative", paddingTop: p.focused ? 54 : 0, overflow: "visible" }}>
-    {/* The ONE living Bifang perched right on top of the focused card's rim */}
-    {p.focused ? <View style={{
-      position: "absolute",
-      top: -6,
-      right: 22,
-      zIndex: 10
-    }}>
+    {p.focused ? <View style={{ position: "absolute", top: -6, right: 22, zIndex: 10 }}>
       <BifangSprite
-        agentId="bifang"
-        state={p.state}
-        mood={p.card.mood}
+        mood={mood}
         size={72}
         hopTrigger={hopPulse() + wardrobeBounce()}
         interactive
@@ -65,426 +291,149 @@ function LightFocusCard(p: {
       />
     </View> : null}
 
-    <View
-      role="button"
-      focusable
-      onPress={() => {
-        if (!p.focused) {
-          p.onFocus();
-        } else {
-          p.onOpen();
-        }
-      }}
-      class="rounded-3xl bg-card px-5 py-4 active:opacity-85"
+    <View role="button" focusable
+      onPress={() => p.focused ? p.onInspect() : p.onFocus()}
+      class="rounded-3xl bg-card px-5 py-4 gap-2 active:opacity-85"
       style={{
         borderWidth: p.focused ? 1.5 : 1,
         borderColor: p.focused ? orb : "rgba(128, 128, 120, 0.16)",
         boxShadow: p.focused
-          ? [{ x: 0, y: 12, blur: 28, color: "rgba(46, 140, 134, 0.12)" }]
+          ? [{ x: 0, y: 12, blur: 26, color: "rgba(46, 140, 134, 0.12)" }]
           : [{ x: 0, y: 3, blur: 12, color: "rgba(23, 23, 23, 0.04)" }]
       }}>
       <View class="flex-row items-center gap-3">
-        <View class="min-w-0 flex-1 gap-1.5">
+        <View class="min-w-0 flex-1 gap-1">
           <View class="flex-row items-center gap-1.5">
             <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: orb }}/>
-            <Copy size={12} muted>{p.card.statusLine}</Copy>
+            <Copy size={12} muted>{device?.name} · {statusLabel}</Copy>
           </View>
-          <Copy bold size={16}>{p.card.title}</Copy>
+          <Copy bold size={16}>{p.session.title}</Copy>
         </View>
-        <View
-          role="button"
-          focusable
-          onPress={p.onOpen}
+        <View role="button" focusable onPress={p.onInspect}
           class={`min-h-9 items-center justify-center rounded-full px-3.5 py-1.5 active:opacity-75 ${isUrgent ? "bg-primary" : "bg-secondary"}`}>
-          <Copy size={12} bold class={isUrgent ? "text-primary-foreground" : "text-foreground"}>{p.card.cta}</Copy>
+          <Copy size={12} bold class={isUrgent ? "text-primary-foreground" : "text-foreground"}>{cta}</Copy>
         </View>
       </View>
+      <Copy size={13} muted>{p.session.headline}</Copy>
     </View>
   </View>;
 }
 
-function BifangHome(p: { state: State; onOpenWardrobe: () => void }) {
-  const quickText = signal("");
+function NowSpacesTab(p: { state: State }) {
   const petQuip = signal<string | null>(null);
-  const showCompleted = signal(false);
-
-  const cards = (): FocusCard[] => {
-    const list: FocusCard[] = [];
-    for (const task of p.state.tasks) {
-      if (task.status === "cancelled") continue;
-      if (task.status === "completed" && !showCompleted()) continue;
-      const target = task.effectiveTarget === "mobile" ? "此手机" : "设计工作站";
-      const statusText = task.status === "needs_input"
-        ? `待你确认 · ${target}`
-        : task.status === "waiting_resource"
-          ? `工作站离线 · ${target}`
-          : task.status === "paused"
-            ? `已暂停 · ${target}`
-            : task.status === "completed"
-              ? "已完成 · 可阅读交付稿"
-              : `进行中 · ${target}`;
-      const speech = task.status === "needs_input"
-        ? "工作站文件读取等你点一下确认"
-        : task.status === "waiting_resource"
-          ? "工作站离线了，重连就能继续"
-          : task.status === "completed"
-            ? "交付稿已经整理好，随时可以看看"
-            : "正在专心帮你推进这件事";
-      const cta = task.status === "needs_input" ? "去确认" : task.status === "completed" ? "阅读" : "查看";
-      list.push({
-        kind: "task",
-        id: task.id,
-        task,
-        mood: moodFromTaskStatus(task.status),
-        statusLine: statusText,
-        title: task.title,
-        cta,
-        speech
-      });
-    }
-    for (const proposal of p.state.proposals) {
-      if (proposal.status !== "pending") continue;
-      list.push({
-        kind: "proposal",
-        id: proposal.id,
-        proposal,
-        mood: "idle",
-        statusLine: "新提案 · 等你拍板",
-        title: proposal.title,
-        cta: "看看",
-        speech: "我帮你拟了个新提案，点开就能一键开始"
-      });
-    }
-    return list;
-  };
-
-  const completedCount = () => p.state.tasks.filter(t => t.status === "completed").length;
-  const latestArtifact = () => p.state.artifacts[p.state.artifacts.length - 1];
+  const onlineDevices = () => p.state.devices.filter(d => d.online);
+  const sessions = () => p.state.remoteSessions;
   const currentFocusId = () => {
-    const list = cards();
-    if (!list.length) return undefined;
-    return list.some(c => c.id === focusedTaskId()) ? focusedTaskId() : list[0].id;
+    const allIds = [...sessions().map(s => s.id), ...p.state.spaces.map(sp => sp.id)];
+    return allIds.includes(focusedCardId()) ? focusedCardId() : allIds[0];
   };
-  const focusedCard = () => cards().find(c => c.id === currentFocusId());
-  const coatMeta = () => BIFANG_COLORS.find(c => c.key === bifangColor()) ?? BIFANG_COLORS[0];
+  const focusedSession = () => sessions().find(s => s.id === currentFocusId());
+  const topLine = () => {
+    if (petQuip()) return petQuip()!;
+    if (focusedSession()) return focusedSession()!.headline;
+    return `${onlineDevices().length} 台账号设备在线，点任意卡片让毕方跳过去汇报`;
+  };
+  const topOrb = () => focusedSession() ? orbColorForMood(moodFromSession(focusedSession()!.status)) : "#2FCFD8";
 
-  const topSentence = () => petQuip() ?? focusedCard()?.speech ?? "今天很安静，有想法随时告诉我";
-  const topOrb = () => orbColorForMood(focusedCard()?.mood ?? "idle");
-
-  function handleFocus(id: string) {
-    petQuip.set(null);
-    hopBifangToTask(id);
-  }
-
-  function handleOpen(card: FocusCard) {
-    hopBifangToTask(card.id);
-    if (card.kind === "task") {
-      navigation.push({ name: "task", id: card.task.id });
-    } else {
-      openConversation(card.proposal.conversationId);
-    }
-  }
-
-  function quickSend() {
-    const text = quickText().trim();
-    if (!text) return;
-    const now = Date.now();
-    dispatch({ type: "send_message", conversationId: "primary", authorId: "user", text, now });
-    dispatch({
-      type: "send_message", conversationId: "primary", authorId: "bifang",
-      text: "收到！我记下了，如果想让我正式立项推进，点下方「整理成任务提案」就好。",
-      now: now + 1
-    });
-    quickText.set("");
-    openConversation("primary");
-  }
-
-  return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
-    <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass={isAvailable ? "pb-32" : "pb-24"}>
-      {/* Seamless, borderless dawn atmosphere header with feathered bottom fade */}
-      <View style={{ position: "relative" }} class="pt-[env(safe-area-inset-top)]">
-        <Image src={ART.heroCanvas} style={{
-          position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
-          width: "100%", height: "100%", objectFit: "cover", opacity: 0.45,
-          maskImage: "linear-gradient(to bottom, black 0%, black 48%, transparent 100%)"
-        }}/>
-        <View class="px-5 pt-4 pb-8 gap-2.5" style={{ position: "relative" }}>
-          <View class="flex-row items-center justify-between">
-            <Copy bold size={28}>{greetingByHour()}</Copy>
-            <View role="button" focusable onPress={p.onOpenWardrobe}
-              class="flex-row items-center gap-2 rounded-full bg-card border border-border px-3 py-1.5 active:opacity-75"
-              style={{ boxShadow: [{ x: 0, y: 2, blur: 8, color: "rgba(23, 23, 23, 0.06)" }] }}>
-              <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: coatMeta().hex }}/>
-              <Copy size={12} bold>{coatMeta().name}</Copy>
-            </View>
-          </View>
-          <View class="flex-row items-center gap-2">
-            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: topOrb() }}/>
-            <Copy size={15} muted class="flex-1">{topSentence()}</Copy>
-          </View>
+  return <Scroll class="flex-1" contentClass={isAvailable ? "pb-28" : "pb-10"}>
+    {/* Seamless feathered dawn header */}
+    <View style={{ position: "relative" }} class="pt-[env(safe-area-inset-top)]">
+      <Image src={ART.heroCanvas} style={{
+        position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
+        width: "100%", height: "100%", objectFit: "cover", opacity: 0.45,
+        maskImage: "linear-gradient(to bottom, black 0%, black 48%, transparent 100%)"
+      }}/>
+      <View class="px-5 pt-4 pb-6 gap-2" style={{ position: "relative" }}>
+        <View class="flex-row items-center justify-between">
+          <Copy bold size={28}>{greetingByHour()}</Copy>
+          <StudioBadgeButton onPress={() => navigation.push({ name: "studio" })}/>
+        </View>
+        <View class="flex-row items-center gap-2">
+          <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: topOrb() }}/>
+          <Copy size={14} muted class="flex-1">{topLine()}</Copy>
         </View>
       </View>
+    </View>
 
-      {/* Main airy card stream — ONLY ONE living Bifang on the entire screen */}
-      <View class="px-5 pt-2 gap-3.5">
-        {cards().length > 0 ? cards().map(card =>
-          <LightFocusCard
+    <View class="px-5 gap-6">
+      {/* 1. Account Devices & OpenBitFun Session Awareness (AI-Delegated, NOT remote clicking) */}
+      <View class="gap-3">
+        <SectionTitle title="设备与 OpenBitFun 会话" subtitle="只读感知状态 · 随时吩咐毕方代控" action={`${onlineDevices().length} 台在线`} onAction={() => navigation.push({ name: "studio" })}/>
+        {sessions().map(session =>
+          <SessionFocusCard
             state={p.state}
-            card={card}
-            focused={currentFocusId() === card.id}
-            onFocus={() => handleFocus(card.id)}
-            onOpen={() => handleOpen(card)}
+            session={session}
+            focused={currentFocusId() === session.id}
+            onFocus={() => { petQuip.set(null); hopBifangToCard(session.id); }}
+            onInspect={() => { hopBifangToCard(session.id); navigation.push({ name: "session", id: session.id }); }}
             onPet={(q) => petQuip.set(q)}
-          />) : <View class="items-center py-10 gap-3">
-          <BifangSprite agentId="bifang" state={p.state} mood="idle" size={124} interactive onPet={(q) => petQuip.set(q)}/>
-          <Copy bold size={17}>所有事情都处理完啦</Copy>
-          <Copy muted size={13}>点下方输入框，随时跟我聊点新的</Copy>
-        </View>}
+          />)}
+      </View>
 
-        {/* Progressive disclosure: completed items & latest artifact tucked quietly below */}
-        {completedCount() > 0 ? <View role="button" focusable onPress={() => { hapticSelection(); showCompleted.set(!showCompleted()); }}
-          class="self-center rounded-full px-4 py-2 active:opacity-70">
-          <Copy size={12} muted>{showCompleted() ? "收起已完成" : `还有 ${completedCount()} 项已完成 ›`}</Copy>
-        </View> : null}
-
-        {latestArtifact() ? <View role="button" focusable onPress={() => navigation.push({ name: "artifact", id: latestArtifact()!.id })}
-          class="mt-2 rounded-3xl border border-border bg-card overflow-hidden active:opacity-85"
-          style={{ boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(23, 23, 23, 0.06)" }] }}>
-          <Image src={ART.coverBrief} style={{ width: "100%", height: 112, objectFit: "cover" }}/>
-          <View class="px-4 py-3 flex-row items-center justify-between">
-            <View class="gap-0.5 flex-1">
-              <Copy size={11} bold class="text-[#2E8C86]">最新交付</Copy>
-              <Copy bold size={15}>{latestArtifact()!.title}</Copy>
+      {/* 2. Personal Spaces, MiniApps & Artifacts (Muse Spaces + OpenBitFun GenUI) */}
+      <View class="gap-3">
+        <SectionTitle title="我的空间与交付" subtitle="毕方帮你沉淀的简报与轻量小工具"/>
+        {p.state.spaces.map(space => {
+          const isFocused = currentFocusId() === space.id;
+          const openSpace = () => {
+            hopBifangToCard(space.id);
+            if (space.linkedArtifactId) {
+              navigation.push({ name: "artifact", id: space.linkedArtifactId });
+            } else if (space.linkedTaskId) {
+              navigation.push({ name: "task", id: space.linkedTaskId });
+            } else {
+              activeTab.set("对话");
+            }
+          };
+          return <View style={{ position: "relative", paddingTop: isFocused ? 54 : 0, overflow: "visible" }}>
+            {isFocused ? <View style={{ position: "absolute", top: -6, right: 22, zIndex: 10 }}>
+              <BifangSprite mood="running" size={72} hopTrigger={hopPulse() + wardrobeBounce()} interactive onPet={(q) => petQuip.set(q)}/>
+            </View> : null}
+            <View role="button" focusable onPress={() => isFocused ? openSpace() : hopBifangToCard(space.id)}
+              class="rounded-3xl border border-border bg-card overflow-hidden active:opacity-85"
+              style={{
+                borderColor: isFocused ? "#2563EB" : undefined,
+                borderWidth: isFocused ? 1.5 : 1,
+                boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(23, 23, 23, 0.05)" }]
+              }}>
+              {space.kind === "简报" ? <Image src={ART.coverBrief} style={{ width: "100%", height: 104, objectFit: "cover" }}/> : null}
+              <View class="px-5 py-4 flex-row items-center gap-3">
+                <View class="min-w-0 flex-1 gap-1">
+                  <Copy size={11} bold class="text-[#2E8C86]">{space.kind} · {space.metric}</Copy>
+                  <Copy bold size={16}>{space.title}</Copy>
+                  <Copy size={13} muted>{space.summary}</Copy>
+                </View>
+                <View role="button" focusable onPress={openSpace}
+                  class="min-h-9 items-center justify-center rounded-full bg-secondary px-3.5 py-1.5">
+                  <Copy size={12} bold>打开</Copy>
+                </View>
+              </View>
             </View>
-            <Copy size={16} muted>›</Copy>
-          </View>
-        </View> : null}
-      </View>
-    </Scroll>
-
-    {/* Calm floating Muse-style quick-say composer */}
-    <View class="px-5 pt-2" style={{ paddingBottom: isAvailable ? 14 : 10 }}>
-      <View class="flex-row items-center gap-2 rounded-full bg-card border border-border pl-4 pr-1.5 py-1.5"
-        style={{ boxShadow: [{ x: 0, y: 8, blur: 24, color: "rgba(23, 23, 23, 0.09)" }] }}>
-        <View class="min-w-0 flex-1">
-          <Input
-            value={quickText()}
-            onChange={({ value }) => quickText.set(value)}
-            onSubmit={quickSend}
-            placeholder="跟毕方说句话…"
-            class="min-h-10 text-foreground"
-          />
-        </View>
-        <View role="button" focusable onPress={() => quickText().trim() ? quickSend() : openConversation("primary")}
-          class="h-10 w-10 items-center justify-center rounded-full bg-primary active:opacity-80">
-          <Copy bold class="text-primary-foreground">{quickText().trim() ? "↑" : "›"}</Copy>
-        </View>
-      </View>
-    </View>
-  </View>;
-}
-
-function MessagesInbox(p: { state: State }) {
-  const query = signal("");
-  const q = () => query().trim();
-  const pendingPrimaryProposals = () => p.state.proposals.filter(
-    item => item.conversationId === "primary" && item.status === "pending"
-  ).length;
-
-  const filterConv = (kindList: string[]) => p.state.conversations.filter(item => {
-    if (!kindList.includes(item.kind)) return false;
-    if (!q()) return true;
-    const last = p.state.messages.filter(m => m.conversationId === item.id).slice(-1)[0];
-    return item.title.includes(q()) || (last?.text ?? "").includes(q());
-  });
-
-  const topics = () => filterConv(["topic"]);
-  const social = () => filterConv(["group", "direct"]);
-
-  return <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass={`gap-4 px-4 pt-2 ${isAvailable ? "pb-28" : "pb-8"}`}>
-    <Input value={query()} onChange={({ value }) => query.set(value)} placeholder="搜索消息、专题或联系人…" class="min-h-11 rounded-2xl bg-secondary px-4 text-foreground"/>
-
-    {/* Pinned 1-on-1 with YOUR Bifang */}
-    <View role="button" focusable onPress={() => openConversation("primary")}
-      class="rounded-3xl border border-border bg-accent p-4 gap-2.5 active:opacity-85"
-      style={{ boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(46, 140, 134, 0.10)" }] }}>
-      <View class="flex-row items-center gap-3">
-        <BifangAvatar id="bifang" size={54} state={p.state} mood={workspaceMood(p.state)} showOrb/>
-        <View class="min-w-0 flex-1 gap-0.5">
-          <View class="flex-row items-center gap-2">
-            <Copy bold size={17} class="text-accent-foreground">毕方</Copy>
-            <View class="rounded-full bg-background px-2 py-0.5"><Copy size={10} bold>置顶</Copy></View>
-          </View>
-          <Copy size={13} class="text-accent-foreground">你的专属伙伴 · 永不关闭的主对话</Copy>
-        </View>
-        {pendingPrimaryProposals() > 0 ? <View class="rounded-full bg-background px-2.5 py-1">
-          <Copy size={11} bold>{pendingPrimaryProposals()} 条提案</Copy>
-        </View> : null}
-        <Copy size={18} class="text-accent-foreground">›</Copy>
-      </View>
-    </View>
-
-    {/* Focused Topic Threads with Bifang */}
-    <View class="gap-2">
-      <SectionTitle title="专题会话" action="＋ 新建专题" onAction={() => navigation.push({ name: "new_topic" })}/>
-      <View class="rounded-3xl border border-border bg-card overflow-hidden"
-        style={{ boxShadow: [{ x: 0, y: 4, blur: 14, color: "rgba(23, 23, 23, 0.05)" }] }}>
-        {topics().map((item, idx) =>
-          <ConversationRow state={p.state} id={item.id} last={idx === topics().length - 1} onPress={() => openConversation(item.id)}/>)}
-        {!topics().length ? <View class="p-4"><Copy muted size={13}>没有匹配的专题会话。</Copy></View> : null}
-      </View>
-    </View>
-
-    {/* Real People + External / Scoped Agents */}
-    <View class="gap-2">
-      <SectionTitle title="协作群聊与联系人" action="＋ 拉群" onAction={() => navigation.push({ name: "new_group" })}/>
-      <View class="rounded-3xl border border-border bg-card overflow-hidden"
-        style={{ boxShadow: [{ x: 0, y: 4, blur: 14, color: "rgba(23, 23, 23, 0.05)" }] }}>
-        {social().map((item, idx) =>
-          <ConversationRow state={p.state} id={item.id} last={idx === social().length - 1} onPress={() => openConversation(item.id)}/>)}
-        {!social().length ? <View class="p-4"><Copy muted size={13}>没有匹配的群聊或联系人。</Copy></View> : null}
-      </View>
-    </View>
-  </Scroll>;
-}
-
-const PREVIEW_MOODS: readonly { key: BifangMood; label: string }[] = [
-  { key: "idle", label: "待命" },
-  { key: "running", label: "执行中" },
-  { key: "awaiting", label: "待确认" },
-  { key: "done", label: "完成" },
-  { key: "sleeping", label: "休眠" }
-];
-
-function MeWardrobe(p: { state: State }) {
-  const previewMood = signal<BifangMood>("idle");
-  const petMsg = signal("挑一个喜欢的配色和质感，全 App 同步换装");
-  const selectedMeta = () => BIFANG_COLORS.find(c => c.key === bifangColor()) ?? BIFANG_COLORS[0];
-
-  return <Scroll class="flex-1" contentClass={`gap-5 px-4 pt-2 ${isAvailable ? "pb-28" : "pb-8"}`}>
-    {/* Interactive PR #4041 Bifang Wardrobe Studio */}
-    <View class="rounded-3xl border border-border bg-card overflow-hidden"
-      style={{ boxShadow: [{ x: 0, y: 10, blur: 24, color: "rgba(46, 140, 134, 0.12)" }] }}>
-      <View style={{ position: "relative" }}>
-        <Image src={ART.heroCanvas} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, width: "100%", height: "100%", objectFit: "cover" }}/>
-        <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(255,255,255,0.54)" }}/>
-        <View class="items-center gap-2 py-5 px-4" style={{ position: "relative" }}>
-          <View class="self-start rounded-full px-2.5 py-1" style={{ backgroundColor: "rgba(255,255,255,0.85)" }}>
-            <Copy size={11} bold class="text-[#1D4E4A]">毕方装扮工坊</Copy>
-          </View>
-          <BifangSprite
-            agentId="bifang"
-            state={p.state}
-            mood={previewMood()}
-            size={126}
-            hopTrigger={wardrobeBounce()}
-            interactive
-            onPet={(q) => petMsg.set(q)}
-          />
-          <Copy bold size={20} class="text-[#162927]">
-            {selectedMeta().name} · {bifangFinish() === "plush" ? "3D 毛绒" : "3D 光滑"}
-          </Copy>
-          <Copy size={12} class="text-[#2C4A46]">{petMsg()}</Copy>
-        </View>
+          </View>;
+        })}
       </View>
 
-      <View class="p-4 gap-4">
-        <View class="gap-1.5">
-          <Copy size={12} bold muted>材质质感</Copy>
-          <View class="flex-row gap-2">
-            {(["plush", "smooth"] as const).map(item =>
-              <View role="radio" focusable accessibilityState={{ checked: bifangFinish() === item }}
-                onPress={() => setBifangFinish(item)}
-                class={`flex-1 min-h-10 items-center justify-center rounded-2xl px-3 py-2 ${bifangFinish() === item ? "bg-primary" : "bg-secondary"}`}>
-                <Copy size={13} bold class={bifangFinish() === item ? "text-primary-foreground" : ""}>
-                  {item === "plush" ? "3D 毛绒" : "3D 光滑"}
+      {/* 3. Proactive Personal Agent Routines */}
+      <View class="gap-2.5">
+        <SectionTitle title="自动跟进" subtitle="让毕方按习惯主动照看你的工作与设备"/>
+        <View class="rounded-3xl border border-border bg-card overflow-hidden"
+          style={{ boxShadow: [{ x: 0, y: 4, blur: 14, color: "rgba(23, 23, 23, 0.04)" }] }}>
+          {p.state.routines.map((rt, idx) =>
+            <View role="switch" focusable accessibilityState={{ checked: rt.enabled }}
+              onPress={() => { hapticSelection(); dispatch({ type: "toggle_routine", routineId: rt.id }); }}
+              class={`px-4 py-3.5 flex-row items-center gap-3 active:bg-muted ${idx === p.state.routines.length - 1 ? "" : "border-b border-border"}`}>
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Copy bold size={15}>{rt.title}</Copy>
+                <Copy size={12} muted>{rt.trigger} · {rt.detail}</Copy>
+              </View>
+              <View class={`rounded-full px-3 py-1 ${rt.enabled ? "bg-accent" : "bg-secondary"}`}>
+                <Copy size={11} bold class={rt.enabled ? "text-accent-foreground" : "text-muted-foreground"}>
+                  {rt.enabled ? "已开启" : "已关闭"}
                 </Copy>
-              </View>)}
-          </View>
-        </View>
-
-        <View class="gap-2">
-          <View class="flex-row items-center justify-between">
-            <Copy size={12} bold muted>身体配色</Copy>
-            <Copy size={11} muted>{selectedMeta().note}</Copy>
-          </View>
-          <View class="flex-row flex-wrap gap-2">
-            {BIFANG_COLORS.map(opt => {
-              const active = bifangColor() === opt.key;
-              return <View role="radio" focusable accessibilityState={{ checked: active }}
-                onPress={() => setBifangColor(opt.key)}
-                class={`flex-row items-center gap-2 rounded-2xl px-3 py-2 ${active ? "bg-accent border border-primary" : "bg-secondary"}`}
-                style={{ width: "31%" }}>
-                <View style={{
-                  width: 16, height: 16, borderRadius: 8, backgroundColor: opt.hex,
-                  borderWidth: 1.5, borderColor: "rgba(255,255,255,0.8)"
-                }}/>
-                <Copy size={12} bold={active} class={active ? "text-accent-foreground" : ""}>{opt.name}</Copy>
-              </View>;
-            })}
-          </View>
-        </View>
-
-        <View class="gap-1.5">
-          <Copy size={12} bold muted>状态天线球预览</Copy>
-          <View class="flex-row flex-wrap gap-1.5">
-            {PREVIEW_MOODS.map(m =>
-              <View role="button" focusable onPress={() => { hapticSelection(); previewMood.set(m.key); }}
-                class={`rounded-full px-3 py-1.5 ${previewMood() === m.key ? "bg-primary" : "bg-secondary"}`}>
-                <Copy size={11} bold={previewMood() === m.key} class={previewMood() === m.key ? "text-primary-foreground" : ""}>{m.label}</Copy>
-              </View>)}
-          </View>
+              </View>
+            </View>)}
         </View>
       </View>
-    </View>
-
-    {/* Illustrated Workstation Resource Card */}
-    <View class="gap-3">
-      <SectionTitle title="我的执行设备"/>
-      <View class="rounded-3xl border border-border bg-card overflow-hidden"
-        style={{ boxShadow: [{ x: 0, y: 8, blur: 22, color: "rgba(23, 23, 23, 0.07)" }] }}>
-        <View style={{ position: "relative", height: 152 }}>
-          <Image src={ART.coverWorkstation} style={{ width: "100%", height: 152, objectFit: "cover" }}/>
-          <View style={{
-            position: "absolute", top: 12, left: 12,
-            borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6,
-            backgroundColor: p.state.runtime.connected ? "rgba(22, 41, 39, 0.84)" : "rgba(130, 88, 23, 0.90)"
-          }}>
-            <Copy size={11} bold class="text-white">
-              {p.state.runtime.connected ? "● 设计工作站 · 已连接" : "○ 设计工作站 · 已离线"}
-            </Copy>
-          </View>
-          <View style={{ position: "absolute", right: 10, bottom: -6 }}>
-            <BifangSprite agentId="repo-guard" state={p.state} mood={p.state.runtime.connected ? "running" : "sleeping"} size={64} interactive/>
-          </View>
-        </View>
-        <View class="p-4 gap-2.5">
-          <Copy bold size={16}>{p.state.runtime.connectedLabel}</Copy>
-          <Copy muted size={13}>当你的毕方需要读取电脑文件、代码仓或本地工具时使用，每次访问前请求精确授权。</Copy>
-          <View role="switch" focusable accessibilityState={{ checked: p.state.runtime.connected }}
-            onPress={() => { hapticSelection(); dispatch({ type: "set_connected_online", online: !p.state.runtime.connected, now: Date.now() }); }}
-            class={`min-h-11 items-center justify-center rounded-2xl px-3 active:opacity-75 ${p.state.runtime.connected ? "bg-secondary" : "bg-obf-warning"}`}>
-            <Copy size={13} bold class={p.state.runtime.connected ? "" : "text-obf-warning-ink"}>
-              {p.state.runtime.connected ? "模拟断开工作站" : "模拟重新连接工作站"}
-            </Copy>
-          </View>
-          <Copy muted size={11}>此处为本地演示开关，用于验证 Connected Run 中断与重试，不会实际连接设备。</Copy>
-        </View>
-      </View>
-
-      <View class="rounded-3xl border border-border bg-card p-4 flex-row items-center gap-3">
-        <BifangAvatar id="bifang" size={44} state={p.state} mood="idle" showOrb/>
-        <View class="flex-1 gap-0.5">
-          <Copy bold>此手机 · 独立前台执行</Copy>
-          <Copy muted size={12}>不连电脑也能直接与毕方对话、确认提案和整理简报</Copy>
-        </View>
-        <View class="rounded-full bg-accent px-2.5 py-1"><Copy size={11} bold class="text-accent-foreground">可用</Copy></View>
-      </View>
-    </View>
-
-    <View class="gap-2 pt-1">
-      <Action title="重置演示数据" onPress={() => { hapticSelection(); resetDemo(); }}/>
-      <Copy muted size={12}>跨平台目标：NSH 0.8.1 原生 iOS / Android，以及 HarmonyOS（nsh-platform-harmonyos）。</Copy>
     </View>
   </Scroll>;
 }
@@ -493,7 +442,6 @@ export function Home() {
   const state = () => appState();
   const tab = () => activeTab();
   const selectedIndex = () => TABS.indexOf(tab());
-  const unread = () => unreadTotal(state());
   const attention = () => attentionCount(state());
 
   function switchTab(next: Tab) {
@@ -503,34 +451,22 @@ export function Home() {
   }
 
   return <View class="flex-1 bg-background">
-    {tab() !== "毕方" ? <PageHeader
-      title={tab()}
-      large
-      action={tab() === "消息"
-        ? <View role="button" focusable onPress={() => navigation.push({ name: "agents" })}
-            class="h-10 items-center justify-center rounded-full bg-secondary px-3.5 active:opacity-75">
-            <Copy size={13} bold class="text-obf-link">联系人</Copy>
-          </View>
-        : undefined}
-    /> : null}
     <View class="flex-1">
-      {tab() === "毕方" ? <BifangHome state={state()} onOpenWardrobe={() => switchTab("我的")}/> : null}
-      {tab() === "消息" ? <MessagesInbox state={state()}/> : null}
-      {tab() === "我的" ? <MeWardrobe state={state()}/> : null}
+      {tab() === "对话" ? <ChatTab state={state()}/> : null}
+      {tab() === "此刻" ? <NowSpacesTab state={state()}/> : null}
     </View>
     {isAvailable ? <TabBar
       selectedIndex={selectedIndex()}
       items={[
-        { title: "毕方", icon: "sparkles", badge: attention() > 0 ? String(attention()) : null },
-        { title: "消息", icon: "message.fill", badge: unread() > 0 ? String(unread()) : null },
-        { title: "我的", icon: "person.crop.circle", badge: null }
+        { title: "对话", icon: "message.fill", badge: null },
+        { title: "此刻", icon: "sparkles", badge: attention() > 0 ? String(attention()) : null }
       ]}
-      onChange={({ index }) => switchTab(TABS[index] ?? "毕方")}
+      onChange={({ index }) => switchTab(TABS[index] ?? "对话")}
     /> : <View role="tablist" class="flex-row border-t border-border bg-background px-2">
       {TABS.map(item =>
         <View role="tab" focusable accessibilityState={{ selected: tab() === item }} onPress={() => switchTab(item)}
           class="min-h-14 flex-1 items-center justify-center gap-1">
-          <Copy size={16} bold={tab() === item}>{item === "毕方" ? "✦" : item === "消息" ? "◉" : "○"}</Copy>
+          <Copy size={16} bold={tab() === item}>{item === "对话" ? "◉" : "✦"}</Copy>
           <Copy size={12} bold={tab() === item} muted={tab() !== item}>{item}</Copy>
         </View>)}
     </View>}

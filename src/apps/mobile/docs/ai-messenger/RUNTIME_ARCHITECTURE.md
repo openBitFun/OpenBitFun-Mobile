@@ -6,15 +6,20 @@ The mobile product must be useful before any desktop device is paired. "Independ
 
 A task declares an execution requirement. A runtime resolver chooses only a target that advertises the required capabilities. The UI always shows the effective target when it changes availability, permissions, cost or data location.
 
-## 2. Execution classes (v1 scope)
+## 2. Execution classes & AI-delegated device control (v1 scope)
 
-**v1 decision:** Defer Cloud Runtime. v1 focuses strictly on **Mobile foreground** and **Connected runtime** so the product can ship cleanly without blocking on a new managed cloud worker backend.
+**v1 decision:** Defer Cloud Runtime. v1 focuses strictly on **Mobile foreground** and **Account-connected OpenBitFun hosts** so the product ships cleanly without blocking on a new managed cloud worker backend.
+
+**Key interaction principle (Observe & Delegate, Don't Remote-Click):**
+- The phone stays aware of devices signed into the same OpenBitFun account and reads summarized status snapshots of active OpenBitFun sessions on those devices (running, waiting for confirmation, failed, completed).
+- Mobile does **not** recreate a desktop terminal, file tree, or manual remote-control UI.
+- When a remote session needs intervention, the user inspects a concise read-only summary and instructs **Bifang** (`让毕方查看日志并修复`, `让毕方批准继续`, `跑完叫我`). Bifang issues bounded actions to the target device's OpenBitFun host, gated by explicit one-time user approval for any write/execute side effect.
 
 | Target | Status | Owns execution | Good fit | Constraints |
 |---|---|---|---|---|
-| Mobile foreground | **v1 active** | Current handset process and platform APIs | Conversation, capture, lightweight foreground tasks, local previews | OS may suspend/kill the app; not a durable background Agent host |
-| Connected runtime | **v1 active** | Explicitly paired desktop/CLI host | Repository access, workstation files, GPU workloads, long-running host jobs | Host must be online and advertise the requested capability; permissions are scoped to that host |
-| Cloud runtime | *Deferred (post-v1)* | OpenBitFun-managed remote Agent worker | Scheduled follow-ups and device-independent durable background tasks | Deferred until cloud service, quota, tenant isolation and billing contracts are scoped |
+| Mobile foreground | **v1 active** | Current handset process and platform APIs | Continuous conversation, Memory, lightweight tasks, Spaces / local GenUI & MiniApps | OS may suspend/kill the app; not a durable background Agent host |
+| Connected OpenBitFun host | **v1 active** | Signed-in desktop/CLI OpenBitFun runtime | Observing & AI-delegating active desktop sessions, repository changes, tests, workstation files | Host must be online; mobile reads status snapshots and Bifang acts only under scoped approvals |
+| Cloud runtime | *Deferred (post-v1)* | OpenBitFun-managed remote Agent worker | Device-independent background workers | Deferred until cloud service, quota, tenant isolation and billing contracts are scoped |
 
 **v1 default:** handset for interactive/foreground work and conversations (no desktop required to start); connected runtime for work that needs user-owned local resources or host tools.
 

@@ -1,15 +1,16 @@
 import { signal } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
-import { directConversationIdForAgent, reduce, type Action } from "./domain/model.ts";
+import { reduce, type Action } from "./domain/model.ts";
 import type { State } from "./domain/types.ts";
 import type { BifangColor, BifangFinish } from "./assets";
 import { createDemoState } from "./fixtures/demo";
 
-export type Tab = "毕方" | "消息" | "我的";
+export type Tab = "对话" | "此刻";
 
-export const activeTab = signal<Tab>("毕方");
+export const activeTab = signal<Tab>("对话");
+export const activeConversationId = signal<string>("primary");
 export const appState = signal<State>(createDemoState());
-export const focusedTaskId = signal<string>("task-research");
+export const focusedCardId = signal<string>("sess-mobile-ui");
 export const hopPulse = signal<number>(0);
 
 export const bifangColor = signal<BifangColor>("bifang");
@@ -18,11 +19,6 @@ export const wardrobeBounce = signal<number>(0);
 
 export function dispatch(action: Action) {
   appState.set(reduce(appState(), action));
-}
-
-export function ensureAgentConversation(agentId: string): string {
-  dispatch({ type: "open_agent_conversation", agentId });
-  return directConversationIdForAgent(appState(), agentId);
 }
 
 export function setBifangColor(color: BifangColor) {
@@ -37,23 +33,16 @@ export function setBifangFinish(finish: BifangFinish) {
   if (isAvailable) Haptics.selection();
 }
 
-export function hopBifangToTask(taskId: string) {
-  focusedTaskId.set(taskId);
+export function hopBifangToCard(cardId: string) {
+  focusedCardId.set(cardId);
   hopPulse.set(hopPulse() + 1);
   if (isAvailable) Haptics.impact("medium");
 }
 
-export function hopBifangToNextTask() {
-  const tasks = appState().tasks;
-  if (!tasks.length) return;
-  const idx = tasks.findIndex(item => item.id === focusedTaskId());
-  const next = tasks[(idx + 1) % tasks.length];
-  if (next) hopBifangToTask(next.id);
-}
-
 export function resetDemo() {
   appState.set(createDemoState());
-  focusedTaskId.set("task-research");
+  activeConversationId.set("primary");
+  focusedCardId.set("sess-mobile-ui");
   hopPulse.set(hopPulse() + 1);
 }
 
