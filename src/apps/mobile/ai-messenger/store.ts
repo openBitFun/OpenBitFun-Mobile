@@ -13,7 +13,7 @@ export const activeConversationId = signal<string>("primary");
 export const appState = signal<State>(createDemoState());
 export const archiveReady = signal(false);
 export const archiveNotice = signal<string | null>(null);
-export const focusedCardId = signal<string>("sess-mobile-ui");
+export const focusedCardId = signal<string>("artifact-brief");
 export const hopPulse = signal<number>(0);
 
 const wardrobe = signal(defaultWardrobe);
@@ -67,7 +67,7 @@ export function resetDemo() {
   void archive.reset(fresh);
   appState.set(fresh);
   activeConversationId.set("primary");
-  focusedCardId.set("sess-mobile-ui");
+  focusedCardId.set("artifact-brief");
   hopPulse.set(hopPulse() + 1);
 }
 

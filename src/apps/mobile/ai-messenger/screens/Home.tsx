@@ -6,18 +6,18 @@ import {
   hapticSelection, hopBifangToCard, hopPulse, wardrobeBounce, type Tab
 } from "../store";
 import { navigation, openChat } from "../navigation";
-import { attentionCount, conversationById, deviceById, latestMessages, proposalById, taskById } from "../domain/model";
+import { attentionCount, conversationById, latestMessages, proposalById, taskById } from "../domain/model";
 import { companionPresence } from "../domain/attention";
 import { outingConversationId } from "../domain/outings";
 import { isWorkQuestion, isWorkStatusQuestion } from "../domain/work-reply";
 import { AskBifangAboutWork, WorkReplyCard } from "../components/WorkReply";
-import { ART, BIFANG_COLORS, orbColorForMood, type BifangMood } from "../assets";
+import { ART, BIFANG_COLORS } from "../assets";
 import { BifangSprite } from "../components/BifangCompanion";
 import { Card, Copy, SectionTitle } from "../components/Primitives";
 import { ProposalCard } from "../components/ProposalCard";
 import { focusedOutingDraft, OutingActions, OutingNow, startOuting } from "../components/Outing";
 import { TaskCard } from "../components/TaskCard";
-import type { Message, RemoteSession, RemoteSessionStatus, State, TaskStatus } from "../domain/types";
+import type { Message, State, TaskStatus } from "../domain/types";
 
 const TABS: readonly Tab[] = ["对话", "此刻"];
 
@@ -35,16 +35,6 @@ function greetingByHour(): string {
   if (hour < 14) return "午安";
   if (hour < 18) return "下午好";
   return "晚上好";
-}
-
-function moodFromSession(status: RemoteSessionStatus): BifangMood {
-  switch (status) {
-    case "awaiting_approval": return "awaiting";
-    case "running": return "running";
-    case "completed": return "done";
-    case "offline": return "sleeping";
-    default: return "idle";
-  }
 }
 
 function StudioBadgeButton(p: { onPress: () => void }) {
@@ -321,68 +311,6 @@ function ChatTab(p: { state: State }) {
   </View>;
 }
 
-function SessionFocusCard(p: {
-  state: State;
-  session: RemoteSession;
-  focused: boolean;
-  onFocus: () => void;
-  onInspect: () => void;
-  onPet: (q: string) => void;
-}) {
-  const device = deviceById(p.state, p.session.deviceId);
-  const mood = moodFromSession(p.session.status);
-  const orb = orbColorForMood(mood);
-  const isUrgent = p.session.status === "awaiting_approval";
-  const statusLabel = p.session.status === "awaiting_approval"
-    ? "等待确认"
-    : p.session.status === "running"
-      ? "运行中"
-      : p.session.status === "completed"
-        ? "已完成"
-        : p.session.status === "offline"
-          ? "设备离线"
-          : "空闲";
-  const cta = isUrgent ? "让毕方处理" : "看态势";
-
-  return <View style={{ position: "relative", paddingTop: p.focused ? 54 : 0, overflow: "visible" }}>
-    {p.focused ? <View style={{ position: "absolute", top: -6, right: 22, zIndex: 10 }}>
-      <BifangSprite
-        mood={mood}
-        size={72}
-        hopTrigger={hopPulse() + wardrobeBounce()}
-        interactive
-        onPet={p.onPet}
-      />
-    </View> : null}
-
-    <View role="button" focusable
-      onPress={() => p.focused ? p.onInspect() : p.onFocus()}
-      class="rounded-3xl bg-card px-5 py-4 gap-2 active:opacity-85"
-      style={{
-        borderWidth: p.focused ? 1.5 : 1,
-        borderColor: p.focused ? orb : "rgba(128, 128, 120, 0.16)",
-        boxShadow: p.focused
-          ? [{ x: 0, y: 12, blur: 26, color: "rgba(46, 140, 134, 0.12)" }]
-          : [{ x: 0, y: 3, blur: 12, color: "rgba(23, 23, 23, 0.04)" }]
-      }}>
-      <View class="flex-row items-center gap-3">
-        <View class="min-w-0 flex-1 gap-1">
-          <View class="flex-row items-center gap-1.5">
-            <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: orb }}/>
-            <Copy size={12} muted>{device?.name} · {statusLabel}</Copy>
-          </View>
-          <Copy bold size={16}>{p.session.title}</Copy>
-        </View>
-        <View role="button" focusable onPress={p.onInspect}
-          class={`min-h-9 items-center justify-center rounded-full px-3.5 py-1.5 active:opacity-75 ${isUrgent ? "bg-primary" : "bg-secondary"}`}>
-          <Copy size={12} bold class={isUrgent ? "text-primary-foreground" : "text-foreground"}>{cta}</Copy>
-        </View>
-      </View>
-      <Copy size={13} muted>{p.session.headline}</Copy>
-    </View>
-  </View>;
-}
-
 function PersonalMemos(p: { state: State }) {
   const open = signal(false);
   const notes = () => p.state.memories.filter(item => item.scope === "备忘");
@@ -407,14 +335,13 @@ function PersonalMemos(p: { state: State }) {
 function NowSpacesTab(p: { state: State }) {
   const petQuip = signal<string | null>(null);
   const onlineDevices = () => p.state.devices.filter(d => d.online);
-  const sessions = () => p.state.remoteSessions;
   const activeTasks = () => p.state.tasks
     .filter(task => !["completed", "cancelled"].includes(task.status))
     .slice()
     .sort((a, b) => TASK_PRIORITY[a.status] - TASK_PRIORITY[b.status] || b.updatedAt - a.updatedAt);
   const artifacts = () => p.state.artifacts.slice().sort((a, b) => b.createdAt - a.createdAt);
   const currentFocusId = () => {
-    const allIds = [...sessions().map(s => s.id), ...artifacts().map(a => a.id), ...p.state.spaces.map(sp => sp.id)];
+    const allIds = [...artifacts().map(a => a.id), ...p.state.spaces.map(sp => sp.id)];
     return allIds.includes(focusedCardId()) ? focusedCardId() : allIds[0];
   };
   return <Scroll class="flex-1" contentClass={isAvailable ? "pb-28" : "pb-10"}>
@@ -522,22 +449,32 @@ function NowSpacesTab(p: { state: State }) {
         })}
       </View>
 
-      <View class="gap-3">
-        <SectionTitle title="设备与 OpenBitFun 会话" subtitle="本机演示 · 按需查看工作站进展" action={`${onlineDevices().length} 台在线`} onAction={() => navigation.push({ name: "studio" })}/>
-        {sessions().map(session =>
-          <SessionFocusCard
-            state={p.state}
-            session={session}
-            focused={currentFocusId() === session.id}
-            onFocus={() => { petQuip.set(null); hopBifangToCard(session.id); }}
-            onInspect={() => { hopBifangToCard(session.id); navigation.push({ name: "session", id: session.id }); }}
-            onPet={(q) => petQuip.set(q)}
-          />)}
+      {/* Lightweight cross-device perception indicator for Bifang (no human remote-clicking) */}
+      <View class="gap-2.5">
+        <SectionTitle title="毕方已感知的设备" subtitle="仅用于毕方了解你的电脑进展，无需手动操作" action={`${onlineDevices().length} 台在线 ›`} onAction={() => navigation.push({ name: "studio" })}/>
+        <View class="rounded-3xl border border-border bg-card overflow-hidden"
+          style={{ boxShadow: [{ x: 0, y: 4, blur: 14, color: "rgba(23, 23, 23, 0.04)" }] }}>
+          {p.state.devices.map((dev, idx) => {
+            const count = p.state.remoteSessions.filter(s => s.deviceId === dev.id).length;
+            return <View role="button" focusable onPress={() => navigation.push({ name: "studio" })}
+              class={`px-4 py-3.5 flex-row items-center justify-between gap-3 active:bg-muted ${idx === p.state.devices.length - 1 ? "" : "border-b border-border"}`}>
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Copy bold size={15}>{dev.name}</Copy>
+                <Copy size={12} muted>{dev.online ? `毕方可感知 ${count} 项会话进展 · 有事在对话里问毕方即可` : "当前离线 · 仅保留上次记录"}</Copy>
+              </View>
+              <View class={`rounded-full px-2.5 py-1 ${dev.online ? "bg-accent" : "bg-obf-warning"}`}>
+                <Copy size={11} bold class={dev.online ? "text-accent-foreground" : "text-obf-warning-ink"}>
+                  {dev.online ? "● 在线" : "○ 离线"}
+                </Copy>
+              </View>
+            </View>;
+          })}
+        </View>
       </View>
 
       {/* Proactive personal routines */}
       <View class="gap-2.5">
-        <SectionTitle title="自动跟进" subtitle="让毕方按习惯主动照看你的工作与设备"/>
+        <SectionTitle title="自动跟进" subtitle="让毕方按习惯主动整理要点与提醒"/>
         <View class="rounded-3xl border border-border bg-card overflow-hidden"
           style={{ boxShadow: [{ x: 0, y: 4, blur: 14, color: "rgba(23, 23, 23, 0.04)" }] }}>
           {p.state.routines.map((rt, idx) =>

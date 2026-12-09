@@ -2,9 +2,9 @@
 
 ## 1. Principle
 
-Data and work are continuous; product interactions remain independent. Mobile and desktop may share Account, Agent, Conversation, Task, Run, Activity, Artifact and user-controlled Memory identities. They do not share navigation or layout.
+OpenBitFun Mobile (Bifang) and OpenBitFun Remote Controller are two independent mobile products. Data and work are continuous across OpenBitFun hosts; product interactions remain separate. Mobile and desktop may share Account, Agent, Conversation, Task, Run, Activity, Artifact and user-controlled Memory identities, without sharing navigation or layout.
 
-The mobile product never needs to expose Device → Workspace → Session to participate in a shared conversation or task.
+In Bifang Mobile, connected devices exist to give Bifang cross-device perception and bounded delegated execution—humans never operate remote workspaces, terminals, or files here. Hands-on remote control remains exclusively in the separate Remote Controller app.
 
 ## 2. Shared and local ownership
 
@@ -33,9 +33,9 @@ The mobile product never needs to expose Device → Workspace → Session to par
 
 ## 4. Desktop interoperability
 
-Desktop can show the same Conversation and Task using its own workspace-oriented UI. When a Task requires a desktop runtime, the shared Task points to a Connected Run and records the selected host identity. Mobile sees a human-readable resource label and status, not desktop workspace internals unless the user opens an explicit diagnostic detail.
+Desktop can show the same Conversation and Task using its own workspace-oriented UI. When a Task requires a connected host, the shared Task points to a Connected Run and records the selected host identity. In Bifang Mobile, the user sees Bifang's grounded summary, scoped approval request, and resulting artifact—never raw desktop workspace controls.
 
-Desktop-created tasks can appear in mobile Activity if the user and Agent permissions allow it. Mobile-created tasks (and future cloud tasks once Cloud Runtime ships) can appear in desktop conversation history without requiring a workspace to be selected.
+Desktop-created tasks can surface in Bifang Mobile's Now tab (`此刻`) if user and Agent permissions allow it. Mobile-created tasks (and future cloud tasks once Cloud Runtime ships) can appear in desktop conversation history without requiring a workspace to be selected.
 
 ## 5. Memory continuity
 

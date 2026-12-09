@@ -2,18 +2,19 @@
 
 ## 1. Product requirement
 
-The mobile product must be useful before any desktop device is paired. "Independent" describes the product's availability and workflow, not a requirement that every computation run on the handset.
+OpenBitFun Mobile (Bifang) and OpenBitFun Remote Controller are **two separate products**. OpenBitFun Mobile is a native in-app IM + persistent personal assistant product that must be useful before any desktop device is paired. "Independent" describes the product's availability and workflow, not a requirement that every computation run on the handset.
 
 A task declares an execution requirement. A runtime resolver chooses only a target that advertises the required capabilities. The UI always shows the effective target when it changes availability, permissions, cost or data location.
 
-## 2. Execution classes & AI-delegated device control (v1 scope)
+## 2. Execution classes & Agent-only device awareness (v1 scope)
 
 **v1 decision:** Defer Cloud Runtime. v1 focuses strictly on **Mobile foreground** and **Account-connected OpenBitFun hosts** so the product ships cleanly without blocking on a new managed cloud worker backend.
 
-**Key interaction principle (Observe & Delegate, Don't Remote-Click):**
-- The phone stays aware of devices signed into the same OpenBitFun account and reads summarized status snapshots of active OpenBitFun sessions on those devices (running, waiting for confirmation, failed, completed).
-- Mobile does **not** recreate a desktop terminal, file tree, or manual remote-control UI.
-- When a remote session needs intervention, the user inspects a concise read-only summary and instructs **Bifang** (`让毕方查看日志并修复`, `让毕方批准继续`, `跑完叫我`). Bifang issues bounded actions to the target device's OpenBitFun host, gated by explicit one-time user approval for any write/execute side effect.
+**Key interaction principle (Device Awareness for Bifang, No Human Remote Operation):**
+- Connected OpenBitFun hosts exist in this app to give **Bifang** cross-device awareness and bounded delegated execution—**not** for the human to operate remote devices.
+- Humans who need hands-on terminal, file-tree, workspace, or direct session control use the separate **OpenBitFun Remote Controller** app.
+- In Bifang Mobile, the phone stays aware of devices signed into the same OpenBitFun account so Bifang can answer questions with grounded host evidence (running, waiting for confirmation, failed, completed, offline) and act when delegated.
+- When remote action is needed, the user simply talks to **Bifang** or confirms a scoped proposal; Bifang issues bounded actions to the target host, gated by explicit one-time user approval for any write/execute side effect.
 
 | Target | Status | Owns execution | Good fit | Constraints |
 |---|---|---|---|---|

@@ -15,12 +15,7 @@ of the selected remote device.
 
 ## Independent Personal Bifang prototype
 
-The standalone NSH app opens in a private conversation with Bifang. The **对话**
-tab includes private topics and a simulated person-to-person chat. **此刻**
-brings back plans, personal memos, artifacts and connected-device sessions.
-The prototype keeps its own local conversation and memory snapshot. Its
-invitation, incoming reply and connected-device actions are local fixtures.
-Real account-to-account IM and the model service are future integrations.
+OpenBitFun Mobile (Bifang) is a separate mobile product from the Remote Controller above, built around **native in-app IM and one persistent personal assistant (Bifang)**. The standalone NSH app opens in a private conversation with Bifang. The **对话** tab includes private topics and native person-to-person chats; **此刻** brings back plans, delegated tasks, personal memos, deliverables/spaces, and Bifang's connected-device awareness. Connected OpenBitFun hosts exist here only so Bifang can perceive cross-device context and execute user-approved actions—humans do not operate remote terminals or workspaces in this app. The prototype keeps its own local conversation and memory snapshot; real account-to-account IM, the model service, and live host connections are future integrations.
 
 The app targets NSH 0.8.1 for iOS, Android and web preview. The community
 HarmonyOS platform extension is documented in the [run guide](ai-messenger/README.md).

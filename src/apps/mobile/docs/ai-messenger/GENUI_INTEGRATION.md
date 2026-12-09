@@ -1,5 +1,7 @@
 # GenUI and MiniApp Integration
 
+In Bifang Mobile, GenUI and MiniApps turn multi-turn discussions, personal checklists, and cross-device findings into mobile-readable deliverables and lightweight tools inside `此刻 → 我的空间与交付`, instead of mirroring desktop interfaces onto a phone.
+
 ## 1. Three presentation layers
 
 ### Stable product UI — NSH

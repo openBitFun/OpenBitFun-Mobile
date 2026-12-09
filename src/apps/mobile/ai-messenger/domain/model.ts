@@ -644,9 +644,7 @@ export function deviceById(state: State, id?: string) { return findDevice(state,
 export function sessionById(state: State, id?: string) { return findSession(state, id); }
 export function proposalById(state: State, id: string) { return findProposal(state, id); }
 export function attentionCount(state: State): number {
-  const taskNeeds = state.tasks.filter(task => ["needs_input", "waiting_resource"].includes(task.status)).length;
-  const unlinkedSessionNeeds = state.remoteSessions.filter(s => s.status === "awaiting_approval" && !s.linkedTaskId).length;
-  return taskNeeds + unlinkedSessionNeeds;
+  return state.tasks.filter(task => ["needs_input", "waiting_resource"].includes(task.status)).length;
 }
 export function latestMessages(state: State, conversationId: string) {
   const conversation = findConversation(state, conversationId);

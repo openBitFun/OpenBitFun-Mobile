@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { companionPresence } from "./attention.ts";
 import { createDemoState } from "../fixtures/demo.ts";
-import { initialState, reduce } from "./model.ts";
+import { attentionCount, initialState, reduce } from "./model.ts";
 
 const now = 500_000;
 
@@ -11,11 +11,13 @@ test("fresh demo opens calm until the user delegates, then surfaces actionable a
   const primary = fresh.conversations.find(c => c.kind === "primary")!;
   assert.equal(companionPresence(fresh, primary, now).mood, "idle");
   assert.equal(companionPresence(fresh, primary, now).decision, undefined);
+  assert.equal(attentionCount(fresh), 0);
 
   const state = reduce(fresh, {
     type: "accept_proposal", proposalId: "proposal-mac-fix",
     taskId: "task-mac-fix", runId: "run-mac-unused", approvalId: "approval-mac-1", now
   });
+  assert.equal(attentionCount(state), 1);
   const waiting = companionPresence(state, primary, now);
   assert.equal(waiting.mood, "awaiting");
   assert.equal(waiting.decision?.taskId, "task-mac-fix");

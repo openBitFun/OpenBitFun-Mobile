@@ -130,7 +130,7 @@ export function StudioScreen() {
 
       {/* 3. Signed-in Account Devices */}
       <View class="gap-2.5">
-        <SectionTitle title="账号下已登录的设备" subtitle="用于感知 OpenBitFun 会话并由毕方代控"/>
+        <SectionTitle title="账号下已登录的设备" subtitle="开启后毕方可感知这些电脑的进展，你无需手动操作"/>
         {state().devices.map(dev =>
           <View class="rounded-3xl border border-border bg-card p-4 gap-2.5">
             <View class="flex-row items-center justify-between">

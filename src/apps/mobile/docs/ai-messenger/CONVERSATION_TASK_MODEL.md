@@ -3,12 +3,12 @@
 ## 1. Entities
 
 ### Conversation
-The current prototype distinguishes the private primary thread, a private topic with the same Bifang, and a local demonstration of a direct conversation with a person. Each thread owns its participants, ordered messages and unread state. Specialist Agent conversations, multi-person groups, server read cursors and membership changes are later service contracts. Conversation lifetime is independent of tasks.
+OpenBitFun Mobile is a native in-app IM product paired with one persistent personal assistant (Bifang). The current prototype distinguishes the private primary thread, a private topic with the same Bifang, and a local demonstration of a native direct conversation with a person. Each thread owns its participants, ordered messages and unread state. Specialist Agent collaborations, multi-person groups, server read cursors and membership changes are later service contracts. Conversation lifetime is independent of tasks.
 
 A private plan can lead to a message for another person. The recipient sees the approved invitation text under the user's identity. Private constraints and remembered preferences stay in the source thread. The human reply stays in the direct conversation. The personal assistant can bring that reply back to the user for a private decision. This round trip does not create a Task, a Run or a device approval.
 
 ### Agent
-Stable identity, role, capabilities, availability, policy and permission requirements. The primary assistant is a special persistent participant, not a separate UI mode.
+Stable identity, role, capabilities, availability, policy and permission requirements. The primary assistant (Bifang) is the persistent personal participant across private threads and future group collaborations. Specialist Agents are collaborators introduced later when group workflows open, not a separate v1 marketplace or top-level directory tab.
 
 ### Message
 Immutable identity and conversation sequence/revision; author; timestamp; content blocks; optional task/artifact/approval references; delivery/streaming metadata. Editing or retrying a response must not mutate another message's identity.
@@ -92,7 +92,7 @@ Each Run is bound to one immutable execution target. Reconnection does not resum
 
 ## 7. Artifact return
 
-An Artifact references the Task and originating Conversation. The same artifact is reachable from the conversation message and Activity/task detail. Completion posts one idempotent artifact message to the source Conversation. Duplicate completion events must not create duplicate delivery messages.
+An Artifact references the Task and originating Conversation. The same artifact is reachable from the conversation message and the Now tab (`此刻 → 我的空间与交付`) / task detail. Completion posts one idempotent artifact message to the source Conversation. Duplicate completion events must not create duplicate delivery messages.
 
 ## 8. Event ordering and idempotency
 
