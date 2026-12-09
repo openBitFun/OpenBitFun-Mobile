@@ -19,7 +19,8 @@ const choices = ["morning", "afternoon", "evening"] as const;
 const periodLabel = { morning: "上午", afternoon: "下午", evening: "晚上", any: "" };
 
 export function OutingActions(p: { state: State; direct: boolean }) {
-  const preview = signal<{ id: string; body: string } | null>(null);
+  const preview = signal<{ id: string; initialText: string } | null>(null);
+  const editedText = signal("");
   const outing = () => p.state.outing;
   const period = () => periodLabel[outing()?.period ?? "any"];
   const preference = () => "周末看展优先" + period();
@@ -34,8 +35,9 @@ export function OutingActions(p: { state: State; direct: boolean }) {
   function confirmInvite() {
     const current = appState().outing;
     const draft = preview();
-    if (!draft || !draft.body.trim() || current?.id !== draft.id || current.phase !== "draft" || focusedOutingDraft() !== current.id) return;
-    dispatch({ type: "share_outing", outingId: draft.id, body: draft.body.trim(), now: Date.now() });
+    const body = editedText().trim();
+    if (!draft || !body || current?.id !== draft.id || current.phase !== "draft" || focusedOutingDraft() !== current.id) return;
+    dispatch({ type: "share_outing", outingId: draft.id, body, now: Date.now() });
     leaveDraft();
     if (appState().outing?.phase === "shared") openChat(outingConversationId);
   }
@@ -60,11 +62,10 @@ export function OutingActions(p: { state: State; direct: boolean }) {
         <Copy size={12} muted>发给小林 · 本机演示</Copy>
         <Copy bold size={17}>邀请预览</Copy>
         <Copy size={14}>小林只会看到下面这段。对这份邀请的回复，毕方会带回来给你。</Copy>
-        <Input multiline accessibilityLabel="写给小林的邀请" value={preview()?.body ?? ""} onChange={({ value }) => {
-          const draft = preview();
-          if (draft) preview.set({ id: draft.id, body: value });
-        }} placeholder="写给小林的邀请" class="min-h-24 rounded-2xl bg-secondary px-3 py-2 text-foreground"/>
-        <Action primary title="确认分享给小林" disabled={!preview()?.body.trim()} onPress={confirmInvite}/>
+        <Input multiline accessibilityLabel="写给小林的邀请" defaultValue={preview()?.initialText ?? ""}
+          onChange={({ value }) => editedText.set(value)}
+          placeholder="写给小林的邀请" class="min-h-24 rounded-2xl bg-secondary px-3 py-2 text-foreground"/>
+        <Action primary title="确认分享给小林" disabled={!editedText().trim()} onPress={confirmInvite}/>
         <Action title="取消，回去再想想" onPress={() => preview.set(null)}/>
       </View> : <View class="gap-3">
         <Copy size={12} muted>只有你和毕方可见</Copy>
@@ -82,7 +83,10 @@ export function OutingActions(p: { state: State; direct: boolean }) {
         {remembered() ? <Copy size={12} muted>已记住这个偏好 · 可在「我的毕方」删除</Copy> : null}
         <Action primary title="预览给小林的邀请" onPress={() => {
           const current = outing();
-          if (current) preview.set({ id: current.id, body: outingInvitation(current) });
+          if (!current) return;
+          const initialText = outingInvitation(current);
+          editedText.set(initialText);
+          preview.set({ id: current.id, initialText });
         }}/>
       </View>}
       <View role="button" focusable onPress={leaveDraft} class="min-h-11 justify-center self-start px-1">

@@ -27,20 +27,22 @@ jobs:
           curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.8.1 sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Boot iPhone 17 Pro Max
+        id: boot_simulator
         run: |
           sim_id=$(xcrun simctl create 'Bifang review' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max com.apple.CoreSimulator.SimRuntime.iOS-26-5)
           echo "BIFANG_SIM_ID=$sim_id" >> "$GITHUB_ENV"
           xcrun simctl boot "$sim_id"
           xcrun simctl bootstatus "$sim_id" -b
           mkdir -p .nsh/review
+      - name: Exercise the chat on UIKit
+        run: nsh test App.ios.test.tsx --target ios --device "$BIFANG_SIM_ID"
       - name: Install and launch the standalone app
         id: install_app
+        if: ${{ !cancelled() && steps.boot_simulator.outcome == 'success' }}
         run: |
           nsh package App.tsx --target ios-simulator --device "$BIFANG_SIM_ID" --run
           bundle=$(xcrun simctl get_app_container "$BIFANG_SIM_ID" com.openbitfun.messenger.prototype app)
           ditto -c -k --keepParent "$bundle" .nsh/review/OpenBitFun-Mobile-simulator.zip
-      - name: Exercise the chat on UIKit
-        run: nsh test App.ios.test.tsx --target ios --device "$BIFANG_SIM_ID"
       - name: Check the saved outing and wardrobe after a process restart
         if: ${{ !cancelled() && steps.install_app.outcome == 'success' }}
         run: |

@@ -19,7 +19,6 @@ export function AskBifangAboutWork(p: { message: Message }) {
 
 interface ReplyPreview {
   summaryId: string;
-  body: string;
   suggestion: string;
   threadRevision: number;
 }
@@ -27,6 +26,10 @@ interface ReplyPreview {
 export function WorkReplyCard(p: { state: State; message: Message }) {
   const preview = signal<ReplyPreview | null>(null);
   const warning = signal("");
+  // Keep the native text view and its IME composition alive across keystrokes.
+  // Only opening/closing a preview changes its metadata.
+  const editedBody = signal("");
+  const canSend = signal(false);
   const context = () => workReplyContext(p.state, p.message);
   const evidence = () => workEvidence(p.state, Date.now());
   const session = () => p.state.remoteSessions.find(item => item.id === workSessionId);
@@ -36,7 +39,9 @@ export function WorkReplyCard(p: { state: State; message: Message }) {
     const current = context();
     if (!current || current.sent) return;
     const suggestion = evidence().reply;
-    preview.set({ summaryId: p.message.id, body: suggestion, suggestion, threadRevision: current.thread.revision });
+    editedBody.set(suggestion);
+    canSend.set(!!suggestion.trim());
+    preview.set({ summaryId: p.message.id, suggestion, threadRevision: current.thread.revision });
     warning.set("");
   }
 
@@ -44,8 +49,8 @@ export function WorkReplyCard(p: { state: State; message: Message }) {
     const draft = preview();
     const before = appState();
     const current = workReplyContext(before, p.message);
-    if (!draft || !current || current.sent || draft.summaryId !== p.message.id || !draft.body.trim()) return;
-    dispatch({ type: "send_work_reply", summaryId: draft.summaryId, body: draft.body,
+    if (!draft || !current || current.sent || draft.summaryId !== p.message.id || !editedBody().trim()) return;
+    dispatch({ type: "send_work_reply", summaryId: draft.summaryId, body: editedBody(),
       expectedSuggestion: draft.suggestion, threadRevision: draft.threadRevision, now: Date.now() });
     if (workReplyContext(appState(), p.message)?.sent) {
       preview.set(null);
@@ -74,16 +79,16 @@ export function WorkReplyCard(p: { state: State; message: Message }) {
       {preview()?.summaryId === p.message.id ? <View class="gap-2 border-t border-border pt-2">
         <Copy size={14} bold>回信给{context()?.thread.title}</Copy>
         <Copy size={12} muted>对方只会收到下面这段文字 · 本机演示</Copy>
-        <Input multiline accessibilityLabel="回信正文" value={preview()?.body ?? ""}
+        <Input multiline accessibilityLabel="回信正文" defaultValue={preview()?.suggestion}
           onChange={({ value }) => {
-            const current = preview();
-            if (current) preview.set({ ...current, body: value });
+            editedBody.set(value);
+            canSend.set(!!value.trim());
           }} class="min-h-24 rounded-2xl bg-secondary px-3 py-2 text-foreground"/>
         {warning() ? <View class="gap-2">
           <Copy size={13}>{warning()}</Copy>
-          <Action title="按最新进展重新拟稿" onPress={prepare}/>
+          <Action title="返回最新进展" onPress={() => { preview.set(null); warning.set(""); }}/>
         </View> : <Action primary title={"确认发给" + context()?.thread.title}
-          disabled={!preview()?.body.trim()} onPress={send}/>}
+          disabled={!canSend()} onPress={send}/>}
         <Action title="取消回信" onPress={() => { preview.set(null); warning.set(""); }}/>
       </View> : <Action title={"拟一句回给" + context()?.thread.title} onPress={prepare}/>}
     </View> : null}

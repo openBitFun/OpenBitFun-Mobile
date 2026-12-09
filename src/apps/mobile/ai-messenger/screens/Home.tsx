@@ -52,6 +52,7 @@ function StudioBadgeButton(p: { onPress: () => void }) {
 function ChatTab(p: { state: State }) {
   const drafts = signal<Record<string, string>>({});
   const selectedMessageId = signal<string | null>(null);
+  const menuThread = signal(activeConversationId());
   const decisionClock = signal(Date.now());
   const petQuip = signal<string | null>(null);
   let scroll: import("nsh").ScrollRef | undefined;
@@ -76,6 +77,14 @@ function ChatTab(p: { state: State }) {
     if (!expires) return;
     const timer = setTimeout(() => decisionClock.set(Date.now()), Math.max(1, expires - Date.now()));
     return () => clearTimeout(timer);
+  });
+
+  effect(() => {
+    const id = activeConversationId();
+    if (menuThread() !== id) {
+      menuThread.set(id);
+      selectedMessageId.set(null);
+    }
   });
 
   function toggleMessage(id: string) {
