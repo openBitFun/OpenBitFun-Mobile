@@ -35,7 +35,16 @@ jobs:
           xcrun simctl bootstatus "$sim_id" -b
           mkdir -p .nsh/review
       - name: Exercise the chat on UIKit
-        run: nsh test App.ios.test.tsx --target ios --device "$BIFANG_SIM_ID"
+        run: |
+          set -o pipefail
+          nsh test App.ios.test.tsx --target ios --device "$BIFANG_SIM_ID" 2>&1 | tee .nsh/review/ui-test.log
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: bifang-ui-diagnostics
+          path: src/apps/mobile/ai-messenger/.nsh/review/
+          include-hidden-files: true
+          if-no-files-found: warn
       - name: Install and launch the standalone app
         id: install_app
         if: ${{ !cancelled() && steps.boot_simulator.outcome == 'success' }}

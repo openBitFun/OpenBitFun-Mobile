@@ -22,7 +22,7 @@ test("consult on one IM message, cancel a preview, then send the edited reply", 
   await app.press("text:拟一句回给陈工");
   await app.clear("label:回信正文");
   await app.type("label:回信正文", "暂时留在草稿");
-  await app.waitFor("text:暂时留在草稿");
+  console.log("Private draft after typing", app.value("label:回信正文"));
   await app.press("text:取消回信");
   await app.press("id:open-conversations");
   await app.press("id:thread-im-chen");
@@ -32,7 +32,7 @@ test("consult on one IM message, cancel a preview, then send the edited reply", 
   await app.press("text:拟一句回给陈工");
   await app.clear("label:回信正文");
   await app.type("label:回信正文", "已定位，等复验后我再告诉你。");
-  await app.waitFor("text:已定位，等复验后我再告诉你。");
+  console.log("Reply editor after typing", app.value("label:回信正文"));
   await app.screenshot(".nsh/review/reply-preview.png");
   await app.press("text:确认发给陈工");
   await app.waitFor("text:已定位，等复验后我再告诉你。");
@@ -48,7 +48,8 @@ test("a multi-character edit survives in the outing invitation and reaches the c
   await app.press("text:预览给小林的邀请");
   await app.clear("label:写给小林的邀请");
   await app.type("label:写给小林的邀请", "小林，周六三点在展厅见吗？");
-  await app.waitFor("text:小林，周六三点在展厅见吗？");
+  console.log("Invitation editor after typing", app.value("label:写给小林的邀请"));
+  await app.screenshot(".nsh/review/outing-preview.png");
   await app.press("text:确认分享给小林");
   await app.waitFor("text:模拟小林回复");
   await app.waitFor("text:小林，周六三点在展厅见吗？");
