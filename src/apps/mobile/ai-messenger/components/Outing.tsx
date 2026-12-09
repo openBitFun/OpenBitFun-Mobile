@@ -1,8 +1,7 @@
 import { signal, View } from "nsh";
-import { Input } from "nsh/base";
 import { outingConversationId, outingInvitation, outingMemoryId } from "../domain/outings";
 import type { State } from "../domain/types";
-import { openChat } from "../navigation";
+import { navigation, openChat } from "../navigation";
 import { appState, dispatch } from "../store";
 import { Action, Card, Copy } from "./Primitives";
 
@@ -19,28 +18,11 @@ const choices = ["morning", "afternoon", "evening"] as const;
 const periodLabel = { morning: "上午", afternoon: "下午", evening: "晚上", any: "" };
 
 export function OutingActions(p: { state: State; direct: boolean }) {
-  const preview = signal<{ id: string; initialText: string } | null>(null);
-  const editedText = signal("");
   const outing = () => p.state.outing;
   const period = () => periodLabel[outing()?.period ?? "any"];
   const preference = () => "周末看展优先" + period();
   const remembered = () => p.state.memories.some(m => m.id === outingMemoryId && m.text === preference());
   const focused = () => !!outing() && focusedOutingDraft() === outing()?.id;
-
-  function leaveDraft() {
-    preview.set(null);
-    focusedOutingDraft.set(null);
-  }
-
-  function confirmInvite() {
-    const current = appState().outing;
-    const draft = preview();
-    const body = editedText().trim();
-    if (!draft || !body || current?.id !== draft.id || current.phase !== "draft" || focusedOutingDraft() !== current.id) return;
-    dispatch({ type: "share_outing", outingId: draft.id, body, now: Date.now() });
-    leaveDraft();
-    if (appState().outing?.phase === "shared") openChat(outingConversationId);
-  }
 
   if (p.direct) return <View class="gap-2">
     {outing()?.phase === "shared" ? <Action title="模拟小林回复" onPress={() =>
@@ -50,7 +32,7 @@ export function OutingActions(p: { state: State; direct: boolean }) {
 
   return <View class="gap-2">
     {!outing() && !p.state.messages.some(message => message.conversationId === "primary" && message.authorId === "user")
-      ? <View role="button" focusable onPress={() => startOuting()}
+      ? <View role="button" focusable accessibilityLabel="帮我约小林看展" onPress={() => startOuting()}
           class="self-start min-h-10 justify-center rounded-full border border-border bg-background px-3">
           <Copy size={13} class="text-obf-link">帮我约小林看展</Copy>
         </View> : null}
@@ -58,21 +40,12 @@ export function OutingActions(p: { state: State; direct: boolean }) {
     {outing()?.phase === "draft" && !focused() ? <Action title="继续商量看展" onPress={() =>
       focusedOutingDraft.set(outing()?.id ?? null)}/> : null}
     {outing()?.phase === "draft" && focused() ? <Card class="gap-3">
-      {preview() && preview()?.id === outing()?.id ? <View class="gap-3">
-        <Copy size={12} muted>发给小林 · 本机演示</Copy>
-        <Copy bold size={17}>邀请预览</Copy>
-        <Copy size={14}>小林只会看到下面这段。对这份邀请的回复，毕方会带回来给你。</Copy>
-        <Input multiline accessibilityLabel="写给小林的邀请" defaultValue={preview()?.initialText ?? ""}
-          onChange={({ value }) => editedText.set(value)}
-          placeholder="写给小林的邀请" class="min-h-24 rounded-2xl bg-secondary px-3 py-2 text-foreground"/>
-        <Action primary title="确认分享给小林" disabled={!editedText().trim()} onPress={confirmInvite}/>
-        <Action title="取消，回去再想想" onPress={() => preview.set(null)}/>
-      </View> : <View class="gap-3">
+      <View class="gap-3">
         <Copy size={12} muted>只有你和毕方可见</Copy>
         <Copy bold size={17}>周末和小林看展</Copy>
         <Copy size={14}>{period() ? "想约的时间 · " + period() : "你想约什么时间？可以直接告诉我。"}</Copy>
         <View class="flex-row gap-2">
-          {choices.map(choice => <View role="radio" focusable accessibilityState={{ checked: outing()?.period === choice }}
+          {choices.map(choice => <View role="radio" focusable accessibilityLabel={periodLabel[choice]} accessibilityState={{ checked: outing()?.period === choice }}
             onPress={() => dispatch({ type: "outing_note", outingId: outing()?.id, text: "我想约" + periodLabel[choice], period: choice, now: Date.now() })}
             class={`flex-1 min-h-11 items-center justify-center rounded-xl ${outing()?.period === choice ? "bg-accent" : "bg-secondary"}`}>
             <Copy bold={outing()?.period === choice} size={14}>{periodLabel[choice]}</Copy>
@@ -84,12 +57,12 @@ export function OutingActions(p: { state: State; direct: boolean }) {
         <Action primary title="预览给小林的邀请" onPress={() => {
           const current = outing();
           if (!current) return;
-          const initialText = outingInvitation(current);
-          editedText.set(initialText);
-          preview.set({ id: current.id, initialText });
+          navigation.push({ name: "outbound_preview", draft: {
+            kind: "outing", outingId: current.id, recipient: "小林", initialText: outingInvitation(current)
+          } });
         }}/>
-      </View>}
-      <View role="button" focusable onPress={leaveDraft} class="min-h-11 justify-center self-start px-1">
+      </View>
+      <View role="button" focusable onPress={() => focusedOutingDraft.set(null)} class="min-h-11 justify-center self-start px-1">
         <Copy size={13} class="text-obf-link">先聊别的</Copy>
       </View>
     </Card> : null}

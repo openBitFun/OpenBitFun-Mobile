@@ -16,7 +16,7 @@ export function Avatar(p: { id: string; size?: number; state: State }) {
 export function Action(p: { title: string; onPress: () => void; primary?: boolean; disabled?: boolean; destructive?: boolean }) {
   const tone = p.primary ? "bg-primary text-primary-foreground" :
     p.destructive ? "border border-destructive text-destructive" : "bg-secondary text-secondary-foreground";
-  return <View role="button" focusable disabled={p.disabled} onPress={p.onPress}
+  return <View role="button" focusable accessibilityLabel={p.title} disabled={p.disabled} onPress={p.onPress}
     class={`min-h-11 items-center justify-center rounded-2xl px-4 py-3 active:opacity-70 disabled:opacity-40 ${tone}`}>
     <Text class={p.primary ? "text-primary-foreground font-semibold" : p.destructive ? "text-destructive font-semibold" : "text-secondary-foreground font-semibold"}>{p.title}</Text>
   </View>;

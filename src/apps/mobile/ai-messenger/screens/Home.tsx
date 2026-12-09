@@ -203,7 +203,7 @@ function ChatTab(p: { state: State }) {
       </View>
     </View>
 
-    <Scroll class="flex-1" keyboardDismissMode="interactive" ref={node => { scroll = node; }}
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" ref={node => { scroll = node; }}
       onScroll={e => { follow = e.contentSize.height - e.size.height - e.offset.y < 80; }}>
       <View class="gap-3.5 px-4 pt-2 pb-4" onLayout={e => {
         if (follow) scroll?.scrollTo({ y: e.bounds.size.height, animated: false });
@@ -297,7 +297,7 @@ function ChatTab(p: { state: State }) {
           <Copy size={20}>＋</Copy>
         </View> : null}
         <View class="min-w-0 flex-1">
-          <Input
+          <Input testID="chat-message-input"
             value={draft()}
             onChange={({ value }) => editDraft(value)}
             onSubmit={send}

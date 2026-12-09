@@ -8,6 +8,7 @@ import { StudioScreen } from "./screens/Studio";
 import { SessionInspector } from "./screens/SessionInspector";
 import { NewTask } from "./screens/NewTask";
 import { TaskDetail } from "./screens/TaskDetail";
+import { OutboundPreview } from "./screens/OutboundPreview";
 import { ArtifactScreen } from "./screens/Artifact";
 import { archiveNotice, archiveReady } from "./store";
 import { Copy } from "./components/Primitives";
@@ -16,6 +17,7 @@ function Page(p: { route: Route }) {
   switch (p.route.name) {
     case "home": return <Home/>;
     case "topics": return <TopicsScreen/>;
+    case "outbound_preview": return <OutboundPreview draft={p.route.draft}/>;
     case "studio": return <StudioScreen/>;
     case "session": return <SessionInspector id={p.route.id}/>;
     case "new_task": return <NewTask conversationId={p.route.conversationId}/>;
