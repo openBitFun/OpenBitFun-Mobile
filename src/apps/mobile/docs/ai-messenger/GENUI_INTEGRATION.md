@@ -3,7 +3,7 @@
 ## 1. Three presentation layers
 
 ### Stable product UI — NSH
-Messages inbox, navigation, conversation timeline, composer, Agent profile, Task/Approval/Artifact cards, Activity and settings are authored as stable NSH screens and components.
+The private Bifang chat, person-to-person message thread, composer, Now tab, memory controls and Task/Approval/Artifact cards use stable NSH screens and components. The invitation preview is a product-owned component. A future generated card must obey the same recipient and sharing boundaries.
 
 ### Structured generated UI — NSH component registry
 Agent-generated interactive content is a versioned declarative payload rendered through a fixed allowlist of NSH components. It is not arbitrary TSX execution inside a conversation.

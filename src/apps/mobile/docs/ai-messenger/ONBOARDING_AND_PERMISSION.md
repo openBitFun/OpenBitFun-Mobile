@@ -9,7 +9,7 @@ Suggested first-run sequence:
 2. Land in the primary assistant thread with one concrete example prompt.
 3. User sends a first message; no desktop connection is required to start conversing or running foreground mobile tasks.
 4. Offer optional connected-device setup only when a task needs local files, a repository, GPU or another host capability.
-5. Offer optional BYO model/provider setup under Me; never block basic product entry on it.
+5. Offer optional BYO model/provider setup in Bifang’s settings; never block basic product entry on it.
 
 Cloud Runtime is deferred out of v1. The app must not simulate cloud execution or imply that Mobile can run durable background agents after the OS suspends it.
 

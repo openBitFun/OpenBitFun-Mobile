@@ -13,18 +13,18 @@ apps** flow uses a provider configured on the phone to generate local OpenUI
 documents. Its sessions, provider profiles, and generated app state are independent
 of the selected remote device.
 
-## Independent AI Messenger prototype
+## Independent Personal Bifang prototype
 
-`ai-messenger/` contains the standalone NSH prototype for the new AI Messenger +
-persistent assistant product. It has its own Messages / Activity / Me navigation,
-Agent conversations, group chats, task lifecycle, approvals and Artifact previews.
-It is intentionally separate from the Remote Controller above: it does not require
-a paired desktop to open, and its fixture runtime is not a production Agent backend.
-The prototype targets NSH 0.8.1 native iOS / Android and web preview, with
-HarmonyOS / OpenHarmony supported through the community NSH 0.8 platform
-extension [`huacnlee/nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos).
-Cloud Runtime is deferred out of v1 scope. See
-[`docs/ai-messenger/`](docs/ai-messenger/README.md) for the product/runtime contract.
+The standalone NSH app opens in a private conversation with Bifang. The **对话**
+tab includes private topics and a simulated person-to-person chat. **此刻**
+brings back plans, personal memos, artifacts and connected-device sessions.
+The prototype keeps its own local conversation and memory snapshot. Its
+invitation, incoming reply and connected-device actions are local fixtures.
+Real account-to-account IM and the model service are future integrations.
+
+The app targets NSH 0.8.1 for iOS, Android and web preview. The community
+HarmonyOS platform extension is documented in the [run guide](ai-messenger/README.md).
+See the [product and runtime specification](docs/ai-messenger/README.md).
 
 The official Relay needs no user deployment. Use the same login method and
 account on the phone and host; GitHub and email-code accounts are independent.
