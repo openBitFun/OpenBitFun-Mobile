@@ -1,21 +1,32 @@
-import { Image, Scroll, signal, View } from "nsh";
+import { Image, keyboardFrame, Scroll, signal, View } from "nsh";
 import { Input } from "nsh/base";
 import { isAvailable, TabBar } from "nsh/mobile";
 import {
   activeTab, appState, bifangColor, bifangFinish, dispatch, focusedTaskId,
-  hapticSelection, hopBifangToNextTask, hopBifangToTask, hopPulse, resetDemo,
+  hapticSelection, hopBifangToTask, hopPulse, resetDemo,
   setBifangColor, setBifangFinish, wardrobeBounce, type Tab
 } from "../store";
 import { navigation, openConversation } from "../navigation";
 import { attentionCount, unreadTotal } from "../domain/model";
-import { ART, BIFANG_COLORS, type BifangMood } from "../assets";
+import { ART, BIFANG_COLORS, moodFromTaskStatus, orbColorForMood, type BifangMood } from "../assets";
 import { BifangAvatar, BifangSprite } from "../components/BifangCompanion";
 import { ConversationRow } from "../components/ConversationRow";
 import { Action, Copy, PageHeader, SectionTitle } from "../components/Primitives";
-import { TaskCard } from "../components/TaskCard";
-import type { State } from "../domain/types";
+import type { State, Task, TaskProposal } from "../domain/types";
 
 const TABS: readonly Tab[] = ["毕方", "消息", "我的"];
+
+type FocusCard =
+  | { kind: "task"; id: string; task: Task; mood: BifangMood; statusLine: string; title: string; cta: string; speech: string }
+  | { kind: "proposal"; id: string; proposal: TaskProposal; mood: BifangMood; statusLine: string; title: string; cta: string; speech: string };
+
+function greetingByHour(): string {
+  const hour = new Date().getHours();
+  if (hour < 11) return "早安";
+  if (hour < 14) return "午安";
+  if (hour < 18) return "下午好";
+  return "晚上好";
+}
 
 function workspaceMood(state: State): BifangMood {
   if (state.tasks.some(t => t.status === "needs_input")) return "awaiting";
@@ -24,43 +35,155 @@ function workspaceMood(state: State): BifangMood {
   return "idle";
 }
 
-function BifangHome(p: { state: State; onOpenWardrobe: () => void; onOpenMessages: () => void }) {
+function LightFocusCard(p: {
+  state: State;
+  card: FocusCard;
+  focused: boolean;
+  onFocus: () => void;
+  onOpen: () => void;
+  onPet: (quip: string) => void;
+}) {
+  const orb = orbColorForMood(p.card.mood);
+  const isUrgent = p.card.mood === "awaiting";
+
+  return <View style={{ position: "relative", paddingTop: p.focused ? 54 : 0, overflow: "visible" }}>
+    {/* The ONE living Bifang perched right on top of the focused card's rim */}
+    {p.focused ? <View style={{
+      position: "absolute",
+      top: -6,
+      right: 22,
+      zIndex: 10
+    }}>
+      <BifangSprite
+        agentId="bifang"
+        state={p.state}
+        mood={p.card.mood}
+        size={72}
+        hopTrigger={hopPulse() + wardrobeBounce()}
+        interactive
+        onPet={p.onPet}
+      />
+    </View> : null}
+
+    <View
+      role="button"
+      focusable
+      onPress={() => {
+        if (!p.focused) {
+          p.onFocus();
+        } else {
+          p.onOpen();
+        }
+      }}
+      class="rounded-3xl bg-card px-5 py-4 active:opacity-85"
+      style={{
+        borderWidth: p.focused ? 1.5 : 1,
+        borderColor: p.focused ? orb : "rgba(128, 128, 120, 0.16)",
+        boxShadow: p.focused
+          ? [{ x: 0, y: 12, blur: 28, color: "rgba(46, 140, 134, 0.12)" }]
+          : [{ x: 0, y: 3, blur: 12, color: "rgba(23, 23, 23, 0.04)" }]
+      }}>
+      <View class="flex-row items-center gap-3">
+        <View class="min-w-0 flex-1 gap-1.5">
+          <View class="flex-row items-center gap-1.5">
+            <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: orb }}/>
+            <Copy size={12} muted>{p.card.statusLine}</Copy>
+          </View>
+          <Copy bold size={16}>{p.card.title}</Copy>
+        </View>
+        <View
+          role="button"
+          focusable
+          onPress={p.onOpen}
+          class={`min-h-9 items-center justify-center rounded-full px-3.5 py-1.5 active:opacity-75 ${isUrgent ? "bg-primary" : "bg-secondary"}`}>
+          <Copy size={12} bold class={isUrgent ? "text-primary-foreground" : "text-foreground"}>{p.card.cta}</Copy>
+        </View>
+      </View>
+    </View>
+  </View>;
+}
+
+function BifangHome(p: { state: State; onOpenWardrobe: () => void }) {
   const quickText = signal("");
   const petQuip = signal<string | null>(null);
-  const filter = signal<"全部" | "待确认" | "进行中" | "已完成">("全部");
+  const showCompleted = signal(false);
 
-  const pendingProposals = () => p.state.proposals.filter(item => item.status === "pending").length;
-  const pendingApprovals = () => p.state.tasks.filter(t => t.status === "needs_input").length;
-  const latestArtifact = () => p.state.artifacts[p.state.artifacts.length - 1];
-
-  const entries = () => [...p.state.tasks].filter(task => {
-    if (filter() === "待确认") return ["needs_input", "waiting_resource"].includes(task.status);
-    if (filter() === "进行中") return ["queued", "running", "paused"].includes(task.status);
-    if (filter() === "已完成") return task.status === "completed";
-    return true;
-  }).sort((a, b) => b.updatedAt - a.updatedAt);
-
-  const currentFocus = () => {
-    const list = entries();
-    if (!list.length) return undefined;
-    return list.some(t => t.id === focusedTaskId()) ? focusedTaskId() : list[0].id;
-  };
-
-  const heroHeadline = () => {
-    if (pendingApprovals() > 0 && pendingProposals() > 0) {
-      return `${pendingApprovals()} 项待确认 · ${pendingProposals()} 个新提案`;
+  const cards = (): FocusCard[] => {
+    const list: FocusCard[] = [];
+    for (const task of p.state.tasks) {
+      if (task.status === "cancelled") continue;
+      if (task.status === "completed" && !showCompleted()) continue;
+      const target = task.effectiveTarget === "mobile" ? "此手机" : "设计工作站";
+      const statusText = task.status === "needs_input"
+        ? `待你确认 · ${target}`
+        : task.status === "waiting_resource"
+          ? `工作站离线 · ${target}`
+          : task.status === "paused"
+            ? `已暂停 · ${target}`
+            : task.status === "completed"
+              ? "已完成 · 可阅读交付稿"
+              : `进行中 · ${target}`;
+      const speech = task.status === "needs_input"
+        ? "工作站文件读取等你点一下确认"
+        : task.status === "waiting_resource"
+          ? "工作站离线了，重连就能继续"
+          : task.status === "completed"
+            ? "交付稿已经整理好，随时可以看看"
+            : "正在专心帮你推进这件事";
+      const cta = task.status === "needs_input" ? "去确认" : task.status === "completed" ? "阅读" : "查看";
+      list.push({
+        kind: "task",
+        id: task.id,
+        task,
+        mood: moodFromTaskStatus(task.status),
+        statusLine: statusText,
+        title: task.title,
+        cta,
+        speech
+      });
     }
-    if (pendingApprovals() > 0) return `有 ${pendingApprovals()} 件事等你点确认`;
-    if (pendingProposals() > 0) return `毕方整理了 ${pendingProposals()} 个新提案`;
-    if (p.state.tasks.some(t => t.status === "running")) return "毕方正在专心推进你的事";
-    return "一切就绪，随时告诉我下一步";
+    for (const proposal of p.state.proposals) {
+      if (proposal.status !== "pending") continue;
+      list.push({
+        kind: "proposal",
+        id: proposal.id,
+        proposal,
+        mood: "idle",
+        statusLine: "新提案 · 等你拍板",
+        title: proposal.title,
+        cta: "看看",
+        speech: "我帮你拟了个新提案，点开就能一键开始"
+      });
+    }
+    return list;
   };
 
-  const heroBubble = () => petQuip() ?? (
-    pendingApprovals() > 0
-      ? "点我揉揉毛，或点下方让我跳去巡检任务～"
-      : "有想法直接说，我会一直帮你记着并推进"
-  );
+  const completedCount = () => p.state.tasks.filter(t => t.status === "completed").length;
+  const latestArtifact = () => p.state.artifacts[p.state.artifacts.length - 1];
+  const currentFocusId = () => {
+    const list = cards();
+    if (!list.length) return undefined;
+    return list.some(c => c.id === focusedTaskId()) ? focusedTaskId() : list[0].id;
+  };
+  const focusedCard = () => cards().find(c => c.id === currentFocusId());
+  const coatMeta = () => BIFANG_COLORS.find(c => c.key === bifangColor()) ?? BIFANG_COLORS[0];
+
+  const topSentence = () => petQuip() ?? focusedCard()?.speech ?? "今天很安静，有想法随时告诉我";
+  const topOrb = () => orbColorForMood(focusedCard()?.mood ?? "idle");
+
+  function handleFocus(id: string) {
+    petQuip.set(null);
+    hopBifangToTask(id);
+  }
+
+  function handleOpen(card: FocusCard) {
+    hopBifangToTask(card.id);
+    if (card.kind === "task") {
+      navigation.push({ name: "task", id: card.task.id });
+    } else {
+      openConversation(card.proposal.conversationId);
+    }
+  }
 
   function quickSend() {
     const text = quickText().trim();
@@ -69,129 +192,96 @@ function BifangHome(p: { state: State; onOpenWardrobe: () => void; onOpenMessage
     dispatch({ type: "send_message", conversationId: "primary", authorId: "user", text, now });
     dispatch({
       type: "send_message", conversationId: "primary", authorId: "bifang",
-      text: "收到！我已经在主对话记下了，需要我整理成任务提案时告诉我一声就好。",
+      text: "收到！我记下了，如果想让我正式立项推进，点下方「整理成任务提案」就好。",
       now: now + 1
     });
     quickText.set("");
     openConversation("primary");
   }
 
-  return <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass={`gap-5 px-4 pt-2 ${isAvailable ? "pb-28" : "pb-8"}`}>
-    {/* Living Bifang Hero Stage (Muse-style personal companion canvas) */}
-    <View class="rounded-3xl border border-border overflow-hidden"
-      style={{
-        position: "relative",
-        boxShadow: [{ x: 0, y: 12, blur: 28, color: "rgba(46, 140, 134, 0.14)" }]
-      }}>
-      <Image src={ART.heroCanvas} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, width: "100%", height: "100%", objectFit: "cover" }}/>
-      <View style={{
-        position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
-        backgroundImage: "linear-gradient(155deg, rgba(255,255,255,0.44) 0%, rgba(234,243,238,0.72) 100%)"
-      }}/>
-      <View class="p-4 gap-3.5" style={{ position: "relative" }}>
-        <View class="flex-row items-center gap-3">
-          <View class="min-w-0 flex-1 gap-1.5">
-            <View class="self-start flex-row items-center gap-1.5 rounded-full px-2.5 py-1"
-              style={{ backgroundColor: "rgba(255, 255, 255, 0.84)" }}>
-              <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: "#2E8C86" }}/>
-              <Copy size={11} bold class="text-[#1D4E4A]">你的专属毕方</Copy>
-            </View>
-            <Copy bold size={20} class="text-[#162927]">{heroHeadline()}</Copy>
-            <View class="self-start rounded-2xl px-3 py-1.5" style={{ backgroundColor: "rgba(255, 255, 255, 0.88)" }}>
-              <Copy size={12} class="text-[#2C4A46]">{heroBubble()}</Copy>
+  return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
+    <Scroll class="flex-1" keyboardDismissMode="interactive" contentClass={isAvailable ? "pb-32" : "pb-24"}>
+      {/* Seamless, borderless dawn atmosphere header with feathered bottom fade */}
+      <View style={{ position: "relative" }} class="pt-[env(safe-area-inset-top)]">
+        <Image src={ART.heroCanvas} style={{
+          position: "absolute", top: 0, left: 0, right: 0, bottom: 0,
+          width: "100%", height: "100%", objectFit: "cover", opacity: 0.45,
+          maskImage: "linear-gradient(to bottom, black 0%, black 48%, transparent 100%)"
+        }}/>
+        <View class="px-5 pt-4 pb-8 gap-2.5" style={{ position: "relative" }}>
+          <View class="flex-row items-center justify-between">
+            <Copy bold size={28}>{greetingByHour()}</Copy>
+            <View role="button" focusable onPress={p.onOpenWardrobe}
+              class="flex-row items-center gap-2 rounded-full bg-card border border-border px-3 py-1.5 active:opacity-75"
+              style={{ boxShadow: [{ x: 0, y: 2, blur: 8, color: "rgba(23, 23, 23, 0.06)" }] }}>
+              <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: coatMeta().hex }}/>
+              <Copy size={12} bold>{coatMeta().name}</Copy>
             </View>
           </View>
-          <BifangSprite
-            agentId="bifang"
+          <View class="flex-row items-center gap-2">
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: topOrb() }}/>
+            <Copy size={15} muted class="flex-1">{topSentence()}</Copy>
+          </View>
+        </View>
+      </View>
+
+      {/* Main airy card stream — ONLY ONE living Bifang on the entire screen */}
+      <View class="px-5 pt-2 gap-3.5">
+        {cards().length > 0 ? cards().map(card =>
+          <LightFocusCard
             state={p.state}
-            mood={workspaceMood(p.state)}
-            size={102}
-            hopTrigger={hopPulse() + wardrobeBounce()}
-            interactive
-            onPet={(quip) => petQuip.set(quip)}
+            card={card}
+            focused={currentFocusId() === card.id}
+            onFocus={() => handleFocus(card.id)}
+            onOpen={() => handleOpen(card)}
+            onPet={(q) => petQuip.set(q)}
+          />) : <View class="items-center py-10 gap-3">
+          <BifangSprite agentId="bifang" state={p.state} mood="idle" size={124} interactive onPet={(q) => petQuip.set(q)}/>
+          <Copy bold size={17}>所有事情都处理完啦</Copy>
+          <Copy muted size={13}>点下方输入框，随时跟我聊点新的</Copy>
+        </View>}
+
+        {/* Progressive disclosure: completed items & latest artifact tucked quietly below */}
+        {completedCount() > 0 ? <View role="button" focusable onPress={() => { hapticSelection(); showCompleted.set(!showCompleted()); }}
+          class="self-center rounded-full px-4 py-2 active:opacity-70">
+          <Copy size={12} muted>{showCompleted() ? "收起已完成" : `还有 ${completedCount()} 项已完成 ›`}</Copy>
+        </View> : null}
+
+        {latestArtifact() ? <View role="button" focusable onPress={() => navigation.push({ name: "artifact", id: latestArtifact()!.id })}
+          class="mt-2 rounded-3xl border border-border bg-card overflow-hidden active:opacity-85"
+          style={{ boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(23, 23, 23, 0.06)" }] }}>
+          <Image src={ART.coverBrief} style={{ width: "100%", height: 112, objectFit: "cover" }}/>
+          <View class="px-4 py-3 flex-row items-center justify-between">
+            <View class="gap-0.5 flex-1">
+              <Copy size={11} bold class="text-[#2E8C86]">最新交付</Copy>
+              <Copy bold size={15}>{latestArtifact()!.title}</Copy>
+            </View>
+            <Copy size={16} muted>›</Copy>
+          </View>
+        </View> : null}
+      </View>
+    </Scroll>
+
+    {/* Calm floating Muse-style quick-say composer */}
+    <View class="px-5 pt-2" style={{ paddingBottom: isAvailable ? 14 : 10 }}>
+      <View class="flex-row items-center gap-2 rounded-full bg-card border border-border pl-4 pr-1.5 py-1.5"
+        style={{ boxShadow: [{ x: 0, y: 8, blur: 24, color: "rgba(23, 23, 23, 0.09)" }] }}>
+        <View class="min-w-0 flex-1">
+          <Input
+            value={quickText()}
+            onChange={({ value }) => quickText.set(value)}
+            onSubmit={quickSend}
+            placeholder="跟毕方说句话…"
+            class="min-h-10 text-foreground"
           />
         </View>
-
-        {/* Direct Muse-style quick chat bar right on the companion stage */}
-        <View class="flex-row items-center gap-2 rounded-2xl bg-card border border-border p-1.5">
-          <View class="min-w-0 flex-1">
-            <Input
-              value={quickText()}
-              onChange={({ value }) => quickText.set(value)}
-              onSubmit={quickSend}
-              placeholder="跟毕方说句话，随时交代新想法…"
-              class="min-h-10 px-2.5 text-foreground"
-            />
-          </View>
-          <View role="button" focusable disabled={!quickText().trim()} onPress={quickSend}
-            class="h-10 w-10 items-center justify-center rounded-xl bg-primary disabled:opacity-35 active:opacity-80">
-            <Copy bold class="text-primary-foreground">↑</Copy>
-          </View>
-        </View>
-
-        <View class="flex-row gap-2">
-          <View role="button" focusable onPress={() => openConversation("primary")}
-            class="flex-1 min-h-9 items-center justify-center rounded-2xl px-3 py-2 active:opacity-80"
-            style={{ backgroundColor: "#162927" }}>
-            <Copy size={12} bold class="text-white">进入主对话</Copy>
-          </View>
-          <View role="button" focusable onPress={() => hopBifangToNextTask()}
-            class="flex-1 min-h-9 items-center justify-center rounded-2xl px-3 py-2 active:opacity-80"
-            style={{ backgroundColor: "rgba(255, 255, 255, 0.86)" }}>
-            <Copy size={12} bold class="text-[#162927]">跳去巡检</Copy>
-          </View>
-          <View role="button" focusable onPress={p.onOpenWardrobe}
-            class="min-h-9 items-center justify-center rounded-2xl px-3 py-2 active:opacity-80"
-            style={{ backgroundColor: "rgba(255, 255, 255, 0.86)" }}>
-            <Copy size={12} bold class="text-[#162927]">换装</Copy>
-          </View>
+        <View role="button" focusable onPress={() => quickText().trim() ? quickSend() : openConversation("primary")}
+          class="h-10 w-10 items-center justify-center rounded-full bg-primary active:opacity-80">
+          <Copy bold class="text-primary-foreground">{quickText().trim() ? "↑" : "›"}</Copy>
         </View>
       </View>
     </View>
-
-    {/* Interactive Task-Hopping Stage */}
-    <View class="gap-3">
-      <SectionTitle title="毕方巡检台" subtitle="你的毕方会在不同任务间跳跃汇报状态" action="看消息" onAction={p.onOpenMessages}/>
-      <View class="flex-row flex-wrap gap-2">
-        {(["全部", "待确认", "进行中", "已完成"] as const).map(item =>
-          <View role="button" focusable onPress={() => { hapticSelection(); filter.set(item); }}
-            class={`rounded-full px-3.5 py-1.5 ${filter() === item ? "bg-primary" : "bg-secondary"}`}>
-            <Copy size={12} bold={filter() === item} class={filter() === item ? "text-primary-foreground" : ""}>{item}</Copy>
-          </View>)}
-      </View>
-      {entries().map(task =>
-        <TaskCard
-          state={p.state}
-          task={task}
-          perched={currentFocus() === task.id}
-          onSummonBifang={() => hopBifangToTask(task.id)}
-          onPress={() => { hopBifangToTask(task.id); navigation.push({ name: "task", id: task.id }); }}
-        />)}
-      {!entries().length ? <View class="rounded-3xl border border-border bg-card p-5 items-center gap-2">
-        <BifangSprite agentId="bifang" state={p.state} mood="done" size={62} interactive/>
-        <Copy muted size={13}>这里暂时没有{filter()}的任务。</Copy>
-      </View> : null}
-    </View>
-
-    {/* Editorial Artifact / Brief Preview Card */}
-    <View class="gap-2">
-      <SectionTitle title="交付与简报"/>
-      <View role="button" focusable
-        onPress={() => latestArtifact() ? navigation.push({ name: "artifact", id: latestArtifact()!.id }) : navigation.push({ name: "task", id: "task-brief" })}
-        class="rounded-3xl border border-border bg-card overflow-hidden active:opacity-85"
-        style={{ boxShadow: [{ x: 0, y: 8, blur: 22, color: "rgba(23, 23, 23, 0.07)" }] }}>
-        <Image src={ART.coverBrief} style={{ width: "100%", height: 124, objectFit: "cover" }}/>
-        <View class="p-4 flex-row items-center gap-3">
-          <View class="flex-1 gap-0.5">
-            <Copy size={11} bold class="text-[#2E8C86]">{latestArtifact() ? "最新交付文稿" : "正在整理中 · 毕方"}</Copy>
-            <Copy bold size={16}>{latestArtifact()?.title ?? "独立手机端评审简报"}</Copy>
-            <Copy size={12} muted>点击查看完整内容、执行记录与来源会话</Copy>
-          </View>
-          <Copy size={18} class="text-obf-link">›</Copy>
-        </View>
-      </View>
-    </View>
-  </Scroll>;
+  </View>;
 }
 
 function MessagesInbox(p: { state: State }) {
@@ -236,7 +326,7 @@ function MessagesInbox(p: { state: State }) {
 
     {/* Focused Topic Threads with Bifang */}
     <View class="gap-2">
-      <SectionTitle title="专题会话" subtitle="按事情分线程，还是同一只毕方陪你聊" action="＋ 新建专题" onAction={() => navigation.push({ name: "new_topic" })}/>
+      <SectionTitle title="专题会话" action="＋ 新建专题" onAction={() => navigation.push({ name: "new_topic" })}/>
       <View class="rounded-3xl border border-border bg-card overflow-hidden"
         style={{ boxShadow: [{ x: 0, y: 4, blur: 14, color: "rgba(23, 23, 23, 0.05)" }] }}>
         {topics().map((item, idx) =>
@@ -247,7 +337,7 @@ function MessagesInbox(p: { state: State }) {
 
     {/* Real People + External / Scoped Agents */}
     <View class="gap-2">
-      <SectionTitle title="协作群聊与联系人" subtitle="真实同事、他们的毕方，以及独立权限的值守 Agent" action="＋ 拉群" onAction={() => navigation.push({ name: "new_group" })}/>
+      <SectionTitle title="协作群聊与联系人" action="＋ 拉群" onAction={() => navigation.push({ name: "new_group" })}/>
       <View class="rounded-3xl border border-border bg-card overflow-hidden"
         style={{ boxShadow: [{ x: 0, y: 4, blur: 14, color: "rgba(23, 23, 23, 0.05)" }] }}>
         {social().map((item, idx) =>
@@ -268,7 +358,7 @@ const PREVIEW_MOODS: readonly { key: BifangMood; label: string }[] = [
 
 function MeWardrobe(p: { state: State }) {
   const previewMood = signal<BifangMood>("idle");
-  const petMsg = signal("挑一个你喜欢的配色和质感，全 App 会立刻同步换装！");
+  const petMsg = signal("挑一个喜欢的配色和质感，全 App 同步换装");
   const selectedMeta = () => BIFANG_COLORS.find(c => c.key === bifangColor()) ?? BIFANG_COLORS[0];
 
   return <Scroll class="flex-1" contentClass={`gap-5 px-4 pt-2 ${isAvailable ? "pb-28" : "pb-8"}`}>
@@ -280,7 +370,7 @@ function MeWardrobe(p: { state: State }) {
         <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, backgroundColor: "rgba(255,255,255,0.54)" }}/>
         <View class="items-center gap-2 py-5 px-4" style={{ position: "relative" }}>
           <View class="self-start rounded-full px-2.5 py-1" style={{ backgroundColor: "rgba(255,255,255,0.85)" }}>
-            <Copy size={11} bold class="text-[#1D4E4A]">毕方装扮工坊 · PR #4041</Copy>
+            <Copy size={11} bold class="text-[#1D4E4A]">毕方装扮工坊</Copy>
           </View>
           <BifangSprite
             agentId="bifang"
@@ -299,7 +389,6 @@ function MeWardrobe(p: { state: State }) {
       </View>
 
       <View class="p-4 gap-4">
-        {/* Finish Toggle */}
         <View class="gap-1.5">
           <Copy size={12} bold muted>材质质感</Copy>
           <View class="flex-row gap-2">
@@ -314,7 +403,6 @@ function MeWardrobe(p: { state: State }) {
           </View>
         </View>
 
-        {/* Official Color Swatches */}
         <View class="gap-2">
           <View class="flex-row items-center justify-between">
             <Copy size={12} bold muted>身体配色</Copy>
@@ -337,7 +425,6 @@ function MeWardrobe(p: { state: State }) {
           </View>
         </View>
 
-        {/* Antenna Orb / Expression Preview */}
         <View class="gap-1.5">
           <Copy size={12} bold muted>状态天线球预览</Copy>
           <View class="flex-row flex-wrap gap-1.5">
@@ -416,7 +503,7 @@ export function Home() {
   }
 
   return <View class="flex-1 bg-background">
-    <PageHeader
+    {tab() !== "毕方" ? <PageHeader
       title={tab()}
       large
       action={tab() === "消息"
@@ -424,15 +511,10 @@ export function Home() {
             class="h-10 items-center justify-center rounded-full bg-secondary px-3.5 active:opacity-75">
             <Copy size={13} bold class="text-obf-link">联系人</Copy>
           </View>
-        : tab() === "毕方"
-          ? <View role="button" focusable onPress={() => navigation.push({ name: "new_topic" })}
-              class="h-10 items-center justify-center rounded-full bg-secondary px-3.5 active:opacity-75">
-              <Copy size={13} bold class="text-obf-link">＋ 新专题</Copy>
-            </View>
-          : undefined}
-    />
+        : undefined}
+    /> : null}
     <View class="flex-1">
-      {tab() === "毕方" ? <BifangHome state={state()} onOpenWardrobe={() => switchTab("我的")} onOpenMessages={() => switchTab("消息")}/> : null}
+      {tab() === "毕方" ? <BifangHome state={state()} onOpenWardrobe={() => switchTab("我的")}/> : null}
       {tab() === "消息" ? <MessagesInbox state={state()}/> : null}
       {tab() === "我的" ? <MeWardrobe state={state()}/> : null}
     </View>
