@@ -1,0 +1,49 @@
+name: Bifang iOS prototype
+on:
+  push:
+    branches: ["wgq/independent-ai-mobile-product"]
+    paths:
+      - "src/apps/mobile/ai-messenger/**"
+      - ".github/workflows/bifang-ios.yml"
+  pull_request:
+    paths:
+      - "src/apps/mobile/ai-messenger/**"
+      - ".github/workflows/bifang-ios.yml"
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: src/apps/mobile/ai-messenger
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install NSH 0.8.1
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.8.1 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Boot iPhone 17 Pro Max
+        run: |
+          sim_id=$(xcrun simctl create 'Bifang review' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+          echo "BIFANG_SIM_ID=$sim_id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$sim_id"
+          xcrun simctl bootstatus "$sim_id" -b
+          mkdir -p .nsh/review
+      - name: Install and launch the standalone app
+        run: |
+          nsh package App.tsx --target ios-simulator --device "$BIFANG_SIM_ID" --run
+          bundle=$(xcrun simctl get_app_container "$BIFANG_SIM_ID" com.openbitfun.messenger.prototype app)
+          ditto -c -k --keepParent "$bundle" .nsh/review/OpenBitFun-Mobile-simulator.zip
+      - name: Exercise the chat on UIKit
+        run: nsh test App.ios.test.tsx --target ios --device "$BIFANG_SIM_ID"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: bifang-ios-review
+          path: src/apps/mobile/ai-messenger/.nsh/review/
+          include-hidden-files: true
+          if-no-files-found: warn
