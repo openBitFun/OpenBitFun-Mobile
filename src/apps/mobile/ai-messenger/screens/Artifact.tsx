@@ -1,6 +1,6 @@
 import { Scroll, View } from "nsh";
 import { appState } from "../store";
-import { navigation } from "../navigation";
+import { navigation, openConversation } from "../navigation";
 import { PageHeader, Copy, Action } from "../components/Primitives";
 
 export function ArtifactScreen(p: { id: string }) {
@@ -9,7 +9,7 @@ export function ArtifactScreen(p: { id: string }) {
   const item = artifact()!;
   return <View class="flex-1 bg-background">
     <PageHeader title="交付物" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" contentClass="gap-4 px-5 py-5">
+    <Scroll class="flex-1" contentClass="gap-4 px-5 py-5 pb-8">
       <Copy muted size={12}>任务交付 · 修订版 {item.revision}</Copy>
       <Copy bold size={25}>{item.title}</Copy>
       <View class="h-px bg-border"/>
@@ -22,7 +22,7 @@ export function ArtifactScreen(p: { id: string }) {
           <Copy>{body}</Copy>
         </View>;
       })}
-      <Action title="回到来源对话" onPress={() => navigation.push({ name: "conversation", id: item.conversationId })}/>
+      <Action title="回到来源对话" onPress={() => openConversation(item.conversationId)}/>
     </Scroll>
   </View>;
 }

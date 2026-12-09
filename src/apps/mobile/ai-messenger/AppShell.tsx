@@ -1,5 +1,6 @@
 import { View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
+import { isAvailable } from "nsh/mobile";
 import { navigation, type Route } from "./navigation";
 import { Home } from "./screens/Home";
 import { Conversation } from "./screens/Conversation";
@@ -23,7 +24,14 @@ function Page(p: { route: Route }) {
 export default function AppShell() {
   return <View class="flex-1 bg-background">
     <NavStack state={navigation} style={{ flex: 1 }}>
-      {(route) => <NavPage headerVisible={false}><View class="flex-1 bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"><Page route={route}/></View></NavPage>}
+      {(route) => {
+        const padBottom = route.name !== "home" || !isAvailable;
+        return <NavPage headerVisible={false}>
+          <View class={`flex-1 bg-background pt-[env(safe-area-inset-top)] ${padBottom ? "pb-[env(safe-area-inset-bottom)]" : ""}`}>
+            <Page route={route}/>
+          </View>
+        </NavPage>;
+      }}
     </NavStack>
   </View>;
 }

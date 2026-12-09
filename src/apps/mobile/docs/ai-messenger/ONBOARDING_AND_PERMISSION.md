@@ -7,12 +7,11 @@ The first screen is the primary assistant welcome conversation, not device pairi
 Suggested first-run sequence:
 1. Sign in or create an account.
 2. Land in the primary assistant thread with one concrete example prompt.
-3. User sends a first message; no desktop connection or user-supplied API key is required for the default managed experience.
-4. When the first request needs durable execution, explain that it will run in Cloud if that service is enabled.
-5. Offer optional connected-device setup only when a task needs local files, a repository, GPU or another host capability.
-6. Offer optional BYO model/provider setup under Me; never block basic product entry on it.
+3. User sends a first message; no desktop connection is required to start conversing or running foreground mobile tasks.
+4. Offer optional connected-device setup only when a task needs local files, a repository, GPU or another host capability.
+5. Offer optional BYO model/provider setup under Me; never block basic product entry on it.
 
-If Cloud is not yet enabled for the account, the app must say so and offer the currently available supported path. It must not simulate cloud execution or imply that Mobile can run durable background agents after the OS suspends it.
+Cloud Runtime is deferred out of v1. The app must not simulate cloud execution or imply that Mobile can run durable background agents after the OS suspends it.
 
 ## 2. Model and provider setup
 

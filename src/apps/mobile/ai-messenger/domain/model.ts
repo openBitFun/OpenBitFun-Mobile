@@ -1,11 +1,18 @@
 import type {
-  Activity, Agent, Approval, Conversation, ExecutionTarget, Message, Run, State,
-  Task, TaskInstruction, TaskStatus
+  Activity, Agent, Approval, Conversation, ExecutionTarget, Message,
+  ProposalApprovalTemplate, Run, State, Task, TaskInstruction, TaskProposal, TaskStatus
 } from "./types.ts";
 
 export type Action =
   | { type: "send_message"; conversationId: string; authorId: string; text: string; now: number }
+  | { type: "open_agent_conversation"; agentId: string }
   | { type: "create_group"; id: string; title: string; participantIds: string[]; now: number }
+  | { type: "propose_task"; id: string; conversationId: string; proposerAgentId: string; ownerAgentId: string;
+      collaboratorAgentIds?: string[]; title: string; objective: string; suggestedTarget: ExecutionTarget;
+      approval?: ProposalApprovalTemplate; now: number }
+  | { type: "accept_proposal"; proposalId: string; taskId: string; runId: string; approvalId: string;
+      targetOverride?: ExecutionTarget; ownerOverride?: string; now: number }
+  | { type: "dismiss_proposal"; proposalId: string; now: number }
   | { type: "delegate_task"; id: string; runId: string; approvalId: string; conversationId: string; title: string;
       objective: string; ownerAgentId: string; collaboratorAgentIds?: string[]; target: ExecutionTarget;
       approval?: { resource: string; operation: "read" | "write" | "execute"; purpose: string; expiresAt: number }; now: number }
@@ -26,6 +33,7 @@ const findTask = (state: State, id: string) => state.tasks.find(item => item.id 
 const findConversation = (state: State, id: string) => state.conversations.find(item => item.id === id);
 const findRun = (state: State, id: string) => state.runs.find(item => item.id === id);
 const findApproval = (state: State, id: string) => state.approvals.find(item => item.id === id);
+const findProposal = (state: State, id: string) => state.proposals.find(item => item.id === id);
 const isTerminal = (status: TaskStatus) => ["completed", "failed", "cancelled"].includes(status);
 
 function recordActivity(state: State, task: Task, type: Activity["type"], summary: string, now: number): State {
@@ -33,8 +41,17 @@ function recordActivity(state: State, task: Task, type: Activity["type"], summar
   const activity: Activity = { id, taskId: task.id, conversationId: task.conversationId, type, summary, createdAt: now };
   return { ...state, sequence: nextSequence(state), activities: [activity, ...state.activities] };
 }
-function postMessage(state: State, conversationId: string, authorId: string, text: string, now: number,
-  kind: Message["kind"], refs: Pick<Message, "taskId" | "artifactId"> = {}, unread = true, messageId?: string): State {
+function postMessage(
+  state: State,
+  conversationId: string,
+  authorId: string,
+  text: string,
+  now: number,
+  kind: Message["kind"],
+  refs: Pick<Message, "proposalId" | "taskId" | "artifactId"> = {},
+  unread = true,
+  messageId?: string
+): State {
   const conversation = findConversation(state, conversationId);
   if (!conversation) return state;
   const id = messageId ?? idFor(state, "message");
@@ -44,7 +61,7 @@ function postMessage(state: State, conversationId: string, authorId: string, tex
     ...state, sequence: nextSequence(state),
     messages: [...state.messages, message],
     conversations: state.conversations.map(item => item.id === conversationId
-      ? { ...item, messageIds: [...item.messageIds, id], unreadCount: unread ? item.unreadCount + 1 : 0, revision: item.revision + 1 }
+      ? { ...item, messageIds: [...item.messageIds, id], unreadCount: unread ? item.unreadCount + 1 : item.unreadCount, revision: item.revision + 1 }
       : item)
   };
 }
@@ -70,7 +87,7 @@ function startRun(state: State, task: Task, runId: string, now: number): State {
   return next;
 }
 function createConnectedApproval(state: State, task: Task, approvalId: string,
-  detail: NonNullable<Extract<Action, {type:"delegate_task"}>["approval"]>, now: number): State {
+  detail: NonNullable<Extract<Action, { type: "delegate_task" }>["approval"]>, now: number): State {
   const approval: Approval = {
     id: approvalId, taskId: task.id, requesterAgentId: task.ownerAgentId, target: "connected",
     resource: detail.resource, operation: detail.operation, purpose: detail.purpose,
@@ -82,7 +99,7 @@ function createConnectedApproval(state: State, task: Task, approvalId: string,
     tasks: state.tasks.map(item => item.id === task.id ? updatedTask : item)
   };
   next = postMessage(next, task.conversationId, task.ownerAgentId,
-    `需要你授权：${detail.operation} ${detail.resource}。用途：${detail.purpose}`, now, "task", { taskId: task.id }, false);
+    `需要你授权：${detail.operation} ${detail.resource}。用途：${detail.purpose}`, now, "system", { taskId: task.id }, false);
   return recordActivity(next, updatedTask, "approval_required", `等待授权：${detail.resource}`, now);
 }
 
@@ -91,11 +108,27 @@ export function reduce(state: State, action: Action): State {
     case "send_message": {
       const text = action.text.trim();
       if (!text || !findConversation(state, action.conversationId)) return state;
-      return postMessage(state, action.conversationId, action.authorId, text, action.now, "text");
+      return postMessage(state, action.conversationId, action.authorId, text, action.now, "text", {}, action.authorId !== "user");
     }
     case "mark_read":
       return { ...state, conversations: state.conversations.map(item =>
         item.id === action.conversationId ? { ...item, unreadCount: 0 } : item) };
+    case "open_agent_conversation": {
+      const agent = state.agents.find(item => item.id === action.agentId);
+      if (!agent) return state;
+      const targetId = agent.isPrimary ? "primary" : agent.id;
+      if (findConversation(state, targetId)) return state;
+      const conversation: Conversation = {
+        id: targetId,
+        title: agent.name,
+        kind: agent.isPrimary ? "primary" : "agent",
+        participantIds: [agent.id],
+        messageIds: [],
+        unreadCount: 0,
+        revision: 0
+      };
+      return { ...state, sequence: nextSequence(state), conversations: [...state.conversations, conversation] };
+    }
     case "create_group": {
       const participants = [...new Set(action.participantIds)].filter(id => state.agents.some(agent => agent.id === id));
       if (!action.id.trim() || !action.title.trim() || participants.length < 2 ||
@@ -105,6 +138,94 @@ export function reduce(state: State, action: Action): State {
         participantIds: participants, messageIds: [], unreadCount: 0, revision: 0
       };
       return { ...state, sequence: nextSequence(state), conversations: [conversation, ...state.conversations] };
+    }
+    case "propose_task": {
+      const conversation = findConversation(state, action.conversationId);
+      const proposer = state.agents.find(agent => agent.id === action.proposerAgentId);
+      const owner = state.agents.find(agent => agent.id === action.ownerAgentId);
+      if (!conversation || !proposer || !owner || !conversation.participantIds.includes(owner.id) ||
+          !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
+          state.proposals.some(item => item.id === action.id)) return state;
+      const collaborators = [...new Set(action.collaboratorAgentIds ?? [])]
+        .filter(id => id !== owner.id && conversation.participantIds.includes(id));
+      const proposal: TaskProposal = {
+        id: action.id,
+        conversationId: conversation.id,
+        proposerAgentId: proposer.id,
+        ownerAgentId: owner.id,
+        collaboratorAgentIds: collaborators,
+        title: action.title.trim(),
+        objective: action.objective.trim(),
+        suggestedTarget: action.suggestedTarget,
+        approval: action.approval,
+        status: "pending",
+        createdAt: action.now
+      };
+      const next: State = { ...state, sequence: nextSequence(state), proposals: [proposal, ...state.proposals] };
+      return postMessage(
+        next,
+        conversation.id,
+        proposer.id,
+        `我整理了一个任务提案「${proposal.title}」，确认目标和执行位置后即可开始。`,
+        action.now,
+        "proposal",
+        { proposalId: proposal.id },
+        false
+      );
+    }
+    case "accept_proposal": {
+      const proposal = findProposal(state, action.proposalId);
+      if (!proposal || proposal.status !== "pending") return state;
+      const target = action.targetOverride ?? proposal.suggestedTarget;
+      const ownerAgentId = action.ownerOverride ?? proposal.ownerAgentId;
+      if (!targetAvailable(state, target)) return state;
+      const approval = target === "connected" ? {
+        resource: proposal.approval?.resource ?? "项目资料/访谈摘录.md",
+        operation: proposal.approval?.operation ?? "read",
+        purpose: proposal.approval?.purpose ?? proposal.objective,
+        expiresAt: action.now + (proposal.approval?.ttlMs ?? 30 * 60 * 1000)
+      } : undefined;
+      const delegated = reduce(state, {
+        type: "delegate_task",
+        id: action.taskId,
+        runId: action.runId,
+        approvalId: action.approvalId,
+        conversationId: proposal.conversationId,
+        title: proposal.title,
+        objective: proposal.objective,
+        ownerAgentId,
+        collaboratorAgentIds: proposal.collaboratorAgentIds,
+        target,
+        approval,
+        now: action.now
+      });
+      if (delegated === state) return state;
+      return {
+        ...delegated,
+        proposals: delegated.proposals.map(item =>
+          item.id === proposal.id
+            ? { ...item, status: "accepted", taskId: action.taskId, decidedAt: action.now }
+            : item)
+      };
+    }
+    case "dismiss_proposal": {
+      const proposal = findProposal(state, action.proposalId);
+      if (!proposal || proposal.status !== "pending") return state;
+      const next: State = {
+        ...state,
+        proposals: state.proposals.map(item =>
+          item.id === proposal.id ? { ...item, status: "dismissed", decidedAt: action.now } : item)
+      };
+      return postMessage(
+        next,
+        proposal.conversationId,
+        proposal.proposerAgentId,
+        "好的，暂不创建任务，我们继续在对话里讨论。",
+        action.now,
+        "system",
+        {},
+        false
+      );
     }
     case "delegate_task": {
       const conversation = findConversation(state, action.conversationId);
@@ -275,19 +396,30 @@ export function initialState(): State {
   ];
   const conversations: Conversation[] = [
     { id: "primary", title: "主助理", kind: "primary", participantIds: ["assistant"], messageIds: [], unreadCount: 0, revision: 0 },
-    { id: "research", title: "研究助理", kind: "agent", participantIds: ["research"], messageIds: [], unreadCount: 1, revision: 0 },
+    { id: "research", title: "研究助理", kind: "agent", participantIds: ["research"], messageIds: [], unreadCount: 0, revision: 0 },
     { id: "writing", title: "写作助理", kind: "agent", participantIds: ["writing"], messageIds: [], unreadCount: 0, revision: 0 },
-    { id: "project", title: "移动端设计小组", kind: "group", participantIds: ["assistant", "research", "writing", "code"], messageIds: [], unreadCount: 1, revision: 0 }
+    { id: "project", title: "移动端设计小组", kind: "group", participantIds: ["assistant", "research", "writing", "code"], messageIds: [], unreadCount: 0, revision: 0 }
   ];
   return {
-    agents, conversations, messages: [], tasks: [], runs: [], approvals: [], artifacts: [], activities: [], instructions: [],
-    runtime: { mobile: true, cloud: false, connected: true, connectedLabel: "设计工作站（演示）" }, sequence: 0
+    agents, conversations, messages: [], proposals: [], tasks: [], runs: [], approvals: [], artifacts: [], activities: [], instructions: [],
+    runtime: { mobile: true, connected: true, connectedLabel: "设计工作站（演示）" }, sequence: 0
   };
 }
 
 export function taskById(state: State, id: string) { return findTask(state, id); }
 export function conversationById(state: State, id: string) { return findConversation(state, id); }
 export function agentById(state: State, id: string) { return state.agents.find(agent => agent.id === id); }
+export function proposalById(state: State, id: string) { return findProposal(state, id); }
+export function directConversationIdForAgent(state: State, agentId: string): string {
+  const agent = agentById(state, agentId);
+  return agent?.isPrimary ? "primary" : agentId;
+}
+export function unreadTotal(state: State): number {
+  return state.conversations.reduce((sum, item) => sum + item.unreadCount, 0);
+}
+export function attentionCount(state: State): number {
+  return state.tasks.filter(task => ["needs_input", "waiting_resource"].includes(task.status)).length;
+}
 export function latestMessages(state: State, conversationId: string) {
   const conversation = findConversation(state, conversationId);
   if (!conversation) return [];

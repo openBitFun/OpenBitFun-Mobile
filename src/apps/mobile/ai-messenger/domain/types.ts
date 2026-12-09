@@ -1,10 +1,11 @@
 export type ConversationKind = "primary" | "agent" | "group";
-export type ExecutionTarget = "mobile" | "cloud" | "connected";
+export type ExecutionTarget = "mobile" | "connected";
 export type TaskStatus =
   | "draft" | "queued" | "running" | "needs_input" | "paused"
   | "waiting_resource" | "completed" | "failed" | "cancelled";
 export type RunStatus = "queued" | "running" | "waiting_approval" | "paused" | "interrupted" | "succeeded" | "failed" | "cancelled";
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "cancelled";
+export type ProposalStatus = "pending" | "accepted" | "dismissed";
 
 export interface Agent {
   id: string;
@@ -21,9 +22,10 @@ export interface Message {
   authorId: string;
   text: string;
   createdAt: number;
+  proposalId?: string;
   taskId?: string;
   artifactId?: string;
-  kind: "text" | "task" | "artifact" | "system";
+  kind: "text" | "proposal" | "task" | "artifact" | "system";
 }
 export interface Conversation {
   id: string;
@@ -33,6 +35,27 @@ export interface Conversation {
   messageIds: string[];
   unreadCount: number;
   revision: number;
+}
+export interface ProposalApprovalTemplate {
+  resource: string;
+  operation: "read" | "write" | "execute";
+  purpose: string;
+  ttlMs: number;
+}
+export interface TaskProposal {
+  id: string;
+  conversationId: string;
+  proposerAgentId: string;
+  ownerAgentId: string;
+  collaboratorAgentIds: string[];
+  title: string;
+  objective: string;
+  suggestedTarget: ExecutionTarget;
+  approval?: ProposalApprovalTemplate;
+  status: ProposalStatus;
+  taskId?: string;
+  createdAt: number;
+  decidedAt?: number;
 }
 export interface Run {
   id: string;
@@ -102,7 +125,6 @@ export interface TaskInstruction {
 }
 export interface RuntimeAvailability {
   mobile: boolean;
-  cloud: boolean;
   connected: boolean;
   connectedLabel: string;
 }
@@ -110,6 +132,7 @@ export interface State {
   agents: Agent[];
   conversations: Conversation[];
   messages: Message[];
+  proposals: TaskProposal[];
   tasks: Task[];
   runs: Run[];
   approvals: Approval[];

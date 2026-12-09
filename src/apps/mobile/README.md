@@ -20,8 +20,10 @@ persistent assistant product. It has its own Messages / Activity / Me navigation
 Agent conversations, group chats, task lifecycle, approvals and Artifact previews.
 It is intentionally separate from the Remote Controller above: it does not require
 a paired desktop to open, and its fixture runtime is not a production Agent backend.
-The prototype targets NSH 0.8.1 native iOS / Android and web preview; HarmonyOS is
-not listed as an NSH 0.8.1 target and is not claimed as supported. See
+The prototype targets NSH 0.8.1 native iOS / Android and web preview, with
+HarmonyOS / OpenHarmony supported through the community NSH 0.8 platform
+extension [`huacnlee/nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos).
+Cloud Runtime is deferred out of v1 scope. See
 [`docs/ai-messenger/`](docs/ai-messenger/README.md) for the product/runtime contract.
 
 The official Relay needs no user deployment. Use the same login method and

@@ -123,8 +123,16 @@ jobs:
         run: curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.8.1 sh
       - name: Add NSH to PATH
         run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Check NSH app types
         run: nsh check .
+        working-directory: src/apps/mobile/ai-messenger
+      - name: Run domain and token tests
+        run: |
+          node --experimental-strip-types --test domain/model.test.ts
+          node --test theme/tokens.test.mjs
         working-directory: src/apps/mobile/ai-messenger
       - name: Build NSH app bundle
         run: nsh build

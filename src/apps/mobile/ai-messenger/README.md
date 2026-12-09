@@ -6,7 +6,8 @@ An independent AI Messenger prototype, separate from the existing Remote Control
 - Hybrid AI Messenger + persistent personal assistant.
 - Primary assistant, specialist-agent direct conversations and multi-agent groups.
 - Conversation, Task, Run, Approval and Artifact have separate identities.
-- Mobile foreground and connected-host flows are demonstrated locally. Cloud Runtime is deliberately shown as unavailable until a real service is integrated.
+- Mobile foreground and connected-host flows are demonstrated locally. Cloud Runtime is deferred out of v1 scope.
+- Includes in-chat structured Task Proposal confirmation cards alongside explicit manual task creation.
 
 ## Run
 Use NSH 0.8.1.
@@ -19,14 +20,20 @@ nsh check .
 nsh run . --target web
 ```
 
-Native preview targets documented by NSH 0.8.1:
+Native targets:
 
 ```sh
+nsh package . --target ios-simulator --run
 nsh run . --target ios
 nsh run . --target android
 ```
 
-HarmonyOS is not listed as an NSH 0.8.1 native target; do not infer parity.
+For HarmonyOS / OpenHarmony (ArkUI, API 20+), add [`huacnlee/nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos):
+
+```sh
+nsh add nsh-platform-harmonyos
+nsh run . --target harmonyos
+```
 
 ## Tests
 With Node.js 22.12+ from the repository root:

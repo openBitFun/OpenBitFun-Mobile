@@ -5,8 +5,8 @@ This directory is the canonical product and architecture specification for the i
 ## Agreed product decisions
 - Hybrid AI Messenger + persistent personal assistant.
 - Primary assistant, independent specialist-agent contacts and multi-agent group conversations.
-- Independent mobile experience plus optional cloud and connected execution resources.
-- NSH is the UI framework for the standalone prototype and the intended shared UI surface on supported platforms. Current NSH 0.8.1 documents iOS and Android native targets; HarmonyOS support is not established by that release and must not be claimed without a verified port/host.
+- Independent mobile experience (mobile-side conversation & foreground tasks) plus optional connected external execution resources; Cloud Runtime is deferred out of v1 scope.
+- NSH 0.8.1 is the UI framework for the standalone prototype and shared mobile UI surface: iOS and Android use NSH's built-in native targets, and HarmonyOS / OpenHarmony targets use [`huacnlee/nsh-platform-harmonyos`](https://github.com/huacnlee/nsh-platform-harmonyos) (`nsh add nsh-platform-harmonyos`, rendering via ArkUI on API 20+).
 
 ## Documents
 - [Runtime architecture](RUNTIME_ARCHITECTURE.md)

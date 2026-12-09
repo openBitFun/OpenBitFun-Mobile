@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { initialState, reduce, taskById, latestMessages, taskRunHistory } from "./model.ts";
+import {
+  initialState, reduce, taskById, proposalById, latestMessages, taskRunHistory,
+  conversationById, directConversationIdForAgent
+} from "./model.ts";
+import { createDemoState } from "../fixtures/demo.ts";
 
 const createConnectedTask = () => reduce(initialState(), {
   type: "delegate_task", id: "task-a", runId: "run-a1", approvalId: "approval-a1",
@@ -10,11 +14,85 @@ const createConnectedTask = () => reduce(initialState(), {
   now: 100
 });
 
-test("ordinary messages never create tasks implicitly", () => {
+test("ordinary messages never create tasks implicitly and user sends do not increment unread", () => {
   const initial = initialState();
   const next = reduce(initial, { type: "send_message", conversationId: "primary", authorId: "user", text: "今天有什么 AI 新闻？", now: 10 });
   assert.equal(next.tasks.length, 0);
   assert.equal(latestMessages(next, "primary").length, 1);
+  assert.equal(conversationById(next, "primary")?.unreadCount, 0);
+});
+
+test("in-chat task proposal requires explicit user confirmation and is idempotent", () => {
+  let state = reduce(initialState(), {
+    type: "propose_task", id: "prop-1", conversationId: "primary",
+    proposerAgentId: "assistant", ownerAgentId: "assistant",
+    title: "整理鸿蒙适配清单", objective: "梳理构建与验证步骤",
+    suggestedTarget: "mobile", now: 100
+  });
+  assert.equal(state.tasks.length, 0);
+  assert.equal(proposalById(state, "prop-1")?.status, "pending");
+
+  const accepted = reduce(state, {
+    type: "accept_proposal", proposalId: "prop-1", taskId: "task-prop-1",
+    runId: "run-prop-1", approvalId: "unused", now: 200
+  });
+  assert.equal(proposalById(accepted, "prop-1")?.status, "accepted");
+  assert.equal(proposalById(accepted, "prop-1")?.taskId, "task-prop-1");
+  assert.equal(taskById(accepted, "task-prop-1")?.status, "running");
+  assert.equal(reduce(accepted, {
+    type: "accept_proposal", proposalId: "prop-1", taskId: "task-dup",
+    runId: "run-dup", approvalId: "unused", now: 250
+  }), accepted);
+
+  const dismissed = reduce(state, { type: "dismiss_proposal", proposalId: "prop-1", now: 150 });
+  assert.equal(proposalById(dismissed, "prop-1")?.status, "dismissed");
+  assert.equal(dismissed.tasks.length, 0);
+  assert.equal(reduce(dismissed, {
+    type: "accept_proposal", proposalId: "prop-1", taskId: "task-late",
+    runId: "run-late", approvalId: "unused", now: 200
+  }), dismissed);
+});
+
+test("accepting a proposal with connected target override requests exact-scope approval", () => {
+  let state = reduce(initialState(), {
+    type: "propose_task", id: "prop-2", conversationId: "project",
+    proposerAgentId: "assistant", ownerAgentId: "research",
+    title: "分析代码仓", objective: "读取目录结构并汇总风险",
+    suggestedTarget: "mobile",
+    approval: { resource: "src/apps/mobile/", operation: "read", purpose: "分析结构", ttlMs: 60_000 },
+    now: 100
+  });
+  state = reduce(state, {
+    type: "accept_proposal", proposalId: "prop-2", taskId: "task-prop-2",
+    runId: "run-unused", approvalId: "approval-prop-2",
+    targetOverride: "connected", now: 200
+  });
+  assert.equal(taskById(state, "task-prop-2")?.status, "needs_input");
+  assert.equal(state.runs.length, 0);
+  assert.equal(state.approvals[0]?.resource, "src/apps/mobile/");
+  assert.equal(state.approvals[0]?.expiresAt, 60_200);
+});
+
+test("opening any specialist DM (including code) ensures a valid writable conversation", () => {
+  let state = initialState();
+  assert.equal(conversationById(state, "code"), undefined);
+  state = reduce(state, { type: "open_agent_conversation", agentId: "code" });
+  const convId = directConversationIdForAgent(state, "code");
+  assert.equal(convId, "code");
+  assert.equal(conversationById(state, convId)?.title, "代码助理");
+  state = reduce(state, { type: "send_message", conversationId: convId, authorId: "user", text: "帮我看看这段 reducer", now: 50 });
+  assert.equal(latestMessages(state, convId).length, 1);
+  assert.equal(directConversationIdForAgent(state, "assistant"), "primary");
+});
+
+test("demo fixture connected approval is live at creation time and approves cleanly", () => {
+  const now = 1_750_000_000_000;
+  const demo = createDemoState(now);
+  const approved = reduce(demo, {
+    type: "approve", approvalId: "approval-research-1", runId: "run-live-1", now: now + 5_000
+  });
+  assert.equal(taskById(approved, "task-research")?.status, "running");
+  assert.equal(taskRunHistory(approved, taskById(approved, "task-research")!).length, 1);
 });
 
 test("connected task requires exact-scope approval before a Run starts", () => {

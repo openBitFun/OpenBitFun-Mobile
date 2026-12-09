@@ -10,7 +10,7 @@ export function Copy(p: { children?: JSX.Element; size?: number; muted?: boolean
 }
 export function Avatar(p: { id: string; size?: number; state: State }) {
   const agent = agentById(p.state, p.id);
-  const initials = agent?.isPrimary ? "✳" : agent?.name.slice(0, 1) ?? "群";
+  const initials = agent?.isPrimary ? "主" : agent?.name.slice(0, 1) ?? "群";
   const tone = p.id === "assistant" ? "bg-accent text-accent-foreground" :
     p.id === "research" ? "bg-secondary text-secondary-foreground" :
     p.id === "writing" ? "bg-obf-warning text-obf-warning-ink" :
@@ -48,11 +48,11 @@ export function SectionTitle(p: { title: string; action?: string; onAction?: () 
 export function Card(p: { children?: JSX.Element; class?: string }) {
   return <View class={`rounded-2xl border border-border bg-card p-4 ${p.class ?? ""}`}>{p.children}</View>;
 }
-export function PageHeader(p: { title: string; subtitle?: string; back?: () => void; action?: JSX.Element }) {
+export function PageHeader(p: { title: string; subtitle?: string; large?: boolean; back?: () => void; action?: JSX.Element }) {
   return <View class="min-h-14 flex-row items-center gap-3 border-b border-border px-4 py-2">
     {p.back ? <View role="button" focusable onPress={p.back} class="h-11 w-10 justify-center"><Copy size={25}>‹</Copy></View> : null}
     <View class="min-w-0 flex-1 gap-0.5">
-      <Copy bold>{p.title}</Copy>
+      <Copy bold size={p.large ? 22 : 16}>{p.title}</Copy>
       {p.subtitle ? <Copy size={12} muted>{p.subtitle}</Copy> : null}
     </View>
     {p.action}

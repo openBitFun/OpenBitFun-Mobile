@@ -6,34 +6,34 @@ The mobile product must be useful before any desktop device is paired. "Independ
 
 A task declares an execution requirement. A runtime resolver chooses only a target that advertises the required capabilities. The UI always shows the effective target when it changes availability, permissions, cost or data location.
 
-## 2. Execution classes
+## 2. Execution classes (v1 scope)
 
-| Target | Owns execution | Good fit | Constraints |
-|---|---|---|---|
-| Mobile foreground | Current handset process and platform APIs | Conversation, capture, lightweight transformations, local previews | OS may suspend/kill the app; not a durable background Agent host |
-| Cloud runtime | OpenBitFun-managed remote Agent worker | Research, writing, scheduled follow-ups, long-running tasks | Requires an available cloud execution service, account policy, quota and network |
-| Connected runtime | Explicitly paired desktop/CLI host | Repository access, workstation files, GPU workloads, local tools | Host must be online and advertise the requested capability; permissions are scoped to that host |
+**v1 decision:** Defer Cloud Runtime. v1 focuses strictly on **Mobile foreground** and **Connected runtime** so the product can ship cleanly without blocking on a new managed cloud worker backend.
 
-**Recommended default:** cloud for durable work, handset for interactive/foreground work, connected runtime for work that needs user-owned local resources.
+| Target | Status | Owns execution | Good fit | Constraints |
+|---|---|---|---|---|
+| Mobile foreground | **v1 active** | Current handset process and platform APIs | Conversation, capture, lightweight foreground tasks, local previews | OS may suspend/kill the app; not a durable background Agent host |
+| Connected runtime | **v1 active** | Explicitly paired desktop/CLI host | Repository access, workstation files, GPU workloads, long-running host jobs | Host must be online and advertise the requested capability; permissions are scoped to that host |
+| Cloud runtime | *Deferred (post-v1)* | OpenBitFun-managed remote Agent worker | Scheduled follow-ups and device-independent durable background tasks | Deferred until cloud service, quota, tenant isolation and billing contracts are scoped |
 
-This is a target architecture, not a statement that the current repository already ships a cloud worker. The existing mobile app documentation describes a remote controller whose execution belongs to a selected Desktop/CLI host. Cloud execution must be treated as a new backend capability and gated until its service, identity, quota and lifecycle contracts exist.
+**v1 default:** handset for interactive/foreground work and conversations (no desktop required to start); connected runtime for work that needs user-owned local resources or host tools.
 
 ## 3. Runtime resolution
 
 A task request carries:
 - required capabilities (e.g. web research, file read, repository write, GPU inference);
 - data classification and allowed data locations;
-- user-selected target preference (Auto, Cloud, This phone, named connected host);
+- user-selected target preference (This phone, named connected host);
 - permission scopes and budget/timeout policy.
 
 Resolution order:
 1. Reject targets that do not advertise all required capabilities.
 2. Reject targets outside the task's data-location and permission policy.
 3. Honor an explicit user target; never silently substitute another target.
-4. For Auto, prefer Cloud for durable remote work when enabled; otherwise use foreground Mobile only for supported short work; otherwise request a connected target or explain that no eligible runtime exists.
+4. Default to foreground Mobile for eligible conversational/lightweight work; request a Connected target (or explain why one is needed) when local files, repositories or host tools are required.
 5. Before execution, show a confirmation if the chosen target changes data location, incurs a material cost, or accesses a new external resource.
 
-No fallback from a failed Connected run to Cloud or Mobile without a new user-visible decision.
+No fallback from a failed Connected run to Mobile (or a future Cloud target) without a new user-visible decision.
 
 ## 4. Task and runtime lifecycle
 

@@ -36,9 +36,10 @@ geometry, breakpoints, motion durations, component anatomy, and comparison
 scenarios are recorded under `design-system/`; Android and iOS consume generated
 native constants but continue to render with Compose and SwiftUI respectively.
 Do not introduce a shared cross-platform renderer into the existing Remote Controller or make generated files the
-source of truth. The isolated `ai-messenger/` directory is an explicit experimental product prototype using NSH 0.8.1;
+source of truth. The isolated `ai-messenger/` directory is an explicit experimental product prototype using NSH 0.8.1
+(built-in iOS/Android/Web targets, plus HarmonyOS/OpenHarmony via `huacnlee/nsh-platform-harmonyos`);
 it must not be embedded into or replace the existing ArkUI / Compose / SwiftUI controller. Keep its product/runtime
-boundary explicit, reuse the canonical semantic tokens, and do not claim HarmonyOS support until an NSH target is verified.
+boundary explicit, reuse the canonical semantic tokens, and keep Cloud Runtime deferred out of v1 scope.
 
 - Change the HarmonyOS implementation and the source contract together when a
   stable visual fact changes.
