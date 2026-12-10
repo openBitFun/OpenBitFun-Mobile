@@ -1,34 +1,317 @@
 import { signal, Storage } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
-import { reduce, type Action } from "./domain/model.ts";
+import { createCleanState, reduce, type Action } from "./domain/model.ts";
 import type { State } from "./domain/types.ts";
 import { defaultWardrobe, type BifangColor, type BifangFinish } from "./domain/appearance";
-import { createDemoState } from "./fixtures/demo";
-import { personalArchive } from "./domain/personal-storage";
+import { liveArchive } from "./domain/personal-storage";
+import {
+  cancelAgentTurn,
+  clearByoApiKey,
+  decideAgentApproval,
+  defaultPublicAuthState,
+  defaultPublicModelConfig,
+  flushImOutbox,
+  forgetNativeMemory,
+  listNativeMemories,
+  loadModelConfig,
+  markImThreadRead,
+  notifyAgentBackground,
+  openImDirectThread,
+  pollRelayLogin,
+  pullImMessages,
+  reconcileAgentRecovery,
+  recoverAgentTurn,
+  refreshRemoteDevices,
+  restoreAuth,
+  saveModelConfig,
+  saveNativeMemory,
+  saveRelayUrl,
+  sendAgentMessage,
+  sendImDirectMessage,
+  setDeviceAwarenessEnabled,
+  signOutRelay,
+  startNativeEventLoop,
+  startRelayLogin,
+  syncImThreads,
+  testModelConnection,
+  toConnectedDevice,
+  toRemoteSession,
+  type AuthPollResponse,
+  type AuthStartResponse,
+  type ConnectionCheckResponse,
+  type NativeEvent,
+  type PublicAuthState,
+  type PublicModelConfig,
+  type RecoveryItem,
+  type SaveModelSettingsInput,
+  type StoredImMessage,
+  type StoredImThread,
+} from "./runtime/bridge";
 
-export type Tab = "对话" | "此刻";
+export type Tab = "对话" | "此刻" | "我的";
 
 export const activeTab = signal<Tab>("对话");
 export const activeConversationId = signal<string>("primary");
-export const appState = signal<State>(createDemoState());
+export const appState = signal<State>(createCleanState());
 export const archiveReady = signal(false);
+export const nativeBootReady = signal(false);
+export const skippedLogin = signal(false);
 export const archiveNotice = signal<string | null>(null);
-export const focusedCardId = signal<string>("artifact-brief");
+export const focusedCardId = signal<string>("");
 export const hopPulse = signal<number>(0);
+
+export const modelConfig = signal<PublicModelConfig>(defaultPublicModelConfig);
+export const authState = signal<PublicAuthState>(defaultPublicAuthState);
+export const pendingLogin = signal<AuthStartResponse | null>(null);
+export const activeTurnId = signal<string | null>(null);
+export const activeTurnConversationId = signal<string | null>(null);
+export const runtimeNotice = signal<string | null>(null);
+export const recoveryItems = signal<RecoveryItem[]>([]);
+export const notificationPrefs = signal({
+  immediateApprovals: true,
+  milestoneDigest: true,
+  quietHoursEnabled: false,
+  quietStart: "22:00",
+  quietEnd: "08:00",
+});
 
 const wardrobe = signal(defaultWardrobe);
 export const bifangColor = () => wardrobe().color;
 export const bifangFinish = () => wardrobe().finish;
 export const wardrobeBounce = signal<number>(0);
 
-const archive = personalArchive(Storage, message => archiveNotice.set(message));
+const turnMessages = new Map<string, string>();
+let eventLoopStarted = false;
+
+const archive = liveArchive(Storage, message => archiveNotice.set(message));
 void archive.load().then(saved => {
   if (saved) {
     wardrobe.set(saved.appearance);
-    appState.set(saved.state);
+    appState.set(reduce(saved.state, { type: "clear_stale_streaming" }));
   }
   archiveReady.set(true);
+  void initNativeRuntime();
 });
+
+async function initNativeRuntime() {
+  try {
+    const [cfg, auth, memories, recovery] = await Promise.all([
+      loadModelConfig().catch(() => defaultPublicModelConfig),
+      restoreAuth().catch(() => defaultPublicAuthState),
+      listNativeMemories().catch(() => []),
+      reconcileAgentRecovery().catch(() => []),
+    ]);
+    modelConfig.set(cfg);
+    authState.set(auth);
+    if (memories.length) {
+      dispatch({ type: "sync_memories", memories });
+    }
+    if (recovery.length) {
+      recoveryItems.set(recovery);
+      runtimeNotice.set(`检测到 ${recovery.length} 条上次中断的受托操作，请核对后再决定恢复方式（不会自动重复下发）。`);
+    }
+    if (!eventLoopStarted) {
+      eventLoopStarted = true;
+      startNativeEventLoop(handleNativeEvent);
+    }
+    if (auth.signedIn) {
+      void syncLiveImState();
+    }
+  } catch {
+    // Keep local mode functional if native runtime is unavailable (e.g. Web).
+  } finally {
+    nativeBootReady.set(true);
+  }
+}
+
+export function skipWelcomeLogin() {
+  skippedLogin.set(true);
+}
+
+export function returnToWelcomeLogin() {
+  skippedLogin.set(false);
+}
+
+function handleNativeEvent(ev: NativeEvent) {
+  const now = Date.now();
+  switch (ev.type) {
+    case "turn_started":
+      turnMessages.set(ev.turn_id, ev.message_id);
+      activeTurnId.set(ev.turn_id);
+      activeTurnConversationId.set(ev.conversation_id);
+      dispatch({
+        type: "stream_start",
+        conversationId: ev.conversation_id,
+        turnId: ev.turn_id,
+        messageId: ev.message_id,
+        now,
+      });
+      return;
+    case "text_delta":
+      dispatch({ type: "stream_text_delta", messageId: ev.message_id, delta: ev.delta });
+      return;
+    case "thinking_delta":
+      dispatch({ type: "stream_thinking_delta", messageId: ev.message_id, delta: ev.delta });
+      return;
+    case "tool_started": {
+      const msgId = turnMessages.get(ev.turn_id);
+      if (msgId) dispatch({ type: "stream_tool_note", messageId: msgId, note: ev.summary });
+      return;
+    }
+    case "tool_finished": {
+      const msgId = turnMessages.get(ev.turn_id);
+      if (msgId) dispatch({ type: "stream_tool_note", messageId: msgId, note: undefined });
+      return;
+    }
+    case "memory_proposed":
+      dispatch({
+        type: "propose_memory",
+        conversationId: ev.conversation_id,
+        proposalId: ev.proposal_id,
+        scope: ev.scope,
+        text: ev.text,
+        source: ev.source,
+        now,
+      });
+      return;
+    case "proposal_created":
+      dispatch({
+        type: "propose_task",
+        id: ev.proposal_id,
+        conversationId: ev.conversation_id,
+        title: ev.title,
+        objective: ev.objective,
+        suggestedTarget: ev.suggested_target,
+        approval: ev.suggested_target === "connected"
+          ? {
+              resource: ev.resource ?? "已连接主机",
+              operation: ev.operation ?? "read",
+              purpose: ev.purpose ?? ev.objective,
+              ttlMs: 30 * 60 * 1000,
+            }
+          : undefined,
+        now,
+      });
+      return;
+    case "artifact_published":
+      dispatch({
+        type: "publish_space_artifact",
+        conversationId: ev.conversation_id,
+        artifactId: ev.artifact_id,
+        spaceId: ev.space_id,
+        title: ev.title,
+        kind: ev.kind,
+        summary: ev.summary,
+        body: ev.body,
+        metric: ev.metric,
+        now,
+      });
+      return;
+    case "outbound_draft_prepared":
+      dispatch({
+        type: "suggest_outbound_draft",
+        conversationId: ev.conversation_id,
+        recipient: ev.recipient,
+        body: ev.body,
+        note: ev.note || undefined,
+        now,
+      });
+      return;
+    case "approval_requested":
+      dispatch({
+        type: "live_approval_requested",
+        conversationId: ev.conversation_id,
+        approvalId: ev.approval_id,
+        turnId: ev.turn_id,
+        toolName: ev.tool_name,
+        deviceId: ev.device_id ?? undefined,
+        deviceName: ev.device_name ?? undefined,
+        resource: ev.resource,
+        operation: ev.operation,
+        purpose: ev.purpose,
+        argumentsPreview: ev.arguments_preview,
+        expiresAt: ev.expires_at,
+        now,
+      });
+      return;
+    case "approval_resolved":
+      dispatch({
+        type: "live_approval_resolved",
+        approvalId: ev.approval_id,
+        status: ev.status,
+        reason: ev.reason ?? undefined,
+      });
+      return;
+    case "turn_finished":
+      turnMessages.delete(ev.turn_id);
+      if (activeTurnId() === ev.turn_id) {
+        activeTurnId.set(null);
+        activeTurnConversationId.set(null);
+      }
+      dispatch({
+        type: "stream_finish",
+        messageId: ev.message_id,
+        status: ev.status,
+        text: ev.text,
+        error: ev.error ?? undefined,
+      });
+      return;
+    case "auth_updated":
+      authState.set({
+        ...authState(),
+        signedIn: ev.signed_in,
+        login: ev.login ?? null,
+        connectionState: ev.connection_state,
+      });
+      if (ev.signed_in) {
+        void loadModelConfig().then(cfg => modelConfig.set(cfg)).catch(() => {});
+        if (ev.connection_state === "connected") {
+          void flushImOutbox().catch(() => {});
+          void syncLiveImState();
+        }
+      }
+      return;
+    case "devices_updated":
+      if (authState().signedIn) {
+        dispatch({
+          type: "sync_remote_devices",
+          devices: ev.devices.map(toConnectedDevice),
+          sessions: ev.sessions.map(toRemoteSession),
+          now,
+        });
+      }
+      return;
+    case "gen_ui_published":
+      dispatch({
+        type: "publish_genui_card",
+        conversationId: ev.conversation_id,
+        cardId: ev.card_id,
+        payloadJson: ev.payload_json,
+        fallbackText: ev.fallback_text,
+        now,
+      });
+      return;
+    case "im_message_received": {
+      const myUid = authState().userId ?? "user";
+      dispatch({
+        type: "receive_live_im_message",
+        threadId: ev.thread_id,
+        messageId: ev.message_id,
+        clientMsgId: ev.client_msg_id,
+        seq: ev.seq,
+        authorId: ev.sender_user_id,
+        body: ev.body,
+        replyToId: ev.reply_to_id ?? undefined,
+        deliveryStatus: ev.delivery_status,
+        createdAt: ev.created_at,
+        isMine: ev.sender_user_id === myUid || ev.sender_user_id === "user",
+      });
+      return;
+    }
+    default:
+      return;
+  }
+}
 
 export function dispatch(action: Action) {
   if (!archiveReady()) return;
@@ -37,6 +320,210 @@ export function dispatch(action: Action) {
   if (next === previous) return;
   void archive.save(next, wardrobe());
   appState.set(next);
+
+  if (action.type === "add_memory") {
+    void saveNativeMemory({ id: action.id, scope: action.scope, text: action.text, source: action.source }).catch(() => {});
+  } else if (action.type === "forget_memory") {
+    void forgetNativeMemory(action.memoryId).catch(() => {});
+  } else if (action.type === "decide_memory_proposal" && action.decision === "accept") {
+    const msg = previous.messages.find(m => m.id === action.messageId);
+    const prop = msg?.memoryProposal;
+    if (prop) {
+      void saveNativeMemory({ id: prop.id, scope: prop.scope, text: prop.text, source: prop.source }).catch(() => {});
+    }
+  }
+}
+
+export async function sendToBifang(conversationId: string, text: string): Promise<void> {
+  const result = await sendAgentMessage(conversationId, text);
+  turnMessages.set(result.turnId, result.messageId);
+  activeTurnId.set(result.turnId);
+  activeTurnConversationId.set(conversationId);
+}
+
+export async function cancelBifangTurn(): Promise<void> {
+  const turnId = activeTurnId();
+  if (!turnId) return;
+  await cancelAgentTurn(turnId).catch(() => {});
+}
+
+export async function decideLiveApproval(approvalId: string, decision: "approve" | "deny"): Promise<void> {
+  try {
+    await decideAgentApproval(approvalId, decision);
+  } catch (error) {
+    runtimeNotice.set(String(error));
+  }
+}
+
+export async function recoverInterruptedTurn(
+  item: RecoveryItem,
+  resolution?: "mark_succeeded" | "mark_failed",
+): Promise<void> {
+  try {
+    const res = await recoverAgentTurn(item.conversationId, item.turnId, resolution);
+    turnMessages.set(res.turnId, res.messageId);
+    activeTurnId.set(res.turnId);
+    activeTurnConversationId.set(item.conversationId);
+    recoveryItems.set(recoveryItems().filter(r => r.turnId !== item.turnId));
+    if (!recoveryItems().length) runtimeNotice.set(null);
+  } catch (error) {
+    runtimeNotice.set(String(error));
+  }
+}
+
+export async function handleAppBackgrounded(): Promise<void> {
+  await notifyAgentBackground().catch(() => {});
+}
+
+export async function saveModelSettings(input: SaveModelSettingsInput): Promise<PublicModelConfig> {
+  const updated = await saveModelConfig(input);
+  modelConfig.set(updated);
+  return updated;
+}
+
+export async function clearModelApiKey(): Promise<PublicModelConfig> {
+  const updated = await clearByoApiKey();
+  modelConfig.set(updated);
+  return updated;
+}
+
+export async function checkModelConnection(): Promise<ConnectionCheckResponse> {
+  return testModelConnection();
+}
+
+export async function beginRelaySignIn(relayUrl?: string): Promise<AuthStartResponse> {
+  const started = await startRelayLogin(relayUrl);
+  pendingLogin.set(started);
+  return started;
+}
+
+export async function pollActiveLogin(): Promise<AuthPollResponse> {
+  const current = pendingLogin();
+  if (!current) {
+    return { status: "idle", completed: false, message: "当前没有进行中的登录请求" };
+  }
+  const polled = await pollRelayLogin(current.transactionId, current.transactionSecret);
+  if (polled.completed) {
+    pendingLogin.set(null);
+    const refreshedAuth = await restoreAuth().catch(() => authState());
+    authState.set(refreshedAuth);
+    const refreshedModel = await loadModelConfig().catch(() => modelConfig());
+    modelConfig.set(refreshedModel);
+  } else if (polled.status !== "pending") {
+    pendingLogin.set(null);
+  }
+  return polled;
+}
+
+export function cancelActiveLogin() {
+  pendingLogin.set(null);
+}
+
+export async function updateRelayUrl(relayUrl: string): Promise<PublicAuthState> {
+  const updated = await saveRelayUrl(relayUrl);
+  authState.set(updated);
+  return updated;
+}
+
+export async function signOutAccount(): Promise<PublicAuthState> {
+  pendingLogin.set(null);
+  const updated = await signOutRelay();
+  authState.set(updated);
+  dispatch({ type: "sync_remote_devices", devices: [], sessions: [], now: Date.now() });
+  if (!modelConfig().ready) {
+    skippedLogin.set(false);
+  }
+  return updated;
+}
+
+export async function refreshAccountDevices(): Promise<void> {
+  const { devices, sessions } = await refreshRemoteDevices();
+  dispatch({ type: "sync_remote_devices", devices, sessions, now: Date.now() });
+}
+
+export async function toggleDeviceAwareness(deviceId: string, enabled: boolean): Promise<void> {
+  await setDeviceAwarenessEnabled(deviceId, enabled);
+  await refreshAccountDevices();
+}
+
+function applyImMessage(msg: StoredImMessage) {
+  const myUid = authState().userId ?? "user";
+  dispatch({
+    type: "receive_live_im_message",
+    threadId: msg.threadId,
+    messageId: msg.messageId,
+    clientMsgId: msg.clientMsgId,
+    seq: msg.seq,
+    authorId: msg.senderUserId,
+    body: msg.body,
+    replyToId: msg.replyToId ?? undefined,
+    deliveryStatus: msg.deliveryStatus,
+    createdAt: msg.createdAt,
+    isMine: msg.senderUserId === myUid || msg.senderUserId === "user",
+  });
+}
+
+export async function syncLiveImState(): Promise<void> {
+  try {
+    const threads = await syncImThreads();
+    for (const t of threads) {
+      dispatch({
+        type: "upsert_live_im_thread",
+        threadId: t.threadId,
+        peerUserId: t.peerUserId,
+        peerDisplayName: t.peerDisplayName,
+        peerLogin: t.peerLogin,
+        unreadCount: t.unreadCount,
+        lastServerSeq: t.lastSeq,
+      });
+      const msgs = await pullImMessages(t.threadId).catch(() => []);
+      for (const m of msgs) applyImMessage(m);
+    }
+  } catch {
+    // Non-fatal if Relay IM extension is not yet deployed on target server.
+  }
+}
+
+export async function openDirectContact(peerHandle: string): Promise<StoredImThread> {
+  const thread = await openImDirectThread(peerHandle);
+  dispatch({
+    type: "upsert_live_im_thread",
+    threadId: thread.threadId,
+    peerUserId: thread.peerUserId,
+    peerDisplayName: thread.peerDisplayName,
+    peerLogin: thread.peerLogin,
+    unreadCount: thread.unreadCount,
+    lastServerSeq: thread.lastSeq,
+  });
+  const msgs = await pullImMessages(thread.threadId).catch(() => []);
+  for (const m of msgs) applyImMessage(m);
+  return thread;
+}
+
+export async function sendDirectImMessage(
+  threadId: string,
+  body: string,
+  replyToId?: string,
+): Promise<void> {
+  const res = await sendImDirectMessage(threadId, body, replyToId);
+  applyImMessage(res.message);
+  if (res.notice) runtimeNotice.set(res.notice);
+}
+
+export async function flushDirectImOutbox(): Promise<void> {
+  const res = await flushImOutbox();
+  if (res.delivered > 0) {
+    runtimeNotice.set(`已补发 ${res.delivered} 条离线暂存的站内消息。`);
+  }
+}
+
+export function markLiveImRead(threadId: string, readSeq: number) {
+  if (readSeq > 0) void markImThreadRead(threadId, readSeq).catch(() => {});
+}
+
+export function toggleNotificationPref(key: "immediateApprovals" | "milestoneDigest" | "quietHoursEnabled") {
+  const current = notificationPrefs();
+  notificationPrefs.set({ ...current, [key]: !current[key] });
 }
 
 export function setBifangColor(color: BifangColor) {
@@ -61,13 +548,13 @@ export function hopBifangToCard(cardId: string) {
   if (isAvailable) Haptics.impact("medium");
 }
 
-export function resetDemo() {
-  const fresh = createDemoState();
+export function clearLocalChatCache() {
+  const fresh = createCleanState();
   wardrobe.set(defaultWardrobe);
   void archive.reset(fresh);
   appState.set(fresh);
   activeConversationId.set("primary");
-  focusedCardId.set("artifact-brief");
+  focusedCardId.set("");
   hopPulse.set(hopPulse() + 1);
 }
 

@@ -88,7 +88,7 @@ export function ProposalCard(p: { state: State; proposal: TaskProposal }) {
     </View>
     {target() === "connected" ? <View class="rounded-2xl bg-obf-warning px-3 py-2 gap-0.5">
       <Copy size={12} bold class="text-obf-warning-ink">启动前将请求设备权限</Copy>
-      <Copy size={12} class="text-obf-warning-ink">范围：{p.proposal.approval?.resource ?? "公司 MacBook Pro"}</Copy>
+      <Copy size={12} class="text-obf-warning-ink">范围：{p.proposal.approval?.resource ?? device()?.name ?? "目标设备"}</Copy>
     </View> : null}
     <View class="flex-row gap-2 pt-0.5">
       <View class="flex-1"><Action title="确认并开始" primary disabled={!canConfirm()} onPress={confirm}/></View>

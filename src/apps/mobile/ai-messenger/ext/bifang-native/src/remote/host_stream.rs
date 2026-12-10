@@ -1,0 +1,635 @@
+//! On-demand `host_stream_v1` reader and read-only session projection.
+//!
+//! Wire-compatible with `openBitFun/OpenBitFun`:
+//! `src/crates/services/services-integrations/src/remote_connect/host_stream.rs`
+//! and `host_stream_subscriber.rs`.
+//!
+//! Architectural invariant: NO `relay_stream_*` SQLite replica tables.
+//! Stream pages are read on demand from the online host and projected in memory only.
+
+use anyhow::Result;
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::time::Duration;
+
+pub const HOST_CATALOG_ID: &str = "@host/catalog";
+pub const HOST_STREAM_CHANGED_EVENT: &str = "host-stream-changed";
+pub const HOST_STREAM_UNSUPPORTED_CODE: &str = "HOST_STREAM_UNSUPPORTED";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamEvent {
+    pub seq: u64,
+    pub event: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamPage {
+    #[serde(default)]
+    pub resp: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub stream_id: String,
+    #[serde(default)]
+    pub epoch: u64,
+    #[serde(default)]
+    pub events: Vec<StreamEvent>,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub cursor: u64,
+    #[serde(default)]
+    pub oldest_seq: u64,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub evicted_through: Option<u64>,
+    #[serde(default)]
+    pub subscription_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StreamReadRequest {
+    pub stream_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub subscribe: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectedRemoteSession {
+    pub id: String,
+    pub device_id: String,
+    pub workspace_name: String,
+    pub title: String,
+    /// One of: "running" | "awaiting_approval" | "completed" | "idle" | "offline"
+    pub status: String,
+    pub headline: String,
+    pub recent_steps: Vec<String>,
+    pub updated_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDigest {
+    pub device_id: String,
+    pub session_id: String,
+    pub status: String,
+    pub epoch: u64,
+    pub cursor: u64,
+    pub stream_gap_detected: bool,
+    pub truncated: bool,
+    pub headline: String,
+    pub awaiting_approval_summary: Option<String>,
+    pub recent_steps: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HostStreamError {
+    #[error("HOST_STREAM_UNSUPPORTED: controlled host predates host_stream_v1; update OpenBitFun on that computer")]
+    Unsupported,
+    #[error("{0}")]
+    Other(String),
+}
+
+pub fn is_unknown_stream_command_rejection(message: &str) -> bool {
+    message.contains("invalid RPC command")
+        || message.contains("unknown variant")
+        || message.contains("Could not parse device command")
+}
+
+/// Transport seam allowing `RelayHostTransport` in production and scripted hosts in tests
+/// (and future OBP/Link transports without changing callers).
+#[async_trait]
+pub trait RemoteHostTransport: Send + Sync {
+    async fn invoke_device_command(
+        &self,
+        device_id: &str,
+        command: Value,
+        timeout: Duration,
+    ) -> Result<Value>;
+}
+
+pub fn parse_and_validate_stream_page(
+    expected_stream_id: &str,
+    raw: Value,
+) -> std::result::Result<StreamPage, HostStreamError> {
+    if raw.get("resp").and_then(Value::as_str) == Some("error") {
+        let msg = raw
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("host rejected read_stream");
+        if is_unknown_stream_command_rejection(msg) {
+            return Err(HostStreamError::Unsupported);
+        }
+        return Err(HostStreamError::Other(msg.to_string()));
+    }
+    let page: StreamPage = serde_json::from_value(raw)
+        .map_err(|e| HostStreamError::Other(format!("malformed stream page: {e}")))?;
+    if let Some(resp) = page.resp.as_deref() {
+        if resp != "stream_page" {
+            return Err(HostStreamError::Other(format!(
+                "unexpected response kind: {resp}"
+            )));
+        }
+    }
+    if page.stream_id != expected_stream_id {
+        return Err(HostStreamError::Other(format!(
+            "stream_id mismatch: expected {expected_stream_id}, got {}",
+            page.stream_id
+        )));
+    }
+    Ok(page)
+}
+
+/// Checks whether the newly returned `page` invalidated the reader's previous `(epoch, cursor)`
+/// due to host restart or memory eviction (equivalent to `STREAM_EVENT_GAP`).
+pub fn detects_stream_gap(
+    last_epoch: Option<u64>,
+    last_cursor: Option<u64>,
+    page: &StreamPage,
+) -> bool {
+    if let Some(prev_epoch) = last_epoch {
+        if prev_epoch != page.epoch {
+            return true;
+        }
+    }
+    if let (Some(prev_cursor), Some(evicted)) = (last_cursor, page.evicted_through) {
+        if prev_cursor < evicted {
+            return true;
+        }
+    }
+    if let Some(prev_cursor) = last_cursor {
+        if page.truncated && page.oldest_seq > 0 && prev_cursor + 1 < page.oldest_seq {
+            return true;
+        }
+    }
+    false
+}
+
+pub async fn read_stream_page(
+    transport: &dyn RemoteHostTransport,
+    device_id: &str,
+    req: &StreamReadRequest,
+) -> std::result::Result<StreamPage, HostStreamError> {
+    let cmd = serde_json::json!({
+        "cmd": "read_stream",
+        "stream_id": req.stream_id,
+        "subscription_id": req.subscription_id,
+        "after": req.after,
+        "before": req.before,
+        "epoch": req.epoch,
+        "limit": req.limit,
+        "subscribe": req.subscribe,
+    });
+    let raw = transport
+        .invoke_device_command(device_id, cmd, Duration::from_secs(20))
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            if is_unknown_stream_command_rejection(&msg) {
+                HostStreamError::Unsupported
+            } else {
+                HostStreamError::Other(msg)
+            }
+        })?;
+    parse_and_validate_stream_page(&req.stream_id, raw)
+}
+
+/// Reads `@host/catalog` from an online host and projects its active/recent sessions into
+/// Bifang's lightweight read-only `ProjectedRemoteSession` summaries.
+pub async fn fetch_host_catalog_sessions(
+    transport: &dyn RemoteHostTransport,
+    device_id: &str,
+    subscription_id: &str,
+) -> std::result::Result<(Vec<ProjectedRemoteSession>, u64, u64), HostStreamError> {
+    let page = read_stream_page(
+        transport,
+        device_id,
+        &StreamReadRequest {
+            stream_id: HOST_CATALOG_ID.to_string(),
+            subscription_id: Some(subscription_id.to_string()),
+            after: None,
+            before: None,
+            epoch: None,
+            limit: Some(120),
+            subscribe: true,
+        },
+    )
+    .await?;
+
+    let mut sessions = project_sessions_from_catalog(device_id, &page.events);
+    if sessions.is_empty() {
+        // Some hosts populate sessions via `list_sessions` when catalog has no delta yet.
+        if let Ok(fallback) = transport
+            .invoke_device_command(
+                device_id,
+                serde_json::json!({ "cmd": "list_sessions", "limit": 20 }),
+                Duration::from_secs(15),
+            )
+            .await
+        {
+            sessions = project_sessions_from_list_response(device_id, &fallback);
+        }
+    }
+    Ok((sessions, page.epoch, page.cursor))
+}
+
+/// Reads recent events from a specific remote session via `read_stream` and builds a
+/// bounded, token-safe digest for Bifang.
+pub async fn fetch_session_digest(
+    transport: &dyn RemoteHostTransport,
+    device_id: &str,
+    session_id: &str,
+    subscription_id: &str,
+    previous_epoch: Option<u64>,
+    previous_cursor: Option<u64>,
+) -> std::result::Result<SessionDigest, HostStreamError> {
+    let page = read_stream_page(
+        transport,
+        device_id,
+        &StreamReadRequest {
+            stream_id: session_id.to_string(),
+            subscription_id: Some(subscription_id.to_string()),
+            after: None,
+            before: None,
+            epoch: previous_epoch,
+            limit: Some(48),
+            subscribe: true,
+        },
+    )
+    .await?;
+
+    let gap = detects_stream_gap(previous_epoch, previous_cursor, &page);
+    Ok(summarize_session_page(device_id, session_id, &page, gap))
+}
+
+fn normalize_session_status(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "running" | "streaming" | "active" | "in_progress" => "running".to_string(),
+        "awaiting_approval" | "waiting_approval" | "needs_approval" | "waiting_input"
+        | "pending_permission" => "awaiting_approval".to_string(),
+        "completed" | "done" | "succeeded" => "completed".to_string(),
+        "offline" => "offline".to_string(),
+        _ => "idle".to_string(),
+    }
+}
+
+fn short_clip(text: &str, max_chars: usize) -> String {
+    let cleaned: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let chars: Vec<char> = cleaned.chars().collect();
+    if chars.len() <= max_chars {
+        cleaned
+    } else {
+        let mut s: String = chars[..max_chars].iter().collect();
+        s.push('…');
+        s
+    }
+}
+
+pub fn project_sessions_from_catalog(
+    device_id: &str,
+    events: &[StreamEvent],
+) -> Vec<ProjectedRemoteSession> {
+    let mut by_id = std::collections::BTreeMap::<String, ProjectedRemoteSession>::new();
+
+    for ev in events {
+        if let Some(arr) = ev
+            .payload
+            .get("sessions")
+            .and_then(Value::as_array)
+            .or_else(|| ev.payload.as_array())
+        {
+            for item in arr {
+                if let Some(projected) = project_single_session_value(device_id, item) {
+                    by_id.insert(projected.id.clone(), projected);
+                }
+            }
+        } else if let Some(projected) = project_single_session_value(device_id, &ev.payload) {
+            by_id.insert(projected.id.clone(), projected);
+        }
+    }
+
+    by_id.into_values().take(20).collect()
+}
+
+fn project_sessions_from_list_response(
+    device_id: &str,
+    response: &Value,
+) -> Vec<ProjectedRemoteSession> {
+    let Some(arr) = response
+        .get("sessions")
+        .and_then(Value::as_array)
+        .or_else(|| response.get("data").and_then(|d| d.get("sessions")).and_then(Value::as_array))
+    else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| project_single_session_value(device_id, item))
+        .take(20)
+        .collect()
+}
+
+fn project_single_session_value(device_id: &str, item: &Value) -> Option<ProjectedRemoteSession> {
+    let id = item
+        .get("session_id")
+        .or_else(|| item.get("sessionId"))
+        .or_else(|| item.get("id"))
+        .and_then(Value::as_str)?
+        .trim();
+    if id.is_empty() {
+        return None;
+    }
+    let title = item
+        .get("title")
+        .or_else(|| item.get("session_name"))
+        .or_else(|| item.get("sessionName"))
+        .or_else(|| item.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("未命名会话");
+    let workspace_name = item
+        .get("workspace_name")
+        .or_else(|| item.get("workspaceName"))
+        .or_else(|| item.get("workspace_path"))
+        .or_else(|| item.get("workspacePath"))
+        .and_then(Value::as_str)
+        .map(|s| s.rsplit('/').next().unwrap_or(s).trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("工作区");
+    let raw_status = item
+        .get("status")
+        .or_else(|| item.get("state"))
+        .and_then(Value::as_str)
+        .unwrap_or("idle");
+    let status = if item.get("has_pending_permission").and_then(Value::as_bool) == Some(true)
+        || item.get("awaitingApproval").and_then(Value::as_bool) == Some(true)
+    {
+        "awaiting_approval".to_string()
+    } else {
+        normalize_session_status(raw_status)
+    };
+    let headline = item
+        .get("headline")
+        .or_else(|| item.get("summary"))
+        .or_else(|| item.get("last_message_preview"))
+        .and_then(Value::as_str)
+        .map(|s| short_clip(s, 96))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| match status.as_str() {
+            "running" => "主机正在执行会话任务…".to_string(),
+            "awaiting_approval" => "存在待确认的工具调用，等待决定".to_string(),
+            "completed" => "最近一轮已完成".to_string(),
+            _ => "空闲中".to_string(),
+        });
+    let updated_label = item
+        .get("updated_label")
+        .or_else(|| item.get("updatedAt"))
+        .and_then(Value::as_str)
+        .unwrap_or("实时同步")
+        .to_string();
+
+    Some(ProjectedRemoteSession {
+        id: id.to_string(),
+        device_id: device_id.to_string(),
+        workspace_name: workspace_name.to_string(),
+        title: short_clip(title, 60),
+        status,
+        headline,
+        recent_steps: Vec::new(),
+        updated_label,
+    })
+}
+
+pub fn summarize_session_page(
+    device_id: &str,
+    session_id: &str,
+    page: &StreamPage,
+    stream_gap_detected: bool,
+) -> SessionDigest {
+    let mut status = "idle".to_string();
+    let mut awaiting_approval_summary: Option<String> = None;
+    let mut steps: Vec<String> = Vec::new();
+    let mut latest_headline: Option<String> = None;
+
+    for ev in &page.events {
+        match ev.event.as_str() {
+            "session-record" => {
+                if let Some(turn) = ev.payload.get("turn") {
+                    if let Some(st) = turn.get("status").and_then(Value::as_str) {
+                        status = normalize_session_status(st);
+                    }
+                    if let Some(text) = turn
+                        .get("assistantText")
+                        .or_else(|| turn.get("summary"))
+                        .or_else(|| turn.get("text"))
+                        .and_then(Value::as_str)
+                    {
+                        let clipped = short_clip(text, 120);
+                        if !clipped.is_empty() {
+                            latest_headline = Some(clipped.clone());
+                            steps.push(clipped);
+                        }
+                    }
+                }
+                if let Some(tool) = ev.payload.get("tool") {
+                    let name = tool
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool");
+                    let t_status = tool.get("status").and_then(Value::as_str).unwrap_or("");
+                    if matches!(t_status, "awaiting_confirmation" | "pending_confirmation" | "awaiting_approval") {
+                        status = "awaiting_approval".to_string();
+                        let summary = format!("等待确认工具调用：{name}");
+                        awaiting_approval_summary = Some(summary.clone());
+                        latest_headline = Some(summary.clone());
+                        steps.push(summary);
+                    } else if !t_status.is_empty() {
+                        steps.push(format!("工具 {name}：{t_status}"));
+                    }
+                }
+            }
+            "permission-request" | "tool-confirmation-required" => {
+                status = "awaiting_approval".to_string();
+                let tool_name = ev
+                    .payload
+                    .get("tool_name")
+                    .or_else(|| ev.payload.get("toolName"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("主机操作");
+                let summary = format!("等待确认：{tool_name}");
+                awaiting_approval_summary = Some(summary.clone());
+                latest_headline = Some(summary.clone());
+                steps.push(summary);
+            }
+            "turn-started" | "session-running" => {
+                status = "running".to_string();
+            }
+            "turn-completed" | "session-completed" => {
+                if awaiting_approval_summary.is_none() {
+                    status = "completed".to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Keep only the last 6 non-duplicate steps to keep prompt context bounded.
+    let mut deduped = Vec::new();
+    for s in steps.into_iter().rev() {
+        if !deduped.contains(&s) {
+            deduped.push(s);
+        }
+        if deduped.len() >= 6 {
+            break;
+        }
+    }
+    deduped.reverse();
+
+    let headline = latest_headline.unwrap_or_else(|| match status.as_str() {
+        "running" => "远端会话正在运行中".to_string(),
+        "awaiting_approval" => "远端会话正在等待确认".to_string(),
+        "completed" => "远端会话最近一轮已完成".to_string(),
+        _ => "远端会话当前空闲".to_string(),
+    });
+
+    SessionDigest {
+        device_id: device_id.to_string(),
+        session_id: session_id.to_string(),
+        status,
+        epoch: page.epoch,
+        cursor: page.cursor,
+        stream_gap_detected,
+        truncated: page.truncated,
+        headline,
+        awaiting_approval_summary,
+        recent_steps: deduped,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockTransport {
+        handler: Box<dyn Fn(&str, Value) -> Result<Value> + Send + Sync>,
+    }
+
+    #[async_trait]
+    impl RemoteHostTransport for MockTransport {
+        async fn invoke_device_command(
+            &self,
+            device_id: &str,
+            command: Value,
+            _timeout: Duration,
+        ) -> Result<Value> {
+            (self.handler)(device_id, command)
+        }
+    }
+
+    #[tokio::test]
+    async fn detects_unsupported_legacy_host_cleanly() {
+        let transport = MockTransport {
+            handler: Box::new(|_, _| {
+                Ok(serde_json::json!({
+                    "resp": "error",
+                    "message": "invalid RPC command: unknown variant `read_stream`"
+                }))
+            }),
+        };
+        let err = fetch_host_catalog_sessions(&transport, "dev-old", "sub-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HostStreamError::Unsupported));
+    }
+
+    #[tokio::test]
+    async fn detects_stream_event_gap_and_summarizes_turns() {
+        let transport = MockTransport {
+            handler: Box::new(|_, cmd| {
+                assert_eq!(cmd["cmd"], "read_stream");
+                assert_eq!(cmd["stream_id"], "sess-1");
+                Ok(serde_json::json!({
+                    "resp": "stream_page",
+                    "stream_id": "sess-1",
+                    "epoch": 2,
+                    "cursor": 14,
+                    "oldest_seq": 10,
+                    "has_more": false,
+                    "truncated": false,
+                    "events": [
+                        {
+                            "seq": 12,
+                            "event": "session-record",
+                            "payload": {
+                                "turn": {
+                                    "turnId": "t-1",
+                                    "status": "running",
+                                    "assistantText": "已定位深色模式对比度回归"
+                                }
+                            }
+                        },
+                        {
+                            "seq": 14,
+                            "event": "permission-request",
+                            "payload": {
+                                "tool_name": "run_tests"
+                            }
+                        }
+                    ]
+                }))
+            }),
+        };
+
+        let digest = fetch_session_digest(&transport, "mac-1", "sess-1", "sub-1", Some(1), Some(5))
+            .await
+            .unwrap();
+        assert!(digest.stream_gap_detected);
+        assert_eq!(digest.status, "awaiting_approval");
+        assert_eq!(
+            digest.awaiting_approval_summary.as_deref(),
+            Some("等待确认：run_tests")
+        );
+        assert_eq!(digest.recent_steps.len(), 2);
+    }
+
+    #[test]
+    fn projects_catalog_sessions_without_persisting_stream_replica() {
+        let events = vec![StreamEvent {
+            seq: 1,
+            event: "catalog-snapshot".into(),
+            payload: serde_json::json!({
+                "sessions": [
+                    {
+                        "session_id": "s-1",
+                        "title": "修复 iOS 构建",
+                        "workspace_path": "/Users/dev/OpenBitFun-Mobile",
+                        "status": "running",
+                        "headline": "正在运行 cargo test"
+                    }
+                ]
+            }),
+        }];
+        let list = project_sessions_from_catalog("mac-1", &events);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].workspace_name, "OpenBitFun-Mobile");
+        assert_eq!(list[0].status, "running");
+    }
+}

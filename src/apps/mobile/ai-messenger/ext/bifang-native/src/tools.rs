@@ -1,0 +1,824 @@
+//! Bifang local personal-assistant tools registered into `obf-agent-runtime`.
+//!
+//! Boundary guarantees:
+//! - `memory_propose_save` NEVER writes long-term memory without explicit user confirmation.
+//! - `propose_task` NEVER creates or executes a Task without user confirmation.
+//! - `prepare_outbound_draft` NEVER sends a message directly to a human contact.
+
+use crate::events::{EventHub, NativeEvent};
+use crate::remote::commands::{
+    build_cancel_turn_command, build_create_session_command, build_decide_tool_command,
+    build_send_message_command, SavedWorkspaceSummary,
+};
+use crate::remote::host_stream::{HostStreamError, ProjectedRemoteSession, HOST_STREAM_UNSUPPORTED_CODE};
+use crate::remote::manager::{PublicConnectedDevice, RemoteManager};
+use crate::storage::{LocalStore, StoredArtifact};
+use anyhow::Result;
+use obf_agent_runtime::{Tool, ToolContext};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+use uuid::Uuid;
+
+/// Tools whose execution is read-only or produces non-mutating UI proposals/drafts,
+/// so the runtime permission loop approves them without blocking the user on a
+/// destructive-action confirmation sheet.
+///
+/// NOTE: Remote write/control tools (`remote_send_session_input`,
+/// `remote_decide_host_permission`, `remote_control_session`, `remote_create_session`)
+/// are DELIBERATELY EXCLUDED so `obf-agent-runtime` ALWAYS gates them behind a
+/// durable, one-time user approval checkpoint.
+pub fn is_auto_approved_tool(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "memory_search"
+            | "memory_propose_save"
+            | "propose_task"
+            | "publish_space_artifact"
+            | "publish_genui_card"
+            | "prepare_outbound_draft"
+            | "remote_list_devices"
+            | "remote_list_sessions"
+            | "remote_list_workspaces"
+            | "remote_read_session_digest"
+    )
+}
+
+#[derive(Clone)]
+pub struct ToolEnv {
+    pub store: Arc<LocalStore>,
+    pub events: Arc<EventHub>,
+    pub remote: Arc<RemoteManager>,
+    /// Maps obf-agent-runtime `session_id` -> UI `conversation_id`.
+    pub session_conversations: Arc<RwLock<HashMap<String, String>>>,
+}
+
+impl ToolEnv {
+    fn conversation_id_for(&self, ctx: &ToolContext) -> String {
+        self.session_conversations
+            .read()
+            .expect("session_conversations lock poisoned")
+            .get(&ctx.session_id)
+            .cloned()
+            .unwrap_or_else(|| "primary".to_string())
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MemorySearchArgs {
+    /// Optional keyword to search within saved user memories.
+    #[serde(default)]
+    query: Option<String>,
+    /// Optional scope filter: "偏好", "工作", "边界", or "备忘".
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+#[derive(Serialize)]
+struct MemorySearchOutput {
+    count: usize,
+    memories: Vec<crate::storage::StoredMemory>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MemoryProposeArgs {
+    /// Memory scope: "偏好", "工作", "边界", or "备忘".
+    scope: String,
+    /// Concise, user-readable statement to remember if the user confirms.
+    text: String,
+    /// Human-readable source label (e.g. "主对话 · 刚刚").
+    #[serde(default)]
+    source: Option<String>,
+}
+
+#[derive(Serialize)]
+struct MemoryProposeOutput {
+    proposal_id: String,
+    status: &'static str,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProposeTaskArgs {
+    /// Short user-facing task title.
+    title: String,
+    /// Clear objective describing what Bifang will do once the user approves.
+    objective: String,
+    /// Suggested target: "mobile" (this phone foreground) or "connected" (user's desktop host).
+    #[serde(default = "default_mobile_target")]
+    suggested_target: String,
+    /// Optional target resource description when suggested_target is "connected".
+    #[serde(default)]
+    resource: Option<String>,
+    /// Optional operation type: "read", "write", or "execute".
+    #[serde(default)]
+    operation: Option<String>,
+    /// Optional user-facing explanation of why the operation is needed.
+    #[serde(default)]
+    purpose: Option<String>,
+}
+
+fn default_mobile_target() -> String {
+    "mobile".to_string()
+}
+
+#[derive(Serialize)]
+struct ProposeTaskOutput {
+    proposal_id: String,
+    status: &'static str,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PublishArtifactArgs {
+    /// Concise title of the mobile-readable deliverable or space card.
+    title: String,
+    /// Kind of space item: "简报", "小工具", or "追踪".
+    #[serde(default = "default_brief_kind")]
+    kind: String,
+    /// One-sentence summary displayed on the card in the Now tab.
+    summary: String,
+    /// Full readable Markdown body of the artifact.
+    body: String,
+    /// Short badge metric (e.g. "3 条要点" or "已整理").
+    #[serde(default = "default_metric")]
+    metric: String,
+}
+
+fn default_brief_kind() -> String {
+    "简报".to_string()
+}
+
+fn default_metric() -> String {
+    "刚刚生成".to_string()
+}
+
+#[derive(Serialize)]
+struct PublishArtifactOutput {
+    artifact_id: String,
+    space_id: String,
+    status: &'static str,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PublishGenUiCardArgs {
+    /// Card title.
+    title: String,
+    /// Accessible plain-text fallback if the renderer rejects or does not support a block.
+    fallback_text: String,
+    /// JSON string matching OpenBitFun GenUI v1 schema (`{ schemaVersion: 1, minRendererVersion: 1, title, fallbackText, blocks: [...] }`).
+    /// Allowed block types: section, metric_row, checklist, key_value, callout, action_bar.
+    payload_json: String,
+}
+
+#[derive(Serialize)]
+struct PublishGenUiCardOutput {
+    card_id: String,
+    status: &'static str,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PrepareOutboundDraftArgs {
+    /// Intended human recipient name.
+    recipient: String,
+    /// Complete proposed message text for the user to inspect, edit, and manually send.
+    body: String,
+    /// Optional private note explaining what was intentionally left out of the draft.
+    #[serde(default)]
+    note: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PrepareOutboundDraftOutput {
+    status: &'static str,
+    recipient: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoteListDevicesArgs {
+    /// Set true to refresh live status from OpenBitFun Relay before returning.
+    #[serde(default)]
+    refresh: bool,
+}
+
+#[derive(Serialize)]
+struct RemoteListDevicesOutput {
+    signed_in: bool,
+    connection_state: String,
+    devices: Vec<PublicConnectedDevice>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoteListSessionsArgs {
+    /// Optional device_id to filter sessions for one specific computer.
+    #[serde(default)]
+    device_id: Option<String>,
+    /// Set true to fetch fresh `@host/catalog` snapshots from online hosts.
+    #[serde(default)]
+    refresh: bool,
+}
+
+#[derive(Serialize)]
+struct RemoteListSessionsOutput {
+    signed_in: bool,
+    sessions: Vec<ProjectedRemoteSession>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoteReadSessionDigestArgs {
+    /// Target computer device_id from `remote_list_devices` / `remote_list_sessions`.
+    device_id: String,
+    /// Target OpenBitFun session_id to inspect via `host_stream_v1`.
+    session_id: String,
+}
+
+#[derive(Serialize)]
+struct RemoteReadSessionDigestOutput {
+    ok: bool,
+    error_code: Option<String>,
+    error_message: Option<String>,
+    digest: Option<crate::remote::host_stream::SessionDigest>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoteListWorkspacesArgs {
+    /// Target computer device_id from `remote_list_devices`.
+    device_id: String,
+}
+
+#[derive(Serialize)]
+struct RemoteListWorkspacesOutput {
+    ok: bool,
+    workspaces: Vec<SavedWorkspaceSummary>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoteSendSessionInputArgs {
+    /// Target computer device_id.
+    device_id: String,
+    /// Target OpenBitFun session_id on that computer.
+    session_id: String,
+    /// Exact instruction to send into the remote session.
+    content: String,
+    /// Clear user-facing purpose shown on the one-time approval card.
+    purpose: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoteDecideHostPermissionArgs {
+    /// Target computer device_id.
+    device_id: String,
+    /// Target OpenBitFun session_id.
+    session_id: String,
+    /// Pending tool_id on the remote host.
+    tool_id: String,
+    /// Either "approve" or "deny".
+    decision: String,
+    /// Optional rejection reason when decision is "deny".
+    #[serde(default)]
+    reason: Option<String>,
+    /// Clear user-facing purpose shown on the one-time approval card.
+    purpose: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoteControlSessionArgs {
+    /// Target computer device_id.
+    device_id: String,
+    /// Target OpenBitFun session_id.
+    session_id: String,
+    /// Control action: currently "cancel" (cancels the active turn on the remote host).
+    action: String,
+    /// Clear user-facing purpose shown on the one-time approval card.
+    purpose: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoteCreateSessionArgs {
+    /// Target computer device_id.
+    device_id: String,
+    /// Saved workspace_id from `remote_list_workspaces`.
+    #[serde(default)]
+    workspace_id: Option<String>,
+    /// Saved workspace_path from `remote_list_workspaces`.
+    #[serde(default)]
+    workspace_path: Option<String>,
+    /// Saved remote_connection_id if the workspace is on a remote SSH host (never invent or omit).
+    #[serde(default)]
+    remote_connection_id: Option<String>,
+    /// Saved remote_ssh_host label if applicable.
+    #[serde(default)]
+    remote_ssh_host: Option<String>,
+    /// Human-readable session title.
+    session_name: String,
+    /// Clear user-facing purpose shown on the one-time approval card.
+    purpose: String,
+}
+
+#[derive(Serialize)]
+struct RemoteActionOutput {
+    ok: bool,
+    invocation_id: String,
+    device_id: String,
+    session_id: Option<String>,
+    command: String,
+    reply: serde_json::Value,
+}
+
+pub fn build_bifang_tools(env: ToolEnv) -> Result<Vec<Tool>> {
+    let env_search = env.clone();
+    let memory_search = Tool::new(
+        "memory_search",
+        "Search the user's confirmed long-term memories and personal memos by optional keyword or scope (偏好/工作/边界/备忘).",
+        move |args: MemorySearchArgs, _ctx: ToolContext| {
+            let store = env_search.store.clone();
+            async move {
+                let memories = store.search_memories(args.query.as_deref(), args.scope.as_deref())?;
+                Ok(MemorySearchOutput {
+                    count: memories.len(),
+                    memories,
+                })
+            }
+        },
+    )?;
+
+    let env_propose_mem = env.clone();
+    let memory_propose_save = Tool::new(
+        "memory_propose_save",
+        "Suggest saving a durable user preference or rule to long-term memory. Shows a confirmation card to the user; never silently persists memory.",
+        move |args: MemoryProposeArgs, ctx: ToolContext| {
+            let env = env_propose_mem.clone();
+            async move {
+                let conversation_id = env.conversation_id_for(&ctx);
+                let proposal_id = format!("mem-prop-{}", Uuid::new_v4());
+                let scope = match args.scope.trim() {
+                    "偏好" | "工作" | "边界" | "备忘" => args.scope.trim().to_string(),
+                    _ => "偏好".to_string(),
+                };
+                env.events.push(NativeEvent::MemoryProposed {
+                    conversation_id,
+                    proposal_id: proposal_id.clone(),
+                    scope,
+                    text: args.text.trim().to_string(),
+                    source: args
+                        .source
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "主对话 · 毕方提议".to_string()),
+                });
+                Ok(MemoryProposeOutput {
+                    proposal_id,
+                    status: "awaiting_user_confirmation",
+                })
+            }
+        },
+    )?;
+
+    let env_propose_task = env.clone();
+    let propose_task = Tool::new(
+        "propose_task",
+        "Create a structured TaskProposal card in the conversation so the user can review objective and execution target before confirming.",
+        move |args: ProposeTaskArgs, ctx: ToolContext| {
+            let env = env_propose_task.clone();
+            async move {
+                let conversation_id = env.conversation_id_for(&ctx);
+                let proposal_id = format!("proposal-{}", Uuid::new_v4());
+                let target = if args.suggested_target.trim() == "connected" {
+                    "connected".to_string()
+                } else {
+                    "mobile".to_string()
+                };
+                env.events.push(NativeEvent::ProposalCreated {
+                    conversation_id,
+                    proposal_id: proposal_id.clone(),
+                    title: args.title.trim().to_string(),
+                    objective: args.objective.trim().to_string(),
+                    suggested_target: target,
+                    resource: args.resource,
+                    operation: args.operation,
+                    purpose: args.purpose,
+                });
+                Ok(ProposeTaskOutput {
+                    proposal_id,
+                    status: "proposed",
+                })
+            }
+        },
+    )?;
+
+    let env_artifact = env.clone();
+    let publish_space_artifact = Tool::new(
+        "publish_space_artifact",
+        "Publish a concise mobile-readable deliverable or checklist into the user's Now tab (我的空间与交付) and return a card in the conversation.",
+        move |args: PublishArtifactArgs, ctx: ToolContext| {
+            let env = env_artifact.clone();
+            async move {
+                let conversation_id = env.conversation_id_for(&ctx);
+                let artifact_id = format!("artifact-{}", Uuid::new_v4());
+                let space_id = format!("space-{}", Uuid::new_v4());
+                let kind = match args.kind.trim() {
+                    "简报" | "小工具" | "追踪" => args.kind.trim().to_string(),
+                    _ => "简报".to_string(),
+                };
+                let artifact = StoredArtifact {
+                    id: artifact_id.clone(),
+                    task_id: None,
+                    conversation_id: conversation_id.clone(),
+                    title: args.title.trim().to_string(),
+                    body: args.body.trim().to_string(),
+                    revision: 1,
+                    created_at: now_ms(),
+                };
+                env.store.save_artifact(&artifact)?;
+                env.events.push(NativeEvent::ArtifactPublished {
+                    conversation_id,
+                    artifact_id: artifact_id.clone(),
+                    space_id: space_id.clone(),
+                    title: artifact.title,
+                    kind,
+                    summary: args.summary.trim().to_string(),
+                    body: artifact.body,
+                    metric: args.metric.trim().to_string(),
+                });
+                Ok(PublishArtifactOutput {
+                    artifact_id,
+                    space_id,
+                    status: "published",
+                })
+            }
+        },
+    )?;
+
+    let env_genui = env.clone();
+    let publish_genui_card = Tool::new(
+        "publish_genui_card",
+        "Render a structured, declarative GenUI card inline in the conversation using allowlisted components (section, metric_row, checklist, key_value, callout, action_bar). Never executable code; max 16 KiB JSON.",
+        move |args: PublishGenUiCardArgs, ctx: ToolContext| {
+            let env = env_genui.clone();
+            async move {
+                anyhow::ensure!(
+                    args.payload_json.len() <= 16 * 1024,
+                    "GenUI payload exceeds 16 KiB safety limit"
+                );
+                // Ensure valid JSON before emitting; the NSH frontend enforces the full allowlist schema.
+                let _: serde_json::Value = serde_json::from_str(&args.payload_json)
+                    .map_err(|e| anyhow::anyhow!("GenUI payload is not valid JSON: {e}"))?;
+                let conversation_id = env.conversation_id_for(&ctx);
+                let card_id = format!("genui-{}", Uuid::new_v4());
+                env.events.push(NativeEvent::GenUiPublished {
+                    conversation_id,
+                    card_id: card_id.clone(),
+                    payload_json: args.payload_json,
+                    fallback_text: if args.fallback_text.trim().is_empty() {
+                        args.title
+                    } else {
+                        args.fallback_text
+                    },
+                });
+                Ok(PublishGenUiCardOutput {
+                    card_id,
+                    status: "published",
+                })
+            }
+        },
+    )?;
+
+    let env_draft = env.clone();
+    let prepare_outbound_draft = Tool::new(
+        "prepare_outbound_draft",
+        "Prepare a draft message for a human contact so the user can review, edit, and manually confirm sending. Never sends the message automatically.",
+        move |args: PrepareOutboundDraftArgs, ctx: ToolContext| {
+            let env = env_draft.clone();
+            async move {
+                let conversation_id = env.conversation_id_for(&ctx);
+                env.events.push(NativeEvent::OutboundDraftPrepared {
+                    conversation_id,
+                    recipient: args.recipient.trim().to_string(),
+                    body: args.body.trim().to_string(),
+                    note: args.note.unwrap_or_default(),
+                });
+                Ok(PrepareOutboundDraftOutput {
+                    status: "draft_ready_for_user_preview",
+                    recipient: args.recipient,
+                })
+            }
+        },
+    )?;
+
+    let env_dev = env.clone();
+    let remote_list_devices = Tool::new(
+        "remote_list_devices",
+        "Read-only: list OpenBitFun computers signed into the user's account, including online/offline status and whether awareness is enabled.",
+        move |args: RemoteListDevicesArgs, _ctx: ToolContext| {
+            let remote = env_dev.remote.clone();
+            async move {
+                let auth = remote.auth_state().await?;
+                if !auth.signed_in {
+                    return Ok(RemoteListDevicesOutput {
+                        signed_in: false,
+                        connection_state: auth.connection_state,
+                        devices: Vec::new(),
+                    });
+                }
+                let devices = if args.refresh {
+                    remote
+                        .refresh_devices_and_sessions()
+                        .await
+                        .map(|(d, _)| d)
+                        .unwrap_or_else(|_| Vec::new())
+                } else {
+                    let cached = remote.list_cached_devices().await;
+                    if cached.is_empty() {
+                        remote
+                            .refresh_devices_and_sessions()
+                            .await
+                            .map(|(d, _)| d)
+                            .unwrap_or_default()
+                    } else {
+                        cached
+                    }
+                };
+                Ok(RemoteListDevicesOutput {
+                    signed_in: true,
+                    connection_state: auth.connection_state,
+                    devices,
+                })
+            }
+        },
+    )?;
+
+    let env_sess = env.clone();
+    let remote_list_sessions = Tool::new(
+        "remote_list_sessions",
+        "Read-only: list observed OpenBitFun sessions across the user's online computers (read on demand from `@host/catalog`).",
+        move |args: RemoteListSessionsArgs, _ctx: ToolContext| {
+            let remote = env_sess.remote.clone();
+            async move {
+                let auth = remote.auth_state().await?;
+                if !auth.signed_in {
+                    return Ok(RemoteListSessionsOutput {
+                        signed_in: false,
+                        sessions: Vec::new(),
+                    });
+                }
+                if args.refresh {
+                    let _ = remote.refresh_devices_and_sessions().await;
+                }
+                let sessions = remote
+                    .list_cached_sessions(args.device_id.as_deref())
+                    .await;
+                Ok(RemoteListSessionsOutput {
+                    signed_in: true,
+                    sessions,
+                })
+            }
+        },
+    )?;
+
+    let env_digest = env.clone();
+    let remote_read_session_digest = Tool::new(
+        "remote_read_session_digest",
+        "Read-only: inspect recent progress, blockers, and pending confirmations of a remote OpenBitFun session via `host_stream_v1`.",
+        move |args: RemoteReadSessionDigestArgs, _ctx: ToolContext| {
+            let remote = env_digest.remote.clone();
+            async move {
+                match remote
+                    .read_session_digest(args.device_id.trim(), args.session_id.trim())
+                    .await
+                {
+                    Ok(digest) => Ok(RemoteReadSessionDigestOutput {
+                        ok: true,
+                        error_code: None,
+                        error_message: None,
+                        digest: Some(digest),
+                    }),
+                    Err(HostStreamError::Unsupported) => Ok(RemoteReadSessionDigestOutput {
+                        ok: false,
+                        error_code: Some(HOST_STREAM_UNSUPPORTED_CODE.to_string()),
+                        error_message: Some(
+                            "目标电脑上的 OpenBitFun 版本较旧，不支持 host_stream_v1，请先升级电脑端。".to_string(),
+                        ),
+                        digest: None,
+                    }),
+                    Err(HostStreamError::Other(msg)) => Ok(RemoteReadSessionDigestOutput {
+                        ok: false,
+                        error_code: Some("host_unavailable".to_string()),
+                        error_message: Some(msg),
+                        digest: None,
+                    }),
+                }
+            }
+        },
+    )?;
+
+    let env_ws = env.clone();
+    let remote_list_workspaces = Tool::new(
+        "remote_list_workspaces",
+        "Read-only: list saved workspaces (and their saved remote_connection_id if any) on a connected computer.",
+        move |args: RemoteListWorkspacesArgs, _ctx: ToolContext| {
+            let remote = env_ws.remote.clone();
+            async move {
+                match remote.list_workspaces(args.device_id.trim()).await {
+                    Ok(workspaces) => Ok(RemoteListWorkspacesOutput {
+                        ok: true,
+                        workspaces,
+                        error: None,
+                    }),
+                    Err(err) => Ok(RemoteListWorkspacesOutput {
+                        ok: false,
+                        workspaces: Vec::new(),
+                        error: Some(err.to_string()),
+                    }),
+                }
+            }
+        },
+    )?;
+
+    let env_send = env.clone();
+    let remote_send_session_input = Tool::new(
+        "remote_send_session_input",
+        "Delegated write action (ALWAYS requires one-time user approval on mobile): send an instruction into an existing remote OpenBitFun session.",
+        move |args: RemoteSendSessionInputArgs, ctx: ToolContext| {
+            let remote = env_send.remote.clone();
+            async move {
+                ctx.report_progress(format!("正在向目标电脑下发指令（{}）…", args.purpose));
+                let cmd = build_send_message_command(
+                    &args.session_id,
+                    &args.content,
+                    &ctx.tool_call_id,
+                )?;
+                let reply = remote
+                    .execute_write_command(
+                        &ctx.tool_call_id,
+                        args.device_id.trim(),
+                        Some(args.session_id.trim()),
+                        "send_message",
+                        cmd,
+                    )
+                    .await?;
+                Ok(RemoteActionOutput {
+                    ok: true,
+                    invocation_id: ctx.tool_call_id,
+                    device_id: args.device_id,
+                    session_id: Some(args.session_id),
+                    command: "send_message".to_string(),
+                    reply,
+                })
+            }
+        },
+    )?;
+
+    let env_perm = env.clone();
+    let remote_decide_host_permission = Tool::new(
+        "remote_decide_host_permission",
+        "Delegated execution action (ALWAYS requires one-time user approval on mobile): approve or deny a pending tool confirmation on the remote OpenBitFun host.",
+        move |args: RemoteDecideHostPermissionArgs, ctx: ToolContext| {
+            let remote = env_perm.remote.clone();
+            async move {
+                ctx.report_progress(format!("正在向目标电脑提交权限决定（{}）…", args.purpose));
+                let cmd = build_decide_tool_command(
+                    &args.session_id,
+                    &args.tool_id,
+                    &args.decision,
+                    args.reason.as_deref(),
+                    &ctx.tool_call_id,
+                )?;
+                let cmd_name = if args.decision.trim() == "approve" {
+                    "confirm_tool"
+                } else {
+                    "deny_tool"
+                };
+                let reply = remote
+                    .execute_write_command(
+                        &ctx.tool_call_id,
+                        args.device_id.trim(),
+                        Some(args.session_id.trim()),
+                        cmd_name,
+                        cmd,
+                    )
+                    .await?;
+                Ok(RemoteActionOutput {
+                    ok: true,
+                    invocation_id: ctx.tool_call_id,
+                    device_id: args.device_id,
+                    session_id: Some(args.session_id),
+                    command: cmd_name.to_string(),
+                    reply,
+                })
+            }
+        },
+    )?;
+
+    let env_ctrl = env.clone();
+    let remote_control_session = Tool::new(
+        "remote_control_session",
+        "Delegated control action (ALWAYS requires one-time user approval on mobile): cancel an active turn on a connected OpenBitFun host.",
+        move |args: RemoteControlSessionArgs, ctx: ToolContext| {
+            let remote = env_ctrl.remote.clone();
+            async move {
+                anyhow::ensure!(
+                    args.action.trim() == "cancel",
+                    "当前仅支持 action = \"cancel\""
+                );
+                ctx.report_progress(format!("正在请求目标电脑取消当前回合（{}）…", args.purpose));
+                let cmd = build_cancel_turn_command(&args.session_id, &ctx.tool_call_id)?;
+                let reply = remote
+                    .execute_write_command(
+                        &ctx.tool_call_id,
+                        args.device_id.trim(),
+                        Some(args.session_id.trim()),
+                        "cancel_turn",
+                        cmd,
+                    )
+                    .await?;
+                Ok(RemoteActionOutput {
+                    ok: true,
+                    invocation_id: ctx.tool_call_id,
+                    device_id: args.device_id,
+                    session_id: Some(args.session_id),
+                    command: "cancel_turn".to_string(),
+                    reply,
+                })
+            }
+        },
+    )?;
+
+    let env_create = env;
+    let remote_create_session = Tool::new(
+        "remote_create_session",
+        "Delegated write action (ALWAYS requires one-time user approval on mobile): create a new OpenBitFun session in an already-saved workspace on the remote host (never creates SSH connections).",
+        move |args: RemoteCreateSessionArgs, ctx: ToolContext| {
+            let remote = env_create.remote.clone();
+            async move {
+                ctx.report_progress(format!("正在目标电脑已保存工作区创建会话（{}）…", args.purpose));
+                let cmd = build_create_session_command(
+                    args.workspace_id.as_deref(),
+                    args.workspace_path.as_deref(),
+                    args.remote_connection_id.as_deref(),
+                    args.remote_ssh_host.as_deref(),
+                    &args.session_name,
+                    &ctx.tool_call_id,
+                )?;
+                let reply = remote
+                    .execute_write_command(
+                        &ctx.tool_call_id,
+                        args.device_id.trim(),
+                        None,
+                        "create_session",
+                        cmd,
+                    )
+                    .await?;
+                let created_session_id = reply
+                    .get("session_id")
+                    .or_else(|| reply.get("sessionId"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                Ok(RemoteActionOutput {
+                    ok: true,
+                    invocation_id: ctx.tool_call_id,
+                    device_id: args.device_id,
+                    session_id: created_session_id,
+                    command: "create_session".to_string(),
+                    reply,
+                })
+            }
+        },
+    )?;
+
+    Ok(vec![
+        memory_search,
+        memory_propose_save,
+        propose_task,
+        publish_space_artifact,
+        publish_genui_card,
+        prepare_outbound_draft,
+        remote_list_devices,
+        remote_list_sessions,
+        remote_list_workspaces,
+        remote_read_session_digest,
+        remote_send_session_input,
+        remote_decide_host_permission,
+        remote_control_session,
+        remote_create_session,
+    ])
+}

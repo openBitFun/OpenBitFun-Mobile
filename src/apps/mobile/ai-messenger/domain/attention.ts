@@ -26,6 +26,17 @@ export function companionPresence(state: State, conversation: Conversation, now:
   if (conversation.kind === "primary" && state.outing?.phase === "replied") {
     return { mood: "awaiting", label: "小林已回复，等你决定" };
   }
+  const livePending = state.messages.find(message =>
+    message.conversationId === conversation.id &&
+    message.liveApproval?.status === "pending" &&
+    message.liveApproval.expiresAt > now
+  );
+  if (livePending) {
+    return { mood: "awaiting", label: "等待你确认一次设备操作" };
+  }
+  if (state.messages.some(message => message.streaming && message.conversationId === conversation.id)) {
+    return { mood: "running", label: "正在思考与回复" };
+  }
   if (tasks.some(task => task.status === "running" &&
     state.runs.some(run => run.id === task.currentRunId && run.taskId === task.id && run.status === "running"))) {
     return { mood: "running", label: "正在处理你的委托" };

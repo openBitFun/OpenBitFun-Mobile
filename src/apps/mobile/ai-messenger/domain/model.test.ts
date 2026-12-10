@@ -205,3 +205,171 @@ test("completion posts one artifact message and marks linked remote session comp
   });
   assert.equal(state, completed);
 });
+
+test("streaming turns accumulate thinking/text, settle cleanly, and clear stale flags on relaunch", () => {
+  let state = initialState();
+  state = reduce(state, { type: "stream_start", conversationId: "primary", turnId: "turn-1", messageId: "msg-ai-1", now: 100 });
+  state = reduce(state, { type: "stream_thinking_delta", messageId: "msg-ai-1", delta: "先看上下文" });
+  state = reduce(state, { type: "stream_text_delta", messageId: "msg-ai-1", delta: "你好，" });
+  state = reduce(state, { type: "stream_text_delta", messageId: "msg-ai-1", delta: "毕方上线了。" });
+
+  const mid = latestMessages(state, "primary").at(-1);
+  assert.equal(mid?.streaming, true);
+  assert.equal(mid?.thinking, "先看上下文");
+  assert.equal(mid?.text, "你好，毕方上线了。");
+
+  const interrupted = reduce(state, { type: "clear_stale_streaming" });
+  const afterRelaunch = latestMessages(interrupted, "primary").at(-1);
+  assert.equal(afterRelaunch?.streaming, false);
+  assert.ok(afterRelaunch?.error);
+
+  const settled = reduce(state, {
+    type: "stream_finish", messageId: "msg-ai-1", status: "completed", text: "你好，毕方上线了。"
+  });
+  const done = latestMessages(settled, "primary").at(-1);
+  assert.equal(done?.streaming, false);
+  assert.equal(done?.error, undefined);
+});
+
+test("memory proposals require explicit confirmation before entering durable memories", () => {
+  let state = initialState();
+  const initialCount = state.memories.length;
+  state = reduce(state, {
+    type: "propose_memory",
+    conversationId: "primary",
+    proposalId: "mp-1",
+    scope: "偏好",
+    text: "回复尽量控制在三句话内",
+    source: "主对话 · 毕方提议",
+    now: 200
+  });
+  assert.equal(state.memories.length, initialCount);
+
+  const msg = latestMessages(state, "primary").at(-1)!;
+  assert.equal(msg.kind, "memory_proposal");
+  assert.equal(msg.memoryProposal?.status, "pending");
+
+  const dismissed = reduce(state, { type: "decide_memory_proposal", messageId: msg.id, decision: "dismiss" });
+  assert.equal(dismissed.memories.length, initialCount);
+  assert.equal(latestMessages(dismissed, "primary").at(-1)?.memoryProposal?.status, "dismissed");
+
+  const accepted = reduce(state, { type: "decide_memory_proposal", messageId: msg.id, decision: "accept" });
+  assert.equal(accepted.memories.length, initialCount + 1);
+  assert.equal(accepted.memories[0].text, "回复尽量控制在三句话内");
+  assert.equal(latestMessages(accepted, "primary").at(-1)?.memoryProposal?.status, "accepted");
+});
+
+test("sync_remote_devices updates live hosts and interrupts connected runs when a host drops offline", () => {
+  let state = createConnectedTask();
+  state = reduce(state, { type: "approve", approvalId: "approval-a1", runId: "run-a1", now: 200 });
+  assert.equal(taskById(state, "task-a")?.status, "running");
+
+  state = reduce(state, {
+    type: "sync_remote_devices",
+    devices: [
+      { id: "macbook-pro", name: "公司 MacBook Pro", platform: "macOS", online: false, summary: "设备当前离线", awarenessEnabled: true, hostStreamSupported: true }
+    ],
+    sessions: [],
+    now: 300
+  });
+  assert.equal(state.runtime.connected, false);
+  assert.equal(taskById(state, "task-a")?.status, "waiting_resource");
+  assert.equal(state.runs.find(r => r.id === "run-a1")?.status, "interrupted");
+});
+
+test("live approval cards transition cleanly from pending to resolved", () => {
+  let state = initialState();
+  state = reduce(state, {
+    type: "live_approval_requested",
+    conversationId: "primary",
+    approvalId: "appr-live-1",
+    turnId: "turn-9",
+    toolName: "remote_send_session_input",
+    deviceId: "macbook-pro",
+    deviceName: "公司 MacBook Pro",
+    resource: "公司 MacBook Pro · 会话 sess-ios",
+    operation: "write",
+    purpose: "运行回归测试",
+    argumentsPreview: "发送指令：运行深色模式回归测试",
+    expiresAt: 10_000,
+    now: 1_000
+  });
+  const card = latestMessages(state, "primary").at(-1);
+  assert.equal(card?.kind, "live_approval");
+  assert.equal(card?.liveApproval?.status, "pending");
+
+  state = reduce(state, {
+    type: "live_approval_resolved",
+    approvalId: "appr-live-1",
+    status: "denied",
+    reason: "你已拒绝本次操作，远端会话未被修改"
+  });
+  const settled = latestMessages(state, "primary").at(-1);
+  assert.equal(settled?.liveApproval?.status, "denied");
+  assert.equal(settled?.liveApproval?.reason, "你已拒绝本次操作，远端会话未被修改");
+});
+
+test("live IM threads deduplicate offline outbox messages by clientMsgId and publish_genui_card stays private", () => {
+  let state = initialState();
+  state = reduce(state, {
+    type: "upsert_live_im_thread",
+    threadId: "thr-alice",
+    peerUserId: "u-alice",
+    peerDisplayName: "Alice",
+    peerLogin: "alice",
+    unreadCount: 0,
+    lastServerSeq: 0
+  });
+  state = reduce(state, {
+    type: "receive_live_im_message",
+    threadId: "thr-alice",
+    messageId: "local-cid-1",
+    clientMsgId: "cid-1",
+    seq: 0,
+    authorId: "user",
+    body: "周六下午见",
+    deliveryStatus: "queued_offline",
+    createdAt: 1000,
+    isMine: true
+  });
+  assert.equal(latestMessages(state, "thr-alice").length, 1);
+  assert.equal(latestMessages(state, "thr-alice")[0].deliveryStatus, "queued_offline");
+
+  // Server echo with same clientMsgId reconciles in place without creating a second bubble.
+  state = reduce(state, {
+    type: "receive_live_im_message",
+    threadId: "thr-alice",
+    messageId: "srv-msg-10",
+    clientMsgId: "cid-1",
+    seq: 10,
+    authorId: "u-me",
+    body: "周六下午见",
+    deliveryStatus: "delivered",
+    createdAt: 1001,
+    isMine: true
+  });
+  assert.equal(latestMessages(state, "thr-alice").length, 1);
+  assert.equal(latestMessages(state, "thr-alice")[0].deliveryStatus, "delivered");
+  assert.equal(latestMessages(state, "thr-alice")[0].serverSeq, 10);
+
+  // Structured GenUI card is blocked from leaking into a direct person-to-person thread.
+  const unchanged = reduce(state, {
+    type: "publish_genui_card",
+    conversationId: "thr-alice",
+    cardId: "g-1",
+    payloadJson: "{}",
+    fallbackText: "blocked",
+    now: 2000
+  });
+  assert.equal(unchanged, state);
+
+  state = reduce(state, {
+    type: "publish_genui_card",
+    conversationId: "primary",
+    cardId: "g-1",
+    payloadJson: JSON.stringify({ schemaVersion: 1, title: "概览", fallbackText: "概览", blocks: [{ type: "callout", tone: "accent", text: "ok" }] }),
+    fallbackText: "概览",
+    now: 2000
+  });
+  assert.equal(latestMessages(state, "primary").at(-1)?.kind, "genui");
+});

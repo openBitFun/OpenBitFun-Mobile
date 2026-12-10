@@ -104,3 +104,72 @@ export function personalArchive(storage: LocalStorage, report: (message: string 
   }
   return { load, save, reset };
 }
+
+const liveStorageKey = "bifang.live.state";
+
+function readLiveSnapshot(raw: string) {
+  const record = JSON.parse(raw);
+  if (record?.version !== 3) throw new Error("Unknown live snapshot version");
+  const appearance: unknown = record.appearance;
+  if (!isWardrobe(appearance)) throw new Error("Damaged wardrobe");
+  const state: State = record.state;
+  if (!state || !Number.isSafeInteger(state.sequence) || state.sequence < 0 ||
+      typeof state.runtime?.mobile !== "boolean" || typeof state.runtime.connected !== "boolean" ||
+      typeof state.runtime.connectedLabel !== "string" ||
+      !collections.every(key => Array.isArray(state[key]) &&
+        state[key].every(row => row && typeof row.id === "string") &&
+        new Set(state[key].map(row => row.id)).size === state[key].length)) {
+    throw new Error("Incomplete live snapshot");
+  }
+  if (!state.conversations.some(thread => thread.id === "primary" && thread.kind === "primary")) {
+    throw new Error("Missing primary thread");
+  }
+  return { state, appearance };
+}
+
+export function liveArchive(storage: LocalStorage, report: (message: string | null) => void) {
+  let writable = false;
+  let pending: { state: State; appearance: Wardrobe } | undefined;
+  let writing: Promise<void> | undefined;
+
+  async function load() {
+    writable = false;
+    try {
+      const raw = await storage.getItem(liveStorageKey);
+      const saved = raw === null ? null : readLiveSnapshot(raw);
+      writable = true;
+      return saved;
+    } catch {
+      writable = true;
+      return null;
+    }
+  }
+
+  async function flush() {
+    while (pending) {
+      const current = pending;
+      pending = undefined;
+      try {
+        await storage.setItem(liveStorageKey, JSON.stringify({ version: 3, ...current }));
+        report(null);
+      } catch {
+        report("本次更改尚未保存到本机。");
+      }
+    }
+    writing = undefined;
+  }
+
+  function save(state: State, appearance: Wardrobe) {
+    if (!writable) return;
+    pending = { state, appearance };
+    writing ??= Promise.resolve().then(flush);
+    return writing;
+  }
+
+  function reset(state: State) {
+    writable = true;
+    return save(state, defaultWardrobe);
+  }
+
+  return { load, save, reset };
+}

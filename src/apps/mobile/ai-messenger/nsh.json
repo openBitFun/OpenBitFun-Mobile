@@ -5,5 +5,10 @@
   "build": 1,
   "appearance": "system",
   "icon": "assets/app-icon.png",
-  "theme": "theme/openbitfun.json"
+  "theme": "theme/openbitfun.json",
+  "dependencies": {
+    "bifang-native": {
+      "path": "ext/bifang-native"
+    }
+  }
 }

@@ -33,6 +33,9 @@ export interface ConnectedDevice {
   platform: "macOS" | "Linux" | "Windows";
   online: boolean;
   summary: string;
+  awarenessEnabled?: boolean;
+  hostStreamSupported?: boolean;
+  compatible?: boolean;
 }
 export interface RemoteSession {
   id: string;
@@ -68,6 +71,37 @@ export interface SpaceItem {
   linkedTaskId?: string;
   linkedArtifactId?: string;
 }
+export interface MemoryProposal {
+  id: string;
+  scope: MemoryItem["scope"];
+  text: string;
+  source: string;
+  status: "pending" | "accepted" | "dismissed";
+}
+export interface OutboundDraftSuggestion {
+  recipient: string;
+  body: string;
+  note?: string;
+}
+export interface LiveApprovalRequest {
+  approvalId: string;
+  turnId: string;
+  toolName: string;
+  deviceId?: string;
+  deviceName?: string;
+  resource: string;
+  operation: string;
+  purpose: string;
+  argumentsPreview: string;
+  expiresAt: number;
+  status: "pending" | "approved" | "denied" | "expired" | "cancelled";
+  reason?: string;
+}
+export interface GenUICardRef {
+  cardId: string;
+  payloadJson: string;
+  fallbackText: string;
+}
 export interface Message {
   id: string;
   conversationId: string;
@@ -81,7 +115,21 @@ export interface Message {
   taskId?: string;
   artifactId?: string;
   sessionId?: string;
-  kind: "text" | "proposal" | "task" | "artifact" | "system" | "work_summary";
+  turnId?: string;
+  streaming?: boolean;
+  thinking?: string;
+  toolNote?: string;
+  error?: string;
+  deliveryStatus?: "delivered" | "queued_offline" | "failed";
+  clientMsgId?: string;
+  serverSeq?: number;
+  memoryProposal?: MemoryProposal;
+  outboundDraft?: OutboundDraftSuggestion;
+  liveApproval?: LiveApprovalRequest;
+  genUiCard?: GenUICardRef;
+  kind:
+    | "text" | "proposal" | "task" | "artifact" | "system"
+    | "work_summary" | "memory_proposal" | "outbound_draft" | "live_approval" | "genui";
 }
 export interface Conversation {
   id: string;
@@ -92,6 +140,9 @@ export interface Conversation {
   messageIds: string[];
   unreadCount: number;
   revision: number;
+  isLiveIm?: boolean;
+  peerUserId?: string;
+  lastServerSeq?: number;
 }
 export interface ProposalApprovalTemplate {
   resource: string;

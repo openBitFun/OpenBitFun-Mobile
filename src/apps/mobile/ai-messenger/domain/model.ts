@@ -41,7 +41,70 @@ export type Action =
   | { type: "forget_memory"; memoryId: string }
   | { type: "add_memory"; id: string; scope: MemoryItem["scope"]; text: string; source: string }
   | { type: "complete"; taskId: string; artifactId: string; title: string; body: string; messageId: string; now: number }
-  | { type: "mark_read"; conversationId: string };
+  | { type: "mark_read"; conversationId: string }
+  | { type: "stream_start"; conversationId: string; turnId: string; messageId: string; now: number }
+  | { type: "stream_text_delta"; messageId: string; delta: string }
+  | { type: "stream_thinking_delta"; messageId: string; delta: string }
+  | { type: "stream_tool_note"; messageId: string; note?: string }
+  | { type: "stream_finish"; messageId: string; status: "completed" | "cancelled" | "failed" | "unknown"; text: string; error?: string }
+  | { type: "propose_memory"; conversationId: string; proposalId: string; scope: MemoryItem["scope"]; text: string; source: string; now: number }
+  | { type: "decide_memory_proposal"; messageId: string; decision: "accept" | "dismiss" }
+  | { type: "sync_memories"; memories: MemoryItem[] }
+  | { type: "publish_space_artifact"; conversationId: string; artifactId: string; spaceId: string; title: string; kind: SpaceItem["kind"]; summary: string; body: string; metric: string; now: number }
+  | { type: "suggest_outbound_draft"; conversationId: string; recipient: string; body: string; note?: string; now: number }
+  | { type: "clear_stale_streaming" }
+  | { type: "sync_remote_devices"; devices: ConnectedDevice[]; sessions: RemoteSession[]; now: number }
+  | {
+      type: "live_approval_requested";
+      conversationId: string;
+      approvalId: string;
+      turnId: string;
+      toolName: string;
+      deviceId?: string;
+      deviceName?: string;
+      resource: string;
+      operation: string;
+      purpose: string;
+      argumentsPreview: string;
+      expiresAt: number;
+      now: number;
+    }
+  | {
+      type: "live_approval_resolved";
+      approvalId: string;
+      status: "approved" | "denied" | "expired" | "cancelled";
+      reason?: string;
+    }
+  | {
+      type: "publish_genui_card";
+      conversationId: string;
+      cardId: string;
+      payloadJson: string;
+      fallbackText: string;
+      now: number;
+    }
+  | {
+      type: "upsert_live_im_thread";
+      threadId: string;
+      peerUserId: string;
+      peerDisplayName: string;
+      peerLogin: string;
+      unreadCount: number;
+      lastServerSeq: number;
+    }
+  | {
+      type: "receive_live_im_message";
+      threadId: string;
+      messageId: string;
+      clientMsgId: string;
+      seq: number;
+      authorId: string;
+      body: string;
+      replyToId?: string;
+      deliveryStatus: "delivered" | "queued_offline" | "failed";
+      createdAt: number;
+      isMine: boolean;
+    };
 
 const nextSequence = (state: State) => state.sequence + 1;
 const idFor = (state: State, prefix: string) => prefix + "-" + nextSequence(state);
@@ -551,7 +614,483 @@ export function reduce(state: State, action: Action): State {
         { taskId: task.id, artifactId: artifact.id }, true, action.messageId);
       return recordActivity(next, updated, "artifact_ready", `交付物已返回「${findConversation(next, task.conversationId)?.title}」`, action.now);
     }
+    case "stream_start": {
+      const conversation = findConversation(state, action.conversationId);
+      if (!conversation || conversation.kind === "direct") return state;
+      if (state.messages.some(item => item.id === action.messageId)) return state;
+      const message: Message = {
+        id: action.messageId,
+        conversationId: action.conversationId,
+        authorId: "bifang",
+        text: "",
+        createdAt: action.now,
+        kind: "text",
+        turnId: action.turnId,
+        streaming: true,
+      };
+      return {
+        ...state,
+        sequence: nextSequence(state),
+        messages: [...state.messages, message],
+        conversations: state.conversations.map(item =>
+          item.id === action.conversationId
+            ? { ...item, messageIds: [...item.messageIds, action.messageId], revision: item.revision + 1 }
+            : item
+        ),
+      };
+    }
+    case "stream_text_delta": {
+      if (!action.delta) return state;
+      const target = state.messages.find(item => item.id === action.messageId);
+      if (!target) return state;
+      return {
+        ...state,
+        messages: state.messages.map(item =>
+          item.id === action.messageId
+            ? { ...item, text: item.text + action.delta, streaming: true }
+            : item
+        ),
+      };
+    }
+    case "stream_thinking_delta": {
+      if (!action.delta) return state;
+      const target = state.messages.find(item => item.id === action.messageId);
+      if (!target) return state;
+      return {
+        ...state,
+        messages: state.messages.map(item =>
+          item.id === action.messageId
+            ? { ...item, thinking: (item.thinking ?? "") + action.delta, streaming: true }
+            : item
+        ),
+      };
+    }
+    case "stream_tool_note": {
+      const target = state.messages.find(item => item.id === action.messageId);
+      if (!target) return state;
+      return {
+        ...state,
+        messages: state.messages.map(item =>
+          item.id === action.messageId ? { ...item, toolNote: action.note } : item
+        ),
+      };
+    }
+    case "stream_finish": {
+      const target = state.messages.find(item => item.id === action.messageId);
+      if (!target) return state;
+      const finalText = action.text || target.text || (action.status === "cancelled" ? "（已停止生成）" : "");
+      return {
+        ...state,
+        messages: state.messages.map(item =>
+          item.id === action.messageId
+            ? {
+                ...item,
+                text: finalText,
+                streaming: false,
+                toolNote: undefined,
+                error: action.error,
+              }
+            : item
+        ),
+      };
+    }
+    case "propose_memory": {
+      const conversation = findConversation(state, action.conversationId);
+      const text = action.text.trim();
+      if (!conversation || conversation.kind === "direct" || !text) return state;
+      const id = "msg-mem-" + action.proposalId;
+      if (state.messages.some(item => item.id === id)) return state;
+      const message: Message = {
+        id,
+        conversationId: action.conversationId,
+        authorId: "bifang",
+        text: `要不要我记住这条${action.scope}？`,
+        createdAt: action.now,
+        kind: "memory_proposal",
+        memoryProposal: {
+          id: action.proposalId,
+          scope: action.scope,
+          text,
+          source: action.source,
+          status: "pending",
+        },
+      };
+      return {
+        ...state,
+        sequence: nextSequence(state),
+        messages: [...state.messages, message],
+        conversations: state.conversations.map(item =>
+          item.id === action.conversationId
+            ? { ...item, messageIds: [...item.messageIds, id], revision: item.revision + 1 }
+            : item
+        ),
+      };
+    }
+    case "decide_memory_proposal": {
+      const target = state.messages.find(item => item.id === action.messageId);
+      const prop = target?.memoryProposal;
+      if (!target || !prop || prop.status !== "pending") return state;
+      const status = action.decision === "accept" ? "accepted" : "dismissed";
+      const memories = action.decision === "accept" && !state.memories.some(m => m.id === prop.id)
+        ? [{ id: prop.id, scope: prop.scope, text: prop.text, source: prop.source }, ...state.memories]
+        : state.memories;
+      return {
+        ...state,
+        memories,
+        messages: state.messages.map(item =>
+          item.id === action.messageId
+            ? { ...item, memoryProposal: { ...prop, status } }
+            : item
+        ),
+      };
+    }
+    case "sync_memories": {
+      const byId = new Map<string, MemoryItem>();
+      for (const item of action.memories) byId.set(item.id, item);
+      for (const item of state.memories) {
+        if (!byId.has(item.id)) byId.set(item.id, item);
+      }
+      return { ...state, memories: Array.from(byId.values()) };
+    }
+    case "publish_space_artifact": {
+      const conversation = findConversation(state, action.conversationId);
+      if (!conversation || conversation.kind === "direct") return state;
+      if (state.artifacts.some(item => item.id === action.artifactId)) return state;
+      const artifact = {
+        id: action.artifactId,
+        taskId: "",
+        conversationId: action.conversationId,
+        title: action.title,
+        body: action.body,
+        revision: 1,
+        createdAt: action.now,
+      };
+      const space: SpaceItem = {
+        id: action.spaceId,
+        title: action.title,
+        kind: action.kind,
+        summary: action.summary,
+        metric: action.metric,
+        linkedArtifactId: action.artifactId,
+      };
+      const next: State = {
+        ...state,
+        sequence: nextSequence(state),
+        artifacts: [...state.artifacts, artifact],
+        spaces: [space, ...state.spaces.filter(s => s.id !== space.id)],
+      };
+      return postMessage(
+        next,
+        action.conversationId,
+        "bifang",
+        `已整理交付：${artifact.title}`,
+        action.now,
+        "artifact",
+        { artifactId: artifact.id },
+        false,
+        "msg-art-" + artifact.id
+      );
+    }
+    case "suggest_outbound_draft": {
+      const conversation = findConversation(state, action.conversationId);
+      if (!conversation || conversation.kind === "direct" || !action.body.trim()) return state;
+      const id = idFor(state, "msg-draft");
+      const message: Message = {
+        id,
+        conversationId: action.conversationId,
+        authorId: "bifang",
+        text: `已为「${action.recipient}」草拟消息，请确认后再手动发出：`,
+        createdAt: action.now,
+        kind: "outbound_draft",
+        outboundDraft: {
+          recipient: action.recipient,
+          body: action.body,
+          note: action.note,
+        },
+      };
+      return {
+        ...state,
+        sequence: nextSequence(state),
+        messages: [...state.messages, message],
+        conversations: state.conversations.map(item =>
+          item.id === action.conversationId
+            ? { ...item, messageIds: [...item.messageIds, id], revision: item.revision + 1 }
+            : item
+        ),
+      };
+    }
+    case "clear_stale_streaming": {
+      if (!state.messages.some(item => item.streaming)) return state;
+      return {
+        ...state,
+        messages: state.messages.map(item =>
+          item.streaming
+            ? { ...item, streaming: false, toolNote: undefined, error: item.error ?? "上次回复因应用重启中断" }
+            : item
+        ),
+      };
+    }
+    case "sync_remote_devices": {
+      const onlineIds = new Set(action.devices.filter(d => d.online).map(d => d.id));
+      const primaryOnline = action.devices.find(d => d.online);
+      const nextRuntime: State["runtime"] = {
+        ...state.runtime,
+        connected: onlineIds.size > 0,
+        connectedLabel: primaryOnline
+          ? primaryOnline.name
+          : action.devices[0]?.name ?? "未连接在线设备",
+      };
+      let next: State = {
+        ...state,
+        devices: action.devices,
+        remoteSessions: action.sessions,
+        runtime: nextRuntime,
+      };
+      // Honestly interrupt any connected task whose host went offline.
+      const affected = next.tasks.filter(task =>
+        task.effectiveTarget === "connected" &&
+        task.deviceId &&
+        !onlineIds.has(task.deviceId) &&
+        ["running", "needs_input", "paused"].includes(task.status)
+      );
+      for (const task of affected) {
+        const run = task.currentRunId && findRun(next, task.currentRunId);
+        const updated: Task = { ...task, status: "waiting_resource", updatedAt: action.now };
+        next = {
+          ...next,
+          tasks: next.tasks.map(item => item.id === task.id ? updated : item),
+          runs: run && ["running", "paused"].includes(run.status)
+            ? next.runs.map(item => item.id === run.id ? { ...item, status: "interrupted", endedAt: action.now, interruptionReason: "connected_host_offline" } : item)
+            : next.runs,
+          approvals: next.approvals.map(item => item.taskId === task.id && item.status === "pending"
+            ? { ...item, status: "expired", decidedAt: action.now } : item),
+        };
+        next = recordActivity(next, updated, "task_blocked", "目标电脑已离线，等待重新连接后重试", action.now);
+      }
+      return next;
+    }
+    case "live_approval_requested": {
+      const conversation = findConversation(state, action.conversationId);
+      if (!conversation || conversation.kind === "direct") return state;
+      const id = "msg-appr-" + action.approvalId;
+      if (state.messages.some(item => item.id === id)) return state;
+      const message: Message = {
+        id,
+        conversationId: action.conversationId,
+        authorId: "bifang",
+        text: `需要你确认一次远端设备操作：${action.resource}`,
+        createdAt: action.now,
+        kind: "live_approval",
+        turnId: action.turnId,
+        liveApproval: {
+          approvalId: action.approvalId,
+          turnId: action.turnId,
+          toolName: action.toolName,
+          deviceId: action.deviceId,
+          deviceName: action.deviceName,
+          resource: action.resource,
+          operation: action.operation,
+          purpose: action.purpose,
+          argumentsPreview: action.argumentsPreview,
+          expiresAt: action.expiresAt,
+          status: "pending",
+        },
+      };
+      return {
+        ...state,
+        sequence: nextSequence(state),
+        messages: [...state.messages, message],
+        conversations: state.conversations.map(item =>
+          item.id === action.conversationId
+            ? { ...item, messageIds: [...item.messageIds, id], revision: item.revision + 1 }
+            : item
+        ),
+      };
+    }
+    case "live_approval_resolved": {
+      const target = state.messages.find(item => item.liveApproval?.approvalId === action.approvalId);
+      if (!target || !target.liveApproval) return state;
+      return {
+        ...state,
+        messages: state.messages.map(item =>
+          item.id === target.id && item.liveApproval
+            ? {
+                ...item,
+                liveApproval: {
+                  ...item.liveApproval,
+                  status: action.status,
+                  reason: action.reason,
+                },
+              }
+            : item
+        ),
+      };
+    }
+    case "publish_genui_card": {
+      const conversation = findConversation(state, action.conversationId);
+      if (!conversation || conversation.kind === "direct") return state;
+      const id = "msg-genui-" + action.cardId;
+      if (state.messages.some(item => item.id === id)) return state;
+      const message: Message = {
+        id,
+        conversationId: action.conversationId,
+        authorId: "bifang",
+        text: action.fallbackText,
+        createdAt: action.now,
+        kind: "genui",
+        genUiCard: {
+          cardId: action.cardId,
+          payloadJson: action.payloadJson,
+          fallbackText: action.fallbackText,
+        },
+      };
+      return {
+        ...state,
+        sequence: nextSequence(state),
+        messages: [...state.messages, message],
+        conversations: state.conversations.map(item =>
+          item.id === action.conversationId
+            ? { ...item, messageIds: [...item.messageIds, id], revision: item.revision + 1 }
+            : item
+        ),
+      };
+    }
+    case "upsert_live_im_thread": {
+      const existing = findConversation(state, action.threadId);
+      if (existing) {
+        return {
+          ...state,
+          conversations: state.conversations.map(c =>
+            c.id === action.threadId
+              ? {
+                  ...c,
+                  title: action.peerDisplayName,
+                  subtitle: `@${action.peerLogin} · 站内单聊`,
+                  isLiveIm: true,
+                  peerUserId: action.peerUserId,
+                  unreadCount: Math.max(c.unreadCount, action.unreadCount),
+                  lastServerSeq: Math.max(c.lastServerSeq ?? 0, action.lastServerSeq),
+                }
+              : c
+          ),
+        };
+      }
+      const conversation: Conversation = {
+        id: action.threadId,
+        title: action.peerDisplayName,
+        subtitle: `@${action.peerLogin} · 站内单聊`,
+        kind: "direct",
+        participantIds: ["user", action.peerUserId],
+        messageIds: [],
+        unreadCount: action.unreadCount,
+        revision: 0,
+        isLiveIm: true,
+        peerUserId: action.peerUserId,
+        lastServerSeq: action.lastServerSeq,
+      };
+      return {
+        ...state,
+        sequence: nextSequence(state),
+        conversations: [...state.conversations, conversation],
+      };
+    }
+    case "receive_live_im_message": {
+      const conversation = findConversation(state, action.threadId);
+      if (!conversation || conversation.kind !== "direct") return state;
+      // Deduplicate by either clientMsgId or server messageId so offline outbox reconciles in place.
+      const existing = state.messages.find(
+        m => m.id === action.messageId || (action.clientMsgId && m.clientMsgId === action.clientMsgId)
+      );
+      if (existing) {
+        return {
+          ...state,
+          messages: state.messages.map(m =>
+            m.id === existing.id
+              ? {
+                  ...m,
+                  deliveryStatus: action.deliveryStatus,
+                  serverSeq: action.seq > 0 ? action.seq : m.serverSeq,
+                }
+              : m
+          ),
+          conversations: state.conversations.map(c =>
+            c.id === action.threadId
+              ? { ...c, lastServerSeq: Math.max(c.lastServerSeq ?? 0, action.seq) }
+              : c
+          ),
+        };
+      }
+      const message: Message = {
+        id: action.messageId,
+        conversationId: action.threadId,
+        authorId: action.isMine ? "user" : action.authorId,
+        text: action.body,
+        createdAt: action.createdAt,
+        replyToId: action.replyToId,
+        deliveryStatus: action.deliveryStatus,
+        clientMsgId: action.clientMsgId,
+        serverSeq: action.seq,
+        kind: "text",
+      };
+      return {
+        ...state,
+        sequence: nextSequence(state),
+        messages: [...state.messages, message],
+        conversations: state.conversations.map(c =>
+          c.id === action.threadId
+            ? {
+                ...c,
+                messageIds: [...c.messageIds, message.id],
+                unreadCount: action.isMine ? c.unreadCount : c.unreadCount + 1,
+                revision: c.revision + 1,
+                lastServerSeq: Math.max(c.lastServerSeq ?? 0, action.seq),
+              }
+            : c
+        ),
+      };
+    }
   }
+}
+
+export function createCleanState(): State {
+  const agents: Agent[] = [
+    {
+      id: "bifang",
+      name: "毕方",
+      role: "你的个人 Agent",
+      description: "运行在手机端侧的长期私人助理，记住你确认的偏好，并在登录后安全感知你账号下在线电脑的 OpenBitFun 进展。",
+      capabilities: ["端侧流式对话", "透明可删记忆", "跨设备只读感知", "一次性授权受托执行"],
+      availability: "available",
+      isPrimary: true
+    }
+  ];
+  const routines: RoutineItem[] = [
+    { id: "rt-1", title: "卡点主动敲我", trigger: "实时监听账号在线设备", detail: "电脑上的 OpenBitFun 会话等待确认或中断时，由毕方第一时间整理要点提醒你。", enabled: true },
+    { id: "rt-2", title: "晨间设备与日程简报", trigger: "每天 09:00", detail: "汇总昨晚电脑完成的会话产出与今天的重点事项。", enabled: false },
+    { id: "rt-3", title: "会话结束自动提炼摘要", trigger: "远程会话完成时", detail: "把长会话自动压缩成一页手机可读的交付卡片。", enabled: false }
+  ];
+  const conversations: Conversation[] = [
+    { id: "primary", title: "毕方", subtitle: "你的个人 Agent · 持续对话", kind: "primary", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 }
+  ];
+  return {
+    agents,
+    devices: [],
+    remoteSessions: [],
+    memories: [],
+    routines,
+    spaces: [],
+    conversations,
+    messages: [],
+    proposals: [],
+    tasks: [],
+    runs: [],
+    approvals: [],
+    artifacts: [],
+    activities: [],
+    instructions: [],
+    runtime: { mobile: true, connected: false, connectedLabel: "尚未连接在线电脑" },
+    sequence: 0
+  };
 }
 
 export function initialState(): State {

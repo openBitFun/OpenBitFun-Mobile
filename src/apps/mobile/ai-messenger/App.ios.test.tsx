@@ -10,8 +10,6 @@ async function runWithScreen(name: string, scenario: (app: PreviewApp) => Promis
     console.log("Failure screen " + name, JSON.stringify({
       texts: app.texts(),
       composer: app.value("id:chat-message-input"),
-      workReply: app.value("label:回信正文"),
-      invitation: app.value("label:写给小林的邀请")
     }));
     try {
       await app.screenshot(".nsh/review/" + name + "-failed.png");
@@ -22,82 +20,96 @@ async function runWithScreen(name: string, scenario: (app: PreviewApp) => Promis
   }
 }
 
-async function openColleague(app: PreviewApp) {
-  await app.press("id:open-conversations");
-  await app.press("id:thread-im-chen");
-  await app.waitFor("label:发给陈工（本机演示）");
+async function selectMainTab(app: PreviewApp, name: "对话" | "此刻" | "我的") {
+  if (app.shows("id:tab-" + name)) {
+    await app.press("id:tab-" + name);
+    return;
+  }
+  await app.waitFor("id:main-tab-bar");
+  const rect = app.layout("id:main-tab-bar");
+  if (!rect) throw new Error("main-tab-bar layout unavailable");
+  const idx = name === "对话" ? 0 : name === "此刻" ? 1 : 2;
+  // On iOS 26, UIKit's floating pill UITabBar handles hit-testing in its ~60% pill local coordinate width.
+  const pillWidth = rect.width * 0.60;
+  const x = Math.round(pillWidth * ((idx + 0.5) / 3));
+  const y = Math.round(rect.height * 0.35);
+  await app.press("id:main-tab-bar", { position: { x, y } });
 }
 
-async function previewWorkReply(app: PreviewApp) {
-  await app.press("id:message-actions-work-dark-question");
-  await app.press("role:button[引用这条消息，私下问毕方 ›]");
-  await app.waitFor("label:发给毕方");
-  await app.press("role:button[拟一句回给陈工]");
-  await app.waitFor("label:回信正文");
-}
+test("first launch opens the clean Welcome login screen with custom Relay toggle", async () => {
+  await runWithScreen("welcome", async app => {
+    await app.waitFor("id:welcome-sign-in");
+    await app.waitFor("id:welcome-skip-login");
+    expect(app.texts()).not.toContain("小林");
+    expect(app.texts()).not.toContain("陈工");
+    expect(app.texts()).not.toContain("公司 MacBook Pro");
+    await app.screenshot(".nsh/review/01-welcome.png");
 
-async function replaceDraft(app: PreviewApp, editor: string, body: string) {
-  await app.clear(editor);
-  expect(app.value(editor)).toEqual("");
-  await app.type(editor, body);
-  expect(app.value(editor)).toEqual(body);
-}
-
-test("a private status question shows the source without picking a recipient", async () => {
-  await runWithScreen("mac-question", async app => {
-    const editor = "id:chat-message-input";
-    const question = "昨晚 Mac 上那个回归怎么样了？";
-    await app.waitFor(editor);
-    await app.screenshot(".nsh/review/home.png");
-    await app.type(editor, question);
-    expect(app.value(editor)).toEqual(question);
-    await app.press("label:发给毕方");
-    await app.waitFor("text:毕方 · 回归进展");
-    await app.waitFor("text:/公司 MacBook Pro.*iOS 截图回归修复/");
-    expect(app.texts()).not.toContain("拟一句回给陈工");
-    await app.screenshot(".nsh/review/mac-question.png");
+    await app.press("id:welcome-relay-toggle");
+    await app.waitFor("id:welcome-relay-url");
   });
-}, 60_000);
+}, 90_000);
 
-test("consult on one IM message, cancel a preview, then send the edited reply", async () => {
-  await runWithScreen("colleague-chat", async app => {
-    const editor = "label:回信正文";
-    const discarded = "暂时留在草稿";
-    const reply = "已定位，等复验后我再告诉你。";
-    await openColleague(app);
-    await previewWorkReply(app);
-    await replaceDraft(app, editor, discarded);
-    await app.press("role:button[取消回信]");
-    await app.waitFor(editor, { state: "gone" });
-    await openColleague(app);
-    expect(app.texts()).not.toContain(discarded);
+test("skipping login enters a zero-mock 3-tab X-style workspace (对话 / 此刻 / 我的)", async () => {
+  await runWithScreen("tabs-clean", async app => {
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
 
-    await previewWorkReply(app);
-    await replaceDraft(app, editor, reply);
-    await app.screenshot(".nsh/review/reply-preview.png");
-    await app.press("role:button[确认发给陈工]");
-    await app.waitFor("label:发给陈工（本机演示）");
-    await app.waitFor("text:" + reply);
-    expect(app.value(editor)).toEqual(null);
-    expect(app.texts()).not.toContain("毕方 · 回归进展");
-    expect(app.texts()).not.toContain(discarded);
-    await app.screenshot(".nsh/review/colleague-chat.png");
+    await app.waitFor("id:chat-message-input");
+    expect(app.texts()).not.toContain("小林");
+    expect(app.texts()).not.toContain("陈工");
+    expect(app.texts()).not.toContain("公司 MacBook Pro");
+    await app.screenshot(".nsh/review/02-chat-empty.png");
+
+    // Switch to 此刻 tab and check segmented sub-tabs
+    await selectMainTab(app, "此刻");
+    await app.waitFor("text:待处理");
+    await app.waitFor("text:设备");
+    await app.waitFor("text:交付");
+    await app.screenshot(".nsh/review/03-now-tab.png");
+
+    // Switch to 我的 tab and inspect clean 5-row menu
+    await selectMainTab(app, "我的");
+    await app.waitFor("id:me-row-account");
+    await app.waitFor("id:me-row-model");
+    await app.waitFor("id:me-row-memory");
+    await app.waitFor("id:me-row-wardrobe");
+    await app.waitFor("id:me-row-notifications");
+    await app.screenshot(".nsh/review/04-me-tab.png");
   });
-}, 180_000);
+}, 120_000);
 
-test("a multi-character edit survives in the outing invitation and reaches the contact intact", async () => {
-  await runWithScreen("outing", async app => {
-    const editor = "label:写给小林的邀请";
-    const invitation = "小林，周六三点在展厅见吗？";
-    await app.press("role:button[帮我约小林看展]");
-    await app.press("role:radio[下午]");
-    await app.press("role:button[预览给小林的邀请]");
-    await replaceDraft(app, editor, invitation);
-    await app.screenshot(".nsh/review/outing-preview.png");
-    await app.press("role:button[确认分享给小林]");
-    await app.waitFor("label:发给小林（本机演示）");
-    await app.waitFor("role:button[模拟小林回复]");
-    await app.waitFor("text:" + invitation);
-    expect(app.value(editor)).toEqual(null);
+test("model settings screen saves BYO key via bifang-native without echoing plaintext", async () => {
+  await runWithScreen("settings-model", async app => {
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
+    await selectMainTab(app, "我的");
+    await app.waitFor("id:me-row-model");
+    await app.press("id:me-row-model");
+
+    await app.waitFor("id:model-api-key");
+    await app.type("id:model-api-key", "sk-test-secret-9876");
+    await app.press("id:model-save-button");
+    await app.waitFor("text:已就绪");
+    expect(app.texts()).not.toContain("sk-test-secret-9876");
+    await app.screenshot(".nsh/review/05-settings-model.png");
+
+    await app.press("id:model-mode-managed");
+    await app.waitFor("text:官方托管");
+  });
+}, 120_000);
+
+test("account settings screen exposes real Relay sign-in and custom server settings", async () => {
+  await runWithScreen("settings-account", async app => {
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
+    await selectMainTab(app, "我的");
+    await app.waitFor("id:me-row-account");
+    await app.press("id:me-row-account");
+
+    await app.waitFor("id:relay-sign-in");
+    await app.screenshot(".nsh/review/06-settings-account.png");
+    await app.press("id:account-server-toggle");
+    await app.waitFor("id:relay-url-input");
   });
 }, 120_000);
