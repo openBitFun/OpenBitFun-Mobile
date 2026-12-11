@@ -50,6 +50,7 @@ OpenBitFun Mobile 是一款**以原生站内 IM 与同一只长期私人助理�
 
 ## 文档与原型
 
+- [毕方个人助理路线图（竞品调研、交付顺序与验收）](PERSONAL_AGENT_ROADMAP.md)
 - [原型启动与试用路径](../../ai-messenger/README.md)
 - [本轮验收与接入顺序](PROTOTYPE_PLAN.md)
 - [对话与任务对象](CONVERSATION_TASK_MODEL.md)
