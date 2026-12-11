@@ -25,12 +25,14 @@ test('edit-mode rules are lang-core\'s own section, verbatim', () => {
 });
 
 test('a follow-up asks for a patch over the running source and allows a rewrite on request', () => {
-  const prompt = editMode.LocalGenUIEditMode.followUp('把对手改成客队', '计分板', 'root = Page([board])', '{"match":null}');
+  const prompt = editMode.LocalGenUIEditMode.followUp('把对手改成客队', '计分板', 'root = Page([board])', '{"match":"private", "entries":[1,2]}');
   assert.match(prompt, /^把对手改成客队/);
   assert.match(prompt, /edit mode/);
   assert.match(prompt, /complete program only when the person asks for a new version/);
   assert.ok(prompt.includes(editMode.OPENUI_EDIT_MODE_RULES));
   assert.ok(prompt.includes('root = Page([board])'));
+  assert.match(prompt, /"entries":2/);
+  assert.equal(prompt.includes('private'), false, 'user values stay on the phone');
 });
 
 test('a repair asks for a patch over the failed source', () => {

@@ -20,7 +20,7 @@
   ],
   "toolName": "GenerativeUI",
   "catalogHash": "42b37acc6e678dbf9e8769a68f925a1eb3e1ae5fc2d218302ec7aa9c0d1c84b9",
-  "promptHash": "ec1926bfa6fd7ca8c6c82211c3f57a870ff9daa6791fd8d4dcaa2b85e5ea7e82",
-  "toolSchemaHash": "adde0eec7669746b2d9afe9b39a45a18af0b2e8a109fde5219de0a4ed66716e3",
+  "promptHash": "c124321999d4c6ae79c89e83d83ae867dee42b3ef7dfa2ab9f0c9e1f5d5ad265",
+  "toolSchemaHash": "d28fd259109e3c6b33967c1a24d2d72575613c7529ffdbcc0dbd8af9c210f8ec",
   "rendererRevision": "openbitfun.harmony.v1@4+42b37acc6e67"
 }

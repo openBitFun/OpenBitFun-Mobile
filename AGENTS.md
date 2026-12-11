@@ -49,6 +49,41 @@ source of truth.
 - Keep safe areas, keyboard behavior, accessibility, navigation gestures, and
   platform presentation primitives in each native app.
 
+## Mobile UI & Copy Craft
+
+Design mobile screens as a mature native product rather than a mobile-sized web
+landing page. Every visible element must justify itself by the user's actual
+decision on that screen—never by template inertia.
+
+- **Layout & Grouping**: Avoid mechanically stretching unrelated blocks across
+  the viewport with `justify-between` or empty spacers. Group related content
+  naturally (for example, keep mascot, brand name, and concise positioning
+  together as one cohesive unit rather than floating the mascot alone at the
+  top).
+- **Semantic Corner Radius**: Do not apply full-pill (`rounded-full`) styling
+  indiscriminately. Match radius to component semantics (native `12–14pt`
+  rounded rectangles for primary buttons, inputs, and grouped controls; reserve
+  full pills for avatars, circular icon buttons, and compact status badges).
+- **Typography & Chinese Line Breaks**: Avoid Web Hero oversized marketing
+  slogans paired with long gray descriptions. Keep copy tight and natural in
+  Chinese, verify line breaks on device screenshots, and prevent awkward
+  mid-word splits or single-character orphan lines.
+- **Component Restraint**: Eliminate web-form boilerplate—no `— 或 —` horizontal
+  dividers between non-parallel paths (such as sign-in vs. local use), no
+  outlined secondary boxes where a quiet borderless text action fits better, no
+  default-blue web hyperlinks mixed into muted footnotes, and no decorative
+  cards/borders/tags without functional purpose.
+- **User-Centric Copy**: Speak in terms of what the user can do, never how the
+  app is built. Do not leak technical terms (`SDK`, `Runtime`, `Relay`, `BYO`,
+  `E2EE`, `进程内运行时`) onto primary screens or welcome copy.
+- **Progressive Disclosure**: Keep advanced settings (such as custom server
+  endpoints) tucked behind an unobtrusive secondary entry or disclosure rather
+  than exposing them on first-level surfaces.
+- **Token Fidelity & Native Ergonomics**: Reuse existing OpenBitFun semantic
+  tokens without inventing extra colors, shadows, or decorative chrome. Prefer
+  native navigation, segmented controls, touch targets, and haptics over
+  shrunk-down web patterns.
+
 ## Shared Core
 
 `shared/` holds the Kotlin Multiplatform modules that `android/` and `ios/`

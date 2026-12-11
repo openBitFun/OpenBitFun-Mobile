@@ -33,6 +33,29 @@ export const OPENUI_EDIT_MODE_RULES: string = [
   '- If you are about to output more than 10 statements, reconsider — most edits need fewer'
 ].join('\n');
 
+/** Describe the state shape without sending user-entered values to the model. */
+export function localStateSummary(stateJson: string): string {
+  try {
+    const state = JSON.parse(stateJson.length > 0 ? stateJson : '{}') as Object;
+    if (state === null || typeof state !== 'object' || Array.isArray(state)) {
+      return 'state is not an object';
+    }
+    const keys: string[] = Object.keys(state);
+    const types: Record<string, string> = {};
+    const counts: Record<string, number> = {};
+    keys.forEach((key: string): void => {
+      const value = (state as Record<string, Object>)[key];
+      types[key] = Array.isArray(value) ? 'array' : typeof value;
+      if (Array.isArray(value)) {
+        counts[key] = value.length;
+      }
+    });
+    return JSON.stringify({ keys, types, counts });
+  } catch (_err) {
+    return 'state is unreadable';
+  }
+}
+
 export class LocalGenUIEditMode {
   /** A follow-up request on an existing app: patch it, or rewrite it when asked. */
   static followUp(request: string, title: string, source: string, stateJson: string): string {
@@ -43,7 +66,7 @@ export class LocalGenUIEditMode {
       OPENUI_EDIT_MODE_RULES,
       'Its current OpenUI Lang source is:',
       source,
-      `Current user state: ${stateJson}`
+      `Current user state summary: ${localStateSummary(stateJson)}. User values stay on the phone and are restored by the host.`
     ].join('\n');
   }
 }

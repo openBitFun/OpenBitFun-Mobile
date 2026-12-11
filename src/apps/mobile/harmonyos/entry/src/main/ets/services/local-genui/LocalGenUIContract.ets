@@ -9,6 +9,12 @@ export interface LocalGenUIContract {
   prompt: string;
   /** Raw JSON of `{ name, description, input_schema }`. */
   toolSchemaJson: string;
+  /** Raw JSON of the one-shot scenario selector tool. */
+  scenarioToolSchemaJson: string;
+  /** Small router prompt sent before the full generation prompt. */
+  scenarioSelectionPrompt: string;
+  /** Compact scenario guidance loaded only after selection. */
+  scenarioPacks: Record<string, string>;
   /** Acceptance checks required by the pinned design specification. */
   requiredChecks: string[];
   canvas: LocalCanvasSpec;
@@ -48,16 +54,20 @@ export class LocalGenUIContractLoader {
       const catalog = JSON.parse(await LocalGenUIContractLoader.read(context, 'genui/catalog.json')) as LocalCatalog;
       const prompt = await LocalGenUIContractLoader.read(context, 'genui/harmony-prompt.txt');
       const toolSchemaJson = await LocalGenUIContractLoader.read(context, 'genui/local-tool-schema.json');
+      const scenarioToolSchemaJson = await LocalGenUIContractLoader.read(context, 'genui/scenario-tool-schema.json');
+      const scenarioPacks = JSON.parse(await LocalGenUIContractLoader.read(context, 'genui/scenario-packs.json')) as Record<string, string>;
+      const scenarioSelectionPrompt = await LocalGenUIContractLoader.read(context, 'genui/scenario-selection-prompt.txt');
       const checks = catalog.designSpec && catalog.designSpec.acceptance && catalog.designSpec.acceptance.checks
         ? catalog.designSpec.acceptance.checks : [];
       const spec = catalog.designSpec;
       const width = spec && spec.viewport && spec.viewport.width ? spec.viewport.width : 0;
       const insets = spec && spec.shell && spec.shell.contentInsets ? spec.shell.contentInsets : undefined;
-      if (!manifest.libraryId || !manifest.catalogHash || prompt.length === 0 || checks.length === 0 || width <= 0 || !insets) {
+      if (!manifest.libraryId || !manifest.catalogHash || prompt.length === 0 || toolSchemaJson.length === 0 ||
+        scenarioToolSchemaJson.length === 0 || scenarioSelectionPrompt.length === 0 || Object.keys(scenarioPacks).length === 0 || checks.length === 0 || width <= 0 || !insets) {
         throw new Error('generated Local GenUI contract is incomplete');
       }
       const canvas: LocalCanvasSpec = { width, insetLeft: insets.left || 0, insetRight: insets.right || 0 };
-      return { manifest, prompt, toolSchemaJson, requiredChecks: checks, canvas };
+      return { manifest, prompt, toolSchemaJson, scenarioToolSchemaJson, scenarioSelectionPrompt, scenarioPacks, requiredChecks: checks, canvas };
     } catch (err) {
       throw OhosError.wrap('local genui contract load', err);
     }

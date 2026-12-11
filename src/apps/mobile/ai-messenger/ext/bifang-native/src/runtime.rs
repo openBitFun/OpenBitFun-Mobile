@@ -1,0 +1,1808 @@
+//! In-process Bifang Agent Runtime backed by `OpenBitFun-SDK` (`obf-agent-runtime`).
+
+use crate::config::{
+    ManagedModelProvider, ModelMode, PublicModelConfig, SaveModelSettingsInput,
+    SECRET_BYO_API_KEY, SECRET_MANAGED_ACCOUNT_TOKEN,
+};
+use crate::events::{EventHub, NativeEvent, SequencedEvent};
+use crate::remote::im::ImManager;
+use crate::remote::manager::RemoteManager;
+use crate::secret_store::{SandboxSecretStore, SecretStore};
+use crate::storage::{LocalStore, StoredMemory};
+use crate::tools::{build_bifang_tools, is_auto_approved_tool, ToolEnv};
+use anyhow::{anyhow, ensure, Context, Result};
+use obf_agent_core::ModelProvider;
+use obf_agent_providers::AIClient;
+use obf_agent_runtime::{
+    Agent, AgentBuilder, CancellationToken, PermissionReply, Session, ToolOutcome, TurnEvent,
+    TurnOutcome,
+};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Once, RwLock};
+use std::time::Duration;
+use tokio::sync::{oneshot, Mutex};
+use uuid::Uuid;
+
+static RUSTLS_INIT: Once = Once::new();
+
+pub fn ensure_rustls_provider() {
+    RUSTLS_INIT.call_once(|| {
+        obf_agent_providers::tls_provider::ensure_ring_crypto_provider();
+    });
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn build_bifang_instructions(memories: &[StoredMemory]) -> String {
+    let mut prompt = String::from(
+        "你是毕方（Bifang），用户的长期私人 AI 助理，运行在用户手机端的 OpenBitFun Mobile 中。\n\
+         核心原则：\n\
+         1. 回复简洁清晰、结论先行，适合手机一屏阅读；语言与用户保持一致。\n\
+         2. 诚实表达能力边界：当前你运行在手机前台，不要声称自己在后台持续执行或已修改用户的电脑文件。\n\
+         3. 发现值得长期记住的偏好、规则或备忘时，调用 `memory_propose_save` 请用户确认，绝不私自篡改记忆。\n\
+         4. 需要立项跟进复杂工作时，调用 `propose_task` 给出结构化提案卡片，待用户确认后再立项。\n\
+         5. 当需要把讨论结论、清单沉淀为交付稿时，可调用 `publish_space_artifact`。\n\
+         6. 需要帮用户给真人联系人拟消息时，只调用 `prepare_outbound_draft`，绝不替用户直接发送。\n\
+         7. 询问有哪些电脑或电脑是否在线时只调用 remote_list_devices。用户询问会话列表时才读取指定电脑的会话标题，只有询问某个会话的内容时才读取该会话。相关工具有 `remote_list_devices`、`remote_list_sessions`、`remote_list_workspaces` 和 `remote_read_session_digest` 查证实时状态；回答时必须注明设备与会话来源，设备离线或未登录时诚实说明，绝不编造远端状态。\n\
+         8. 当用户明确要求你代为在电脑上继续推进、批准/拒绝远端待确认命令、取消远端回合或在已保存工作区新建会话时，可调用 `remote_send_session_input`、`remote_decide_host_permission`、`remote_control_session` 或 `remote_create_session`；这些写操作会在手机上触发一次性范围授权确认，未经用户点击允许绝不会执行。新建会话只能使用 `remote_list_workspaces` 返回的已保存工作区与 `remote_connection_id`，绝不捏造或新建 SSH 连接。\n",
+    );
+    #[cfg(target_os = "ios")]
+    prompt.push_str("用户明确要求若干秒、分钟或小时后提醒时，调用 schedule_reminder，系统会请用户确认，成功后才能说已设好。只支持从确认时起计时的一次性固定内容通知。指定钟点时请用户确认相对时长。当前无法安排周期性晨报或在将来读取邮箱、设备或日历。\n");
+    if !memories.is_empty() {
+        prompt.push_str("\n用户已确认的长期记忆（仅供参考，请尊重其中边界）：\n");
+        for item in memories.iter().take(24) {
+            prompt.push_str(&format!("- [{}] {}（来源：{}）\n", item.scope, item.text, item.source));
+        }
+    }
+    prompt
+}
+
+struct PendingApproval {
+    tx: oneshot::Sender<PermissionReply>,
+    conversation_id: String,
+    turn_id: String,
+    device_id: Option<String>,
+    expires_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeStatus {
+    pub ready: bool,
+    pub mode: ModelMode,
+    pub active_label: String,
+    pub active_turns: usize,
+    pub latest_seq: u64,
+    pub pending_approvals: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendMessageResult {
+    pub turn_id: String,
+    pub message_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionCheckResponse {
+    pub ok: bool,
+    pub message: String,
+    pub latency_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryItem {
+    pub conversation_id: String,
+    pub session_id: String,
+    pub turn_id: String,
+    pub reconciliation_required: usize,
+    pub awaiting_approval: usize,
+    pub reconciliation_call_id: Option<String>,
+    pub reconciliation_tool_name: Option<String>,
+    pub reconciliation_journal_status: Option<String>,
+}
+
+pub struct BifangRuntime {
+    data_root: PathBuf,
+    workspace_root: PathBuf,
+    store: Arc<LocalStore>,
+    secrets: Arc<dyn SecretStore>,
+    events: Arc<EventHub>,
+    remote: Arc<RemoteManager>,
+    im: Arc<ImManager>,
+    session_conversations: Arc<RwLock<HashMap<String, String>>>,
+    active_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    pending_approvals: Arc<Mutex<HashMap<String, PendingApproval>>>,
+    /// Optional injected provider for deterministic Rust unit tests.
+    override_provider: Option<Arc<dyn Fn() -> Box<dyn ModelProvider> + Send + Sync>>,
+}
+
+impl BifangRuntime {
+    pub fn open(base_dir: impl AsRef<Path>) -> Result<Self> {
+        ensure_rustls_provider();
+        let base = base_dir.as_ref().to_path_buf();
+        let data_root = base.join("agent_data");
+        let workspace_root = base.join("bifang_workspace");
+        let secrets_dir = base.join("secrets");
+        std::fs::create_dir_all(&data_root)
+            .with_context(|| format!("create agent_data dir {}", data_root.display()))?;
+        std::fs::create_dir_all(&workspace_root)
+            .with_context(|| format!("create workspace dir {}", workspace_root.display()))?;
+
+        let store = Arc::new(LocalStore::open(base.join("bifang.db"))?);
+        let secrets: Arc<dyn SecretStore> = Arc::new(SandboxSecretStore::open(secrets_dir)?);
+        let events = Arc::new(EventHub::new());
+        let im = Arc::new(ImManager::new(
+            store.clone(),
+            secrets.clone(),
+            events.clone(),
+        )?);
+        let remote = Arc::new(
+            RemoteManager::new(store.clone(), secrets.clone(), events.clone())?
+                .with_device_network(base.join("device_network"))
+                .with_im_handler(im.clone()),
+        );
+
+        Ok(Self {
+            data_root,
+            workspace_root,
+            store,
+            secrets,
+            events,
+            remote,
+            im,
+            session_conversations: Arc::new(RwLock::new(HashMap::new())),
+            active_cancels: Arc::new(Mutex::new(HashMap::new())),
+            pending_approvals: Arc::new(Mutex::new(HashMap::new())),
+            override_provider: None,
+        })
+    }
+
+    pub fn remote(&self) -> &Arc<RemoteManager> {
+        &self.remote
+    }
+
+    pub fn im(&self) -> &Arc<ImManager> {
+        &self.im
+    }
+
+    #[cfg(test)]
+    pub fn with_override_provider<F>(mut self, factory: F) -> Self
+    where
+        F: Fn() -> Box<dyn ModelProvider> + Send + Sync + 'static,
+    {
+        self.override_provider = Some(Arc::new(factory));
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_override_remote(mut self, remote: Arc<RemoteManager>) -> Self {
+        self.remote = remote;
+        self
+    }
+
+    pub fn get_model_config(&self) -> Result<PublicModelConfig> {
+        let settings = self.store.load_model_settings()?;
+        settings.to_public(self.secrets.as_ref())
+    }
+
+    pub fn save_model_config(&self, input: SaveModelSettingsInput) -> Result<PublicModelConfig> {
+        let mut settings = self.store.load_model_settings()?;
+        settings.mode = input.mode;
+        settings.provider_format = input.provider_format;
+        let base_url = input.base_url.trim();
+        if !base_url.is_empty() {
+            settings.base_url = base_url.to_string();
+        }
+        let model = input.model.trim();
+        if !model.is_empty() {
+            settings.model = model.to_string();
+        }
+        if let Some(ep) = input.managed_endpoint {
+            if !ep.trim().is_empty() {
+                settings.managed_endpoint = ep.trim().to_string();
+            }
+        }
+        if let Some(mm) = input.managed_model {
+            if !mm.trim().is_empty() {
+                settings.managed_model = mm.trim().to_string();
+            }
+        }
+        if let Some(key) = input.api_key {
+            if !key.trim().is_empty() {
+                self.secrets.set(SECRET_BYO_API_KEY, key.trim())?;
+            }
+        }
+        if let Some(token) = input.managed_token {
+            if !token.trim().is_empty() {
+                self.secrets.set(SECRET_MANAGED_ACCOUNT_TOKEN, token.trim())?;
+            }
+        }
+        self.store.save_model_settings(&settings, now_ms())?;
+        settings.to_public(self.secrets.as_ref())
+    }
+
+    pub fn clear_api_key(&self) -> Result<PublicModelConfig> {
+        self.secrets.delete(SECRET_BYO_API_KEY)?;
+        self.get_model_config()
+    }
+
+    pub async fn test_connection(&self) -> Result<ConnectionCheckResponse> {
+        let settings = self.store.load_model_settings()?;
+        let ai_config = settings.build_ai_config(self.secrets.as_ref())?;
+        let started = std::time::Instant::now();
+        let client = AIClient::new(ai_config);
+        match client.test_connection().await {
+            Ok(res) => Ok(ConnectionCheckResponse {
+                ok: res.success,
+                message: res
+                    .error_details
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        if res.success {
+                            "连接成功，端侧 OpenBitFun-SDK 已就绪".to_string()
+                        } else {
+                            "连接失败，请检查模型地址、名称与密钥".to_string()
+                        }
+                    }),
+                latency_ms: started.elapsed().as_millis() as u64,
+            }),
+            Err(err) => Ok(ConnectionCheckResponse {
+                ok: false,
+                message: format!("连接测试失败：{err}"),
+                latency_ms: started.elapsed().as_millis() as u64,
+            }),
+        }
+    }
+
+    pub fn list_memories(&self) -> Result<Vec<StoredMemory>> {
+        self.store.list_memories(None)
+    }
+
+    pub fn save_memory(&self, id: Option<String>, scope: String, text: String, source: String, conversation_id: Option<String>) -> Result<StoredMemory> {
+        let trimmed = text.trim();
+        ensure!(!trimmed.is_empty(), "记忆内容不能为空");
+        let memory = StoredMemory {
+            id: id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("mem-{}", Uuid::new_v4())),
+            scope: match scope.trim() {
+                "偏好" | "工作" | "边界" | "备忘" => scope.trim().to_string(),
+                _ => "偏好".to_string(),
+            },
+            text: trimmed.to_string(),
+            source: if source.trim().is_empty() {
+                "手动添加 · 刚刚".to_string()
+            } else {
+                source.trim().to_string()
+            },
+            created_at: now_ms(),
+        };
+        self.store.upsert_memory(&memory, conversation_id.as_deref())?;
+        Ok(memory)
+    }
+
+    pub fn forget_memory(&self, memory_id: &str) -> Result<bool> {
+        self.store.delete_memory(memory_id)
+    }
+
+    pub async fn status(&self) -> Result<RuntimeStatus> {
+        let config = self.get_model_config()?;
+        let active_turns = self.active_cancels.lock().await.len();
+        let pending_approvals = self.pending_approvals.lock().await.len();
+        Ok(RuntimeStatus {
+            ready: config.ready || self.override_provider.is_some(),
+            mode: config.mode,
+            active_label: config.active_label,
+            active_turns,
+            latest_seq: self.events.latest_seq(),
+            pending_approvals,
+        })
+    }
+
+    fn open_agent(&self, conversation_id: &str) -> Result<Agent> {
+        let memories = self.store.list_memories(Some(conversation_id))?;
+        let instructions = build_bifang_instructions(&memories);
+        let mut builder = if let Some(factory) = &self.override_provider {
+            AgentBuilder::from_provider(BoxedProvider(factory()))
+        } else {
+            let settings = self.store.load_model_settings()?;
+            let ai_config = settings.build_ai_config(self.secrets.as_ref())?;
+            match settings.mode {
+                ModelMode::Byo => AgentBuilder::new(ai_config),
+                ModelMode::Managed => AgentBuilder::from_provider(ManagedModelProvider::new(ai_config)),
+            }
+        };
+        builder = builder.instructions(instructions);
+        let env = ToolEnv {
+            store: self.store.clone(),
+            events: self.events.clone(),
+            remote: self.remote.clone(),
+            session_conversations: self.session_conversations.clone(),
+        };
+        for tool in build_bifang_tools(env, conversation_id)? {
+            builder = builder.tool(tool)?;
+        }
+        builder.open(&self.workspace_root, &self.data_root)
+    }
+
+    async fn open_or_create_session(&self, agent: &Agent, conversation_id: &str) -> Result<Session> {
+        if let Some(existing_id) = self.store.get_session_id(conversation_id)? {
+            match agent.restore_session(&existing_id).await {
+                Ok(session) => {
+                    self.session_conversations
+                        .write()
+                        .expect("session_conversations lock")
+                        .insert(session.id().to_string(), conversation_id.to_string());
+                    return Ok(session);
+                }
+                Err(_) => {
+                    // Fall through to create a fresh durable session if old storage is missing/corrupt.
+                }
+            }
+        }
+        let session = agent.create_session(conversation_id).await?;
+        self.store
+            .set_session_id(conversation_id, session.id(), now_ms())?;
+        self.session_conversations
+            .write()
+            .expect("session_conversations lock")
+            .insert(session.id().to_string(), conversation_id.to_string());
+        Ok(session)
+    }
+
+    pub async fn send_message(
+        self: &Arc<Self>,
+        conversation_id: String,
+        prompt: String,
+    ) -> Result<SendMessageResult> {
+        let prompt = prompt.trim().to_string();
+        ensure!(!prompt.is_empty(), "消息内容不能为空");
+        ensure!(!conversation_id.trim().is_empty(), "会话 ID 不能为空");
+
+        let agent = self.open_agent(&conversation_id)?;
+        let session = self.open_or_create_session(&agent, &conversation_id).await?;
+        let cancel = CancellationToken::new();
+        let handle = session.start_turn(prompt, cancel.clone()).await;
+        let turn_id = handle.id().to_string();
+        let message_id = format!("msg-ai-{}", Uuid::new_v4());
+
+        self.spawn_turn_driver(conversation_id, turn_id.clone(), message_id.clone(), cancel, handle)
+            .await;
+
+        Ok(SendMessageResult {
+            turn_id,
+            message_id,
+        })
+    }
+
+    async fn spawn_turn_driver(
+        self: &Arc<Self>,
+        conversation_id: String,
+        turn_id: String,
+        message_id: String,
+        cancel: CancellationToken,
+        mut handle: obf_agent_runtime::TurnHandle,
+    ) {
+        self.active_cancels
+            .lock()
+            .await
+            .insert(turn_id.clone(), cancel);
+
+        self.events.push(NativeEvent::TurnStarted {
+            conversation_id: conversation_id.clone(),
+            turn_id: turn_id.clone(),
+            message_id: message_id.clone(),
+        });
+
+        let this = Arc::clone(self);
+        let conv_clone = conversation_id;
+        let turn_clone = turn_id;
+        let msg_clone = message_id;
+
+        tokio::spawn(async move {
+            let mut accumulated_text = String::new();
+            while let Some(ev) = handle.next_event().await {
+                match ev {
+                    TurnEvent::TextDelta { text, .. } => {
+                        if !text.is_empty() {
+                            accumulated_text.push_str(&text);
+                            this.events.push(NativeEvent::TextDelta {
+                                conversation_id: conv_clone.clone(),
+                                turn_id: turn_clone.clone(),
+                                message_id: msg_clone.clone(),
+                                delta: text,
+                            });
+                        }
+                    }
+                    TurnEvent::ThinkingDelta { text, .. } => {
+                        if !text.is_empty() {
+                            this.events.push(NativeEvent::ThinkingDelta {
+                                conversation_id: conv_clone.clone(),
+                                turn_id: turn_clone.clone(),
+                                message_id: msg_clone.clone(),
+                                delta: text,
+                            });
+                        }
+                    }
+                    TurnEvent::ToolStarted { call } => {
+                        this.events.push(NativeEvent::ToolStarted {
+                            conversation_id: conv_clone.clone(),
+                            turn_id: turn_clone.clone(),
+                            tool_name: call.tool_name.clone(),
+                            summary: tool_started_label(&call.tool_name),
+                        });
+                    }
+                    TurnEvent::ToolProgress { call, message } => {
+                        this.events.push(NativeEvent::ToolStarted {
+                            conversation_id: conv_clone.clone(),
+                            turn_id: turn_clone.clone(),
+                            tool_name: call.tool_name,
+                            summary: message,
+                        });
+                    }
+                    TurnEvent::ToolFinished { call, outcome } => {
+                        let outcome_str = match outcome {
+                            ToolOutcome::Completed => "completed",
+                            ToolOutcome::Failed => "failed",
+                            ToolOutcome::Rejected => "rejected",
+                            ToolOutcome::Cancelled => "cancelled",
+                            ToolOutcome::Skipped => "skipped",
+                            ToolOutcome::OutcomeUnknown => "unknown",
+                            ToolOutcome::Recorded { .. } => "recorded",
+                            _ => "other",
+                        };
+                        this.events.push(NativeEvent::ToolFinished {
+                            conversation_id: conv_clone.clone(),
+                            turn_id: turn_clone.clone(),
+                            tool_name: call.tool_name,
+                            outcome: outcome_str.to_string(),
+                        });
+                    }
+                    TurnEvent::PermissionRequested(req) => {
+                        let tool_name = req.source.identity.clone();
+                        if is_auto_approved_tool(&tool_name) {
+                            let _ = handle.reply(&req.request_id, PermissionReply::Once).await;
+                        } else {
+                            let approval_id = req.request_id.clone();
+                            let args = req
+                                .display_metadata
+                                .get("arguments")
+                                .cloned()
+                                .unwrap_or(serde_json::Value::Null);
+                            let device_id = args
+                                .get("device_id")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                            let device_name = match device_id.as_deref() {
+                                Some(id) => Some(this.remote.device_display_name(id).await),
+                                None => None,
+                            };
+
+                            // Hard check before surfacing approval: if device is already offline
+                            // or awareness is disabled, reject immediately with clear explanation.
+                            if let Some(id) = device_id.as_deref() {
+                                if let Err(err) = this.remote.check_device_eligible_for_action(id).await {
+                                    let reason = err.to_string();
+                                    this.events.push(NativeEvent::ApprovalResolved {
+                                        approval_id: approval_id.clone(),
+                                        conversation_id: conv_clone.clone(),
+                                        turn_id: turn_clone.clone(),
+                                        status: "expired".to_string(),
+                                        reason: Some(reason.clone()),
+                                    });
+                                    let _ = handle
+                                        .reply(
+                                            &req.request_id,
+                                            PermissionReply::Reject {
+                                                feedback: Some(reason),
+                                            },
+                                        )
+                                        .await;
+                                    continue;
+                                }
+                            }
+
+                            let (operation, resource, purpose, preview) =
+                                describe_approval_request(&tool_name, device_name.as_deref(), &args);
+                            let expires_at = now_ms() + 15 * 60 * 1000;
+                            let (tx, rx) = oneshot::channel();
+                            this.pending_approvals.lock().await.insert(
+                                approval_id.clone(),
+                                PendingApproval {
+                                    tx,
+                                    conversation_id: conv_clone.clone(),
+                                    turn_id: turn_clone.clone(),
+                                    device_id: device_id.clone(),
+                                    expires_at,
+                                },
+                            );
+                            this.events.push(NativeEvent::ApprovalRequested {
+                                approval_id: approval_id.clone(),
+                                conversation_id: conv_clone.clone(),
+                                turn_id: turn_clone.clone(),
+                                tool_name: tool_name.clone(),
+                                device_id,
+                                device_name,
+                                resource,
+                                operation,
+                                purpose,
+                                arguments_preview: preview,
+                                expires_at,
+                            });
+                            let reply = match tokio::time::timeout(Duration::from_secs(15 * 60), rx).await {
+                                Ok(Ok(decision)) => decision,
+                                _ => {
+                                    this.events.push(NativeEvent::ApprovalResolved {
+                                        approval_id: approval_id.clone(),
+                                        conversation_id: conv_clone.clone(),
+                                        turn_id: turn_clone.clone(),
+                                        status: "expired".to_string(),
+                                        reason: Some("审批已超时或取消，远端未被修改".to_string()),
+                                    });
+                                    PermissionReply::Reject {
+                                        feedback: Some("审批已超时或取消".to_string()),
+                                    }
+                                }
+                            };
+                            this.pending_approvals.lock().await.remove(&approval_id);
+                            let _ = handle.reply(&req.request_id, reply).await;
+                        }
+                    }
+                    TurnEvent::Lagged { .. } => {
+                        for req in handle.pending_permissions().await {
+                            if is_auto_approved_tool(&req.source.identity) {
+                                let _ = handle.reply(&req.request_id, PermissionReply::Once).await;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let settled = handle.wait().await;
+            this.active_cancels.lock().await.remove(&turn_clone);
+
+            let (status, final_text, error) = match settled.outcome {
+                TurnOutcome::Completed(text) => (
+                    "completed".to_string(),
+                    if text.is_empty() { accumulated_text } else { text },
+                    None,
+                ),
+                TurnOutcome::Cancelled => (
+                    "cancelled".to_string(),
+                    accumulated_text,
+                    None,
+                ),
+                TurnOutcome::Failed(err) => (
+                    "failed".to_string(),
+                    accumulated_text,
+                    Some(err.to_string()),
+                ),
+                TurnOutcome::OutcomeUnknown(err) => (
+                    "unknown".to_string(),
+                    accumulated_text,
+                    Some(format!("结果待核对：{err}")),
+                ),
+                _ => (
+                    "failed".to_string(),
+                    accumulated_text,
+                    Some("未知的回合结束状态".to_string()),
+                ),
+            };
+
+            this.events.push(NativeEvent::TurnFinished {
+                conversation_id: conv_clone,
+                turn_id: turn_clone,
+                message_id: msg_clone,
+                status,
+                text: final_text,
+                error,
+            });
+        });
+    }
+
+    pub async fn cancel_turn(&self, turn_id: &str) -> Result<bool> {
+        let cancels = self.active_cancels.lock().await;
+        if let Some(token) = cancels.get(turn_id) {
+            token.cancel();
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Mobile lifecycle hook: when the OS backgrounds the app, stop foreground streaming
+    /// turns honestly rather than pretending mobile continues durable background execution.
+    pub async fn on_background(&self) -> usize {
+        let cancels = self.active_cancels.lock().await;
+        let count = cancels.len();
+        for token in cancels.values() {
+            token.cancel();
+        }
+        count
+    }
+
+    pub async fn decide_approval(&self, approval_id: &str, decision: &str) -> Result<()> {
+        let pending = self
+            .pending_approvals
+            .lock()
+            .await
+            .remove(approval_id)
+            .ok_or_else(|| anyhow!("审批请求不存在或已失效"))?;
+
+        if pending.expires_at <= now_ms() {
+            let reason = "审批已过期，远端未被修改；请重新发起授权".to_string();
+            self.events.push(NativeEvent::ApprovalResolved {
+                approval_id: approval_id.to_string(),
+                conversation_id: pending.conversation_id,
+                turn_id: pending.turn_id,
+                status: "expired".to_string(),
+                reason: Some(reason.clone()),
+            });
+            let _ = pending.tx.send(PermissionReply::Reject {
+                feedback: Some(reason.clone()),
+            });
+            return Err(anyhow!(reason));
+        }
+
+        if decision == "approve" {
+            if let Some(device_id) = pending.device_id.as_deref() {
+                if let Err(err) = self.remote.check_device_eligible_for_action(device_id).await {
+                    let reason = err.to_string();
+                    self.events.push(NativeEvent::ApprovalResolved {
+                        approval_id: approval_id.to_string(),
+                        conversation_id: pending.conversation_id,
+                        turn_id: pending.turn_id,
+                        status: "expired".to_string(),
+                        reason: Some(reason.clone()),
+                    });
+                    let _ = pending.tx.send(PermissionReply::Reject {
+                        feedback: Some(reason.clone()),
+                    });
+                    return Err(anyhow!(reason));
+                }
+            }
+        }
+
+        let (reply, status_str, reason) = match decision {
+            "approve" => (PermissionReply::Once, "approved", None),
+            "deny" => (
+                PermissionReply::Reject {
+                    feedback: Some("用户拒绝了本次操作".to_string()),
+                },
+                "denied",
+                Some("你已拒绝本次操作".to_string()),
+            ),
+            other => return Err(anyhow!("不支持的审批动作：{other}")),
+        };
+
+        self.events.push(NativeEvent::ApprovalResolved {
+            approval_id: approval_id.to_string(),
+            conversation_id: pending.conversation_id,
+            turn_id: pending.turn_id,
+            status: status_str.to_string(),
+            reason,
+        });
+
+        pending
+            .tx
+            .send(reply)
+            .map_err(|_| anyhow!("审批通道已关闭"))
+    }
+
+    pub async fn next_events(&self, after_seq: u64, timeout_ms: u64) -> Vec<SequencedEvent> {
+        let capped = timeout_ms.clamp(50, 25_000);
+        self.events
+            .next_events(after_seq, Duration::from_millis(capped))
+            .await
+    }
+
+    pub async fn reconcile_recovery(&self) -> Result<Vec<RecoveryItem>> {
+        let mappings = self.store.list_session_mappings()?;
+        if mappings.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Ok(agent) = self.open_agent("") else {
+            return Ok(Vec::new());
+        };
+        let mut items = Vec::new();
+        for (conversation_id, session_id) in mappings {
+            if let Ok(session) = agent.restore_session(&session_id).await {
+                if let Ok(Some(recovery)) = session.tool_recovery().await {
+                    let (call_id, tool_name, journal_status) = match &recovery.reconciliation_required {
+                        Some(call) => {
+                            let j_status = self
+                                .remote
+                                .get_write_journal(&call.tool_call_id)
+                                .ok()
+                                .flatten()
+                                .map(|entry| entry.status)
+                                .unwrap_or_else(|| "unknown".to_string());
+                            (
+                                Some(call.tool_call_id.clone()),
+                                Some(call.tool_name.clone()),
+                                Some(j_status),
+                            )
+                        }
+                        None => (None, None, None),
+                    };
+                    items.push(RecoveryItem {
+                        conversation_id,
+                        session_id,
+                        turn_id: recovery.turn_id,
+                        reconciliation_required: usize::from(recovery.reconciliation_required.is_some()),
+                        awaiting_approval: recovery.awaiting_approval.len(),
+                        reconciliation_call_id: call_id,
+                        reconciliation_tool_name: tool_name,
+                        reconciliation_journal_status: journal_status,
+                    });
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    /// Safely resumes or reconciles an interrupted `obf-agent-runtime` tool turn after app restart.
+    /// Never blindly repeats an ambiguous write side effect.
+    pub async fn recover_turn(
+        self: &Arc<Self>,
+        conversation_id: String,
+        turn_id: String,
+        resolution: Option<String>,
+    ) -> Result<SendMessageResult> {
+        let agent = self.open_agent(&conversation_id)?;
+        let session = self.open_or_create_session(&agent, &conversation_id).await?;
+        let Some(recovery) = session.tool_recovery().await? else {
+            return Err(anyhow!("该会话没有待恢复的中断回合"));
+        };
+        ensure!(
+            recovery.turn_id == turn_id,
+            "待恢复回合 ID 不匹配（期望 {}，实际 {}）",
+            recovery.turn_id,
+            turn_id
+        );
+
+        if let Some(call) = &recovery.reconciliation_required {
+            let journal = self.remote.get_write_journal(&call.tool_call_id)?;
+            match (journal.as_ref().map(|j| j.status.as_str()), resolution.as_deref()) {
+                (Some("succeeded"), _) => {
+                    let val = journal
+                        .and_then(|j| j.result_json)
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                        .unwrap_or_else(|| serde_json::json!({ "ok": true, "reconciled": true }));
+                    session.reconcile_tool_result(call, val, false).await?;
+                }
+                (Some("failed"), _) => {
+                    let val = journal
+                        .and_then(|j| j.result_json)
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                        .unwrap_or_else(|| serde_json::json!({ "error": "先前执行失败" }));
+                    session.reconcile_tool_result(call, val, true).await?;
+                }
+                (_, Some("mark_succeeded")) => {
+                    session
+                        .reconcile_tool_result(
+                            call,
+                            serde_json::json!({ "ok": true, "reconciled_by_user": true }),
+                            false,
+                        )
+                        .await?;
+                }
+                (_, Some("mark_failed")) => {
+                    session
+                        .reconcile_tool_result(
+                            call,
+                            serde_json::json!({ "error": "用户确认按未完成处理，未重复下发" }),
+                            true,
+                        )
+                        .await?;
+                }
+                _ => {
+                    return Err(anyhow!(
+                        "工具 {} ({}) 的远端投递结果未知，请先核对电脑端状态后明确选择按已完成或未完成结账，禁止自动重复下发。",
+                        call.tool_name,
+                        call.tool_call_id
+                    ));
+                }
+            }
+        }
+
+        let cancel = CancellationToken::new();
+        let handle = session.start_tool_recovery(&turn_id, cancel.clone()).await;
+        let message_id = format!("msg-rec-{}", Uuid::new_v4());
+        self.spawn_turn_driver(conversation_id, turn_id.clone(), message_id.clone(), cancel, handle)
+            .await;
+        Ok(SendMessageResult {
+            turn_id,
+            message_id,
+        })
+    }
+}
+
+fn tool_started_label(tool_name: &str) -> String {
+    match tool_name {
+        "remote_list_devices" => "正在感知账号下的在线电脑…".to_string(),
+        "remote_list_sessions" => "正在读取电脑上的 OpenBitFun 会话…".to_string(),
+        "remote_list_workspaces" => "正在读取主机已保存的工作区…".to_string(),
+        "remote_read_session_digest" => "正在读取远端会话实时进展…".to_string(),
+        "remote_send_session_input" => "正在代你向远端会话发送指令…".to_string(),
+        "remote_decide_host_permission" => "正在向远端主机提交权限决定…".to_string(),
+        "remote_control_session" => "正在向远端主机发送控制指令…".to_string(),
+        "remote_create_session" => "正在目标主机已保存工作区创建会话…".to_string(),
+        "schedule_reminder" => "正在设置本机提醒…".to_string(),
+        "memory_search" => "正在查阅你的长期记忆…".to_string(),
+        "memory_propose_save" => "正在整理记忆提议…".to_string(),
+        "propose_task" => "正在整理任务提案…".to_string(),
+        "publish_space_artifact" => "正在沉淀交付物到「此刻」…".to_string(),
+        "prepare_outbound_draft" => "正在拟定待你确认的草稿…".to_string(),
+        other => format!("正在执行：{other}"),
+    }
+}
+
+fn describe_approval_request(
+    tool_name: &str,
+    device_name: Option<&str>,
+    args: &serde_json::Value,
+) -> (String, String, String, String) {
+    let dev = device_name.unwrap_or("已连接电脑");
+    let session = args
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let purpose = args
+        .get("purpose")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("执行受控远端操作")
+        .to_string();
+
+    match tool_name {
+        "schedule_reminder" => {
+            let seconds = args["delay_seconds"].as_u64().unwrap_or(0);
+            let text = args["text"].as_str().unwrap_or("");
+            ("提醒".into(), "本机提醒".into(), format!("确认后 {seconds} 秒提醒一次"), text.into())
+        }
+        "remote_send_session_input" => {
+            let content = args
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            (
+                "write".to_string(),
+                format!("{dev} · 会话 {session}"),
+                purpose,
+                format!("发送指令：{content}"),
+            )
+        }
+        "remote_decide_host_permission" => {
+            let decision = args
+                .get("decision")
+                .and_then(|v| v.as_str())
+                .unwrap_or("approve");
+            let tool_id = args.get("tool_id").and_then(|v| v.as_str()).unwrap_or("");
+            (
+                "execute".to_string(),
+                format!("{dev} · 会话 {session} (tool {tool_id})"),
+                purpose,
+                format!("远端权限决定：{}", if decision == "approve" { "放行" } else { "拒绝" }),
+            )
+        }
+        "remote_control_session" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("cancel");
+            (
+                "execute".to_string(),
+                format!("{dev} · 会话 {session}"),
+                purpose,
+                format!("控制动作：{action}"),
+            )
+        }
+        "remote_create_session" => {
+            let ws = args
+                .get("workspace_path")
+                .or_else(|| args.get("workspace_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("已保存工作区");
+            let name = args
+                .get("session_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("新会话");
+            (
+                "write".to_string(),
+                format!("{dev} · {ws}"),
+                purpose,
+                format!("新建会话：{name}"),
+            )
+        }
+        _ => (
+            "execute".to_string(),
+            format!("{dev} · {tool_name}"),
+            purpose,
+            args.to_string(),
+        ),
+    }
+}
+
+struct BoxedProvider(Box<dyn ModelProvider>);
+
+#[async_trait::async_trait]
+impl ModelProvider for BoxedProvider {
+    fn model_id(&self) -> &str {
+        self.0.model_id()
+    }
+
+    async fn stream(
+        &self,
+        messages: Vec<obf_agent_core::Message>,
+        tools: Vec<obf_agent_core::ToolDefinition>,
+    ) -> Result<obf_agent_core::ModelStream> {
+        self.0.stream(messages, tools).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ProviderFormat;
+    use obf_agent_core::{Message as ModelMessage, ToolDefinition, UnifiedResponse};
+    use obf_agent_runtime::ModelStream;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ScriptedStreamingProvider {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelProvider for ScriptedStreamingProvider {
+        fn model_id(&self) -> &str {
+            "scripted-test-model"
+        }
+
+        async fn stream(
+            &self,
+            _messages: Vec<ModelMessage>,
+            tools: Vec<ToolDefinition>,
+        ) -> Result<ModelStream> {
+            assert!(tools.iter().any(|t| t.name == "memory_search"));
+            assert!(tools.iter().any(|t| t.name == "memory_propose_save"));
+            assert!(tools.iter().any(|t| t.name == "propose_task"));
+            let idx = self.calls.fetch_add(1, Ordering::SeqCst);
+            if idx == 0 {
+                Ok(ModelStream::new(futures::stream::iter([
+                    Ok(UnifiedResponse {
+                        reasoning_content: Some("先确认用户偏好。".into()),
+                        ..Default::default()
+                    }),
+                    Ok(UnifiedResponse {
+                        text: Some("你好，".into()),
+                        ..Default::default()
+                    }),
+                    Ok(UnifiedResponse {
+                        text: Some("我是端侧毕方！".into()),
+                        finish_reason: Some("stop".into()),
+                        ..Default::default()
+                    }),
+                ])))
+            } else {
+                Ok(ModelStream::new(futures::stream::iter([Ok(
+                    UnifiedResponse {
+                        text: Some("第二轮也接上了。".into()),
+                        finish_reason: Some("stop".into()),
+                        ..Default::default()
+                    },
+                )])))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn streams_text_and_thinking_and_persists_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_factory = calls.clone();
+        let runtime = Arc::new(
+            BifangRuntime::open(dir.path())
+                .unwrap()
+                .with_override_provider(move || {
+                    Box::new(ScriptedStreamingProvider {
+                        calls: calls_for_factory.clone(),
+                    })
+                }),
+        );
+
+        let sent = runtime
+            .send_message("primary".into(), "你好毕方".into())
+            .await
+            .unwrap();
+        assert!(!sent.turn_id.is_empty());
+
+        let mut seq = 0;
+        let mut got_thinking = String::new();
+        let mut got_text = String::new();
+        let mut finished = false;
+        for _ in 0..20 {
+            let batch = runtime.next_events(seq, 500).await;
+            for item in batch {
+                seq = item.seq;
+                match item.event {
+                    NativeEvent::ThinkingDelta { delta, .. } => got_thinking.push_str(&delta),
+                    NativeEvent::TextDelta { delta, .. } => got_text.push_str(&delta),
+                    NativeEvent::TurnFinished { status, text, .. } => {
+                        assert_eq!(status, "completed");
+                        assert_eq!(text, "你好，我是端侧毕方！");
+                        finished = true;
+                    }
+                    _ => {}
+                }
+            }
+            if finished {
+                break;
+            }
+        }
+        assert!(finished);
+        assert_eq!(got_thinking, "先确认用户偏好。");
+        assert_eq!(got_text, "你好，我是端侧毕方！");
+
+        // Second turn reopens the same durable obf-agent-runtime session.
+        let _sent2 = runtime
+            .send_message("primary".into(), "继续聊聊".into())
+            .await
+            .unwrap();
+        let mut finished2 = false;
+        for _ in 0..20 {
+            let batch = runtime.next_events(seq, 500).await;
+            for item in batch {
+                seq = item.seq;
+                if let NativeEvent::TurnFinished { status, text, .. } = item.event {
+                    assert_eq!(status, "completed");
+                    assert_eq!(text, "第二轮也接上了。");
+                    finished2 = true;
+                }
+            }
+            if finished2 {
+                break;
+            }
+        }
+        assert!(finished2);
+    }
+
+    #[test]
+    fn masks_api_key_and_supports_dual_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = BifangRuntime::open(dir.path()).unwrap();
+
+        let initial = runtime.get_model_config().unwrap();
+        assert!(!initial.ready);
+        assert!(!initial.has_api_key);
+
+        let saved = runtime
+            .save_model_config(SaveModelSettingsInput {
+                mode: ModelMode::Byo,
+                provider_format: ProviderFormat::Anthropic,
+                base_url: "https://api.anthropic.com".into(),
+                model: "claude-sonnet-4-5".into(),
+                api_key: Some("sk-ant-secret-1234567890".into()),
+                managed_endpoint: None,
+                managed_model: None,
+                managed_token: None,
+            })
+            .unwrap();
+        assert!(saved.ready);
+        assert!(saved.has_api_key);
+        let masked = saved.masked_api_key.unwrap();
+        assert!(!masked.contains("secret"));
+        assert!(masked.ends_with("7890"));
+
+        let switched = runtime
+            .save_model_config(SaveModelSettingsInput {
+                mode: ModelMode::Managed,
+                provider_format: ProviderFormat::Anthropic,
+                base_url: "https://api.anthropic.com".into(),
+                model: "claude-sonnet-4-5".into(),
+                api_key: None,
+                managed_endpoint: Some("https://api.openbitfun.com/v1".into()),
+                managed_model: Some("bifang-default".into()),
+                managed_token: Some("obf-managed-token-9999".into()),
+            })
+            .unwrap();
+        assert!(switched.ready);
+        assert!(switched.has_managed_token);
+        assert_eq!(switched.mode, ModelMode::Managed);
+
+        let cleared = runtime.clear_api_key().unwrap();
+        assert!(!cleared.has_api_key);
+    }
+
+    #[test]
+    fn persists_and_forgets_memories() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = BifangRuntime::open(dir.path()).unwrap();
+
+        let saved = runtime
+            .save_memory(None, "偏好".into(), "结论先行".into(), "主对话".into(), Some("primary".into()))
+            .unwrap();
+        let list = runtime.list_memories().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].text, "结论先行");
+
+        assert!(runtime.forget_memory(&saved.id).unwrap());
+        assert!(runtime.list_memories().unwrap().is_empty());
+    }
+
+    #[test]
+    fn upgrading_keeps_unattributed_memories_for_manual_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bifang.db");
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch("CREATE TABLE memories (
+            id TEXT PRIMARY KEY, scope TEXT NOT NULL, text TEXT NOT NULL,
+            source TEXT NOT NULL, created_at INTEGER NOT NULL);
+            INSERT INTO memories VALUES ('legacy', '偏好', '旧备忘', '来源不详', 1);").unwrap();
+        drop(old);
+        for _ in 0..2 {
+            let store = LocalStore::open(&path).unwrap();
+            assert_eq!(store.list_memories(None).unwrap()[0].id, "legacy");
+            assert!(store.list_memories(Some("primary")).unwrap().is_empty());
+        }
+    }
+
+    struct MemorySearchProvider;
+
+    #[async_trait::async_trait]
+    impl ModelProvider for MemorySearchProvider {
+        fn model_id(&self) -> &str { "memory-isolation-test" }
+
+        async fn stream(&self, messages: Vec<ModelMessage>, _: Vec<ToolDefinition>) -> Result<ModelStream> {
+            let reply = if messages.iter().any(|m| m.tool_call_id.is_some()) {
+                UnifiedResponse {
+                    text: Some(messages.iter().filter_map(|m| m.content.as_deref()).collect::<Vec<_>>().join("\n")),
+                    finish_reason: Some("stop".into()),
+                    ..Default::default()
+                }
+            } else {
+                UnifiedResponse {
+                    tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                        tool_call_index: Some(0), id: Some("search_test".into()),
+                        name: Some("memory_search".into()), arguments: Some("{}".into()),
+                        arguments_is_snapshot: true,
+                    }),
+                    finish_reason: Some("tool_calls".into()),
+                    ..Default::default()
+                }
+            };
+            Ok(ModelStream::new(futures::stream::iter([Ok(reply)])))
+        }
+    }
+
+    #[tokio::test]
+    async fn topic_memories_are_scoped_in_instructions_and_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(BifangRuntime::open(dir.path()).unwrap()
+            .with_override_provider(|| Box::new(MemorySearchProvider)));
+        for (scope, marker) in [(Some("topic-a"), "PRIVATE_A"), (Some("topic-b"), "PRIVATE_B"),
+                                (Some(""), "SHARED_SETTING"), (None, "UNKNOWN_ORIGIN")] {
+            runtime.save_memory(None, "偏好".into(), marker.into(), "same display title".into(),
+                scope.map(str::to_owned)).unwrap();
+        }
+        assert_eq!(runtime.list_memories().unwrap().len(), 4);
+        let mut seq = 0;
+        for (topic, own, other) in [("topic-a", "PRIVATE_A", "PRIVATE_B"), ("topic-b", "PRIVATE_B", "PRIVATE_A")] {
+            runtime.send_message(topic.into(), "查记忆".into()).await.unwrap();
+            let output = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    for item in runtime.next_events(seq, 500).await {
+                        seq = item.seq;
+                        if let NativeEvent::TurnFinished { status, text, .. } = item.event {
+                            assert_eq!(status, "completed");
+                            return text;
+                        }
+                    }
+                }
+            }).await.unwrap();
+            // Both system instructions and the search result contain each visible marker.
+            for marker in [own, "SHARED_SETTING"] {
+                assert_eq!(output.matches(marker).count(), 2, "{output}");
+            }
+            assert!(!output.contains(other));
+            assert!(!output.contains("UNKNOWN_ORIGIN"));
+        }
+    }
+
+    struct ToolCallingProvider {
+        step: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelProvider for ToolCallingProvider {
+        fn model_id(&self) -> &str {
+            "scripted-tool-model"
+        }
+
+        async fn stream(
+            &self,
+            _messages: Vec<ModelMessage>,
+            _tools: Vec<ToolDefinition>,
+        ) -> Result<ModelStream> {
+            let idx = self.step.fetch_add(1, Ordering::SeqCst);
+            if idx == 0 {
+                Ok(ModelStream::new(futures::stream::iter([Ok(
+                    UnifiedResponse {
+                        tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                            tool_call_index: Some(0),
+                            id: Some("call_mem_1".into()),
+                            name: Some("memory_propose_save".into()),
+                            arguments: Some(
+                                r#"{"scope":"偏好","text":"优先周末下午看展","source":"主对话 · 刚刚"}"#
+                                    .into(),
+                            ),
+                            arguments_is_snapshot: true,
+                        }),
+                        finish_reason: Some("tool_calls".into()),
+                        ..Default::default()
+                    },
+                )])))
+            } else {
+                Ok(ModelStream::new(futures::stream::iter([Ok(
+                    UnifiedResponse {
+                        text: Some("我已经整理好记忆提议，你点确认后我再记住。".into()),
+                        finish_reason: Some("stop".into()),
+                        ..Default::default()
+                    },
+                )])))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn executes_memory_proposal_tool_without_silently_mutating_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let step = Arc::new(AtomicUsize::new(0));
+        let step_factory = step.clone();
+        let runtime = Arc::new(
+            BifangRuntime::open(dir.path())
+                .unwrap()
+                .with_override_provider(move || {
+                    Box::new(ToolCallingProvider {
+                        step: step_factory.clone(),
+                    })
+                }),
+        );
+
+        let _ = runtime
+            .send_message("primary".into(), "以后约看展都尽量选下午".into())
+            .await
+            .unwrap();
+
+        let mut seq = 0;
+        let mut saw_memory_proposal = false;
+        let mut finished = false;
+        for _ in 0..20 {
+            let batch = runtime.next_events(seq, 500).await;
+            for item in batch {
+                seq = item.seq;
+                match item.event {
+                    NativeEvent::MemoryProposed { scope, text, .. } => {
+                        assert_eq!(scope, "偏好");
+                        assert_eq!(text, "优先周末下午看展");
+                        saw_memory_proposal = true;
+                    }
+                    NativeEvent::TurnFinished { status, .. } => {
+                        assert_eq!(status, "completed");
+                        finished = true;
+                    }
+                    _ => {}
+                }
+            }
+            if finished {
+                break;
+            }
+        }
+        assert!(saw_memory_proposal);
+        assert!(finished);
+        // Critical invariant: proposing memory MUST NOT persist until user confirms.
+        assert!(runtime.list_memories().unwrap().is_empty());
+    }
+
+    struct RemoteReadToolProvider {
+        step: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelProvider for RemoteReadToolProvider {
+        fn model_id(&self) -> &str {
+            "scripted-remote-read-model"
+        }
+
+        async fn stream(
+            &self,
+            messages: Vec<ModelMessage>,
+            tools: Vec<ToolDefinition>,
+        ) -> Result<ModelStream> {
+            assert!(tools.iter().any(|t| t.name == "remote_list_devices"));
+            assert!(tools.iter().any(|t| t.name == "remote_list_sessions"));
+            assert!(tools.iter().any(|t| t.name == "remote_read_session_digest"));
+            let idx = self.step.fetch_add(1, Ordering::SeqCst);
+            if idx == 0 {
+                Ok(ModelStream::new(futures::stream::iter([Ok(
+                    UnifiedResponse {
+                        tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                            tool_call_index: Some(0),
+                            id: Some("call_remote_1".into()),
+                            name: Some("remote_read_session_digest".into()),
+                            arguments: Some(
+                                r#"{"device_id":"mac-office","session_id":"sess-ios"}"#.into(),
+                            ),
+                            arguments_is_snapshot: true,
+                        }),
+                        finish_reason: Some("tool_calls".into()),
+                        ..Default::default()
+                    },
+                )])))
+            } else {
+                let saw_tool_output = messages.iter().any(|m| {
+                    m.content
+                        .as_deref()
+                        .is_some_and(|c| c.contains("等待确认：run_ui_tests"))
+                });
+                assert!(saw_tool_output, "expected remote host_stream digest in tool result");
+                Ok(ModelStream::new(futures::stream::iter([Ok(
+                    UnifiedResponse {
+                        text: Some("公司 MacBook Pro 上的 sess-ios 正在等待确认 run_ui_tests。".into()),
+                        finish_reason: Some("stop".into()),
+                        ..Default::default()
+                    },
+                )])))
+            }
+        }
+    }
+
+    struct MockHostStreamTransport;
+
+    #[async_trait::async_trait]
+    impl crate::remote::host_stream::RemoteHostTransport for MockHostStreamTransport {
+        async fn invoke_device_command(
+            &self,
+            device_id: &str,
+            command: serde_json::Value,
+            _timeout: Duration,
+        ) -> Result<serde_json::Value> {
+            assert_eq!(device_id, "mac-office");
+            if command["cmd"] == "get_workspace_info" {
+                return Ok(serde_json::json!({"resp":"workspace_info","capabilities":["host_stream_v1"]}));
+            }
+            assert_eq!(command["cmd"], "read_stream");
+            assert_eq!(command["stream_id"], "sess-ios");
+            Ok(serde_json::json!({
+                "resp": "stream_page",
+                "stream_id": "sess-ios",
+                "epoch": 1,
+                "cursor": 9,
+                "oldest_seq": 1,
+                "has_more": false,
+                "truncated": false,
+                "events": [
+                    {
+                        "seq": 9,
+                        "event": "permission-request",
+                        "payload": { "tool_name": "run_ui_tests" }
+                    }
+                ]
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_reads_remote_host_stream_digest_through_registered_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = BifangRuntime::open(dir.path()).unwrap();
+        let mock_remote = Arc::new(
+            RemoteManager::new(base.store.clone(), base.secrets.clone(), base.events.clone())
+                .unwrap()
+                .with_override_transport(Arc::new(MockHostStreamTransport)),
+        );
+        let step = Arc::new(AtomicUsize::new(0));
+        let step_factory = step.clone();
+        let runtime = Arc::new(
+            base.with_override_remote(mock_remote)
+                .with_override_provider(move || {
+                    Box::new(RemoteReadToolProvider {
+                        step: step_factory.clone(),
+                    })
+                }),
+        );
+
+        let _ = runtime
+            .send_message("primary".into(), "查一下公司 Mac 上 sess-ios 进展".into())
+            .await
+            .unwrap();
+
+        let mut seq = 0;
+        let mut final_reply = String::new();
+        for _ in 0..20 {
+            let batch = runtime.next_events(seq, 500).await;
+            for item in batch {
+                seq = item.seq;
+                if let NativeEvent::TurnFinished { status, text, .. } = item.event {
+                    assert_eq!(status, "completed");
+                    final_reply = text;
+                }
+            }
+            if !final_reply.is_empty() {
+                break;
+            }
+        }
+        assert!(final_reply.contains("run_ui_tests"));
+    }
+
+    struct RemoteWriteToolProvider {
+        step: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelProvider for RemoteWriteToolProvider {
+        fn model_id(&self) -> &str {
+            "scripted-remote-write-model"
+        }
+
+        async fn stream(
+            &self,
+            messages: Vec<ModelMessage>,
+            _tools: Vec<ToolDefinition>,
+        ) -> Result<ModelStream> {
+            let idx = self.step.fetch_add(1, Ordering::SeqCst);
+            if idx == 0 {
+                Ok(ModelStream::new(futures::stream::iter([Ok(
+                    UnifiedResponse {
+                        tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                            tool_call_index: Some(0),
+                            id: Some("call_write_42".into()),
+                            name: Some("remote_send_session_input".into()),
+                            arguments: Some(
+                                r#"{"device_id":"mac-office","session_id":"sess-ios","content":"运行深色模式回归测试","purpose":"在公司 Mac 上复验修复补丁"}"#
+                                    .into(),
+                            ),
+                            arguments_is_snapshot: true,
+                        }),
+                        finish_reason: Some("tool_calls".into()),
+                        ..Default::default()
+                    },
+                )])))
+            } else {
+                let rejected = messages.iter().any(|m| {
+                    m.content
+                        .as_deref()
+                        .is_some_and(|c| c.contains("拒绝") || c.contains("离线"))
+                });
+                let reply = if rejected {
+                    "好的，已取消本次远端操作，电脑会话未被修改。"
+                } else {
+                    "已按你的授权通知公司 Mac 运行深色模式回归测试。"
+                };
+                Ok(ModelStream::new(futures::stream::iter([Ok(
+                    UnifiedResponse {
+                        text: Some(reply.into()),
+                        finish_reason: Some("stop".into()),
+                        ..Default::default()
+                    },
+                )])))
+            }
+        }
+    }
+
+    struct CountingWriteTransport {
+        write_count: Arc<AtomicUsize>,
+        fail_with_reply_lost: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::remote::host_stream::RemoteHostTransport for CountingWriteTransport {
+        async fn invoke_device_command(
+            &self,
+            _device_id: &str,
+            command: serde_json::Value,
+            _timeout: Duration,
+        ) -> Result<serde_json::Value> {
+            self.write_count.fetch_add(1, Ordering::SeqCst);
+            if self.fail_with_reply_lost {
+                anyhow::bail!("{}", crate::remote::realtime::RELAY_REPLY_LOST);
+            }
+            assert_eq!(command["cmd"], "send_message");
+            assert_eq!(command["_request_id"], "call_write_42");
+            Ok(serde_json::json!({ "ok": true, "accepted": true }))
+        }
+    }
+
+    #[tokio::test]
+    async fn gates_remote_write_tool_on_explicit_approval_and_blocks_on_deny() {
+        // Case A: Deny leaves remote host untouched (0 writes)
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let base = BifangRuntime::open(dir.path()).unwrap();
+            let writes = Arc::new(AtomicUsize::new(0));
+            let mock_remote = Arc::new(
+                RemoteManager::new(base.store.clone(), base.secrets.clone(), base.events.clone())
+                    .unwrap()
+                    .with_override_transport(Arc::new(CountingWriteTransport {
+                        write_count: writes.clone(),
+                        fail_with_reply_lost: false,
+                    })),
+            );
+            let step = Arc::new(AtomicUsize::new(0));
+            let step_factory = step.clone();
+            let runtime = Arc::new(
+                base.with_override_remote(mock_remote)
+                    .with_override_provider(move || {
+                        Box::new(RemoteWriteToolProvider {
+                            step: step_factory.clone(),
+                        })
+                    }),
+            );
+
+            let _ = runtime
+                .send_message("primary".into(), "让公司 Mac 跑回归测试".into())
+                .await
+                .unwrap();
+
+            let mut seq = 0;
+            let mut approval_id = None;
+            for _ in 0..20 {
+                let batch = runtime.next_events(seq, 500).await;
+                for item in batch {
+                    seq = item.seq;
+                    if let NativeEvent::ApprovalRequested {
+                        approval_id: id,
+                        operation,
+                        ..
+                    } = item.event
+                    {
+                        assert_eq!(operation, "write");
+                        approval_id = Some(id);
+                    }
+                }
+                if approval_id.is_some() {
+                    break;
+                }
+            }
+            let id = approval_id.expect("expected ApprovalRequested event");
+            assert_eq!(writes.load(Ordering::SeqCst), 0);
+
+            runtime.decide_approval(&id, "deny").await.unwrap();
+
+            let mut finished = false;
+            for _ in 0..20 {
+                let batch = runtime.next_events(seq, 500).await;
+                for item in batch {
+                    seq = item.seq;
+                    if let NativeEvent::TurnFinished { status, .. } = item.event {
+                        assert_eq!(status, "completed");
+                        finished = true;
+                    }
+                }
+                if finished {
+                    break;
+                }
+            }
+            assert!(finished);
+            assert_eq!(writes.load(Ordering::SeqCst), 0);
+        }
+
+        // Case B: Approve dispatches exact write RPC once with _request_id
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let base = BifangRuntime::open(dir.path()).unwrap();
+            let writes = Arc::new(AtomicUsize::new(0));
+            let mock_remote = Arc::new(
+                RemoteManager::new(base.store.clone(), base.secrets.clone(), base.events.clone())
+                    .unwrap()
+                    .with_override_transport(Arc::new(CountingWriteTransport {
+                        write_count: writes.clone(),
+                        fail_with_reply_lost: false,
+                    })),
+            );
+            let step = Arc::new(AtomicUsize::new(0));
+            let step_factory = step.clone();
+            let runtime = Arc::new(
+                base.with_override_remote(mock_remote)
+                    .with_override_provider(move || {
+                        Box::new(RemoteWriteToolProvider {
+                            step: step_factory.clone(),
+                        })
+                    }),
+            );
+
+            let _ = runtime
+                .send_message("primary".into(), "让公司 Mac 跑回归测试".into())
+                .await
+                .unwrap();
+
+            let mut seq = 0;
+            let mut approval_id = None;
+            for _ in 0..20 {
+                let batch = runtime.next_events(seq, 500).await;
+                for item in batch {
+                    seq = item.seq;
+                    if let NativeEvent::ApprovalRequested { approval_id: id, .. } = item.event {
+                        approval_id = Some(id);
+                    }
+                }
+                if approval_id.is_some() {
+                    break;
+                }
+            }
+            let id = approval_id.expect("expected ApprovalRequested");
+            assert_eq!(writes.load(Ordering::SeqCst), 0);
+            runtime.decide_approval(&id, "approve").await.unwrap();
+
+            let mut finished = false;
+            for _ in 0..20 {
+                let batch = runtime.next_events(seq, 500).await;
+                for item in batch {
+                    seq = item.seq;
+                    if let NativeEvent::TurnFinished { status, .. } = item.event {
+                        assert_eq!(status, "completed");
+                        finished = true;
+                    }
+                }
+                if finished {
+                    break;
+                }
+            }
+            assert!(finished);
+            assert_eq!(writes.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn hard_rejects_approval_when_target_device_goes_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = BifangRuntime::open(dir.path()).unwrap();
+        let writes = Arc::new(AtomicUsize::new(0));
+        let mock_remote = Arc::new(
+            RemoteManager::new(base.store.clone(), base.secrets.clone(), base.events.clone())
+                .unwrap()
+                .with_override_transport(Arc::new(CountingWriteTransport {
+                    write_count: writes.clone(),
+                    fail_with_reply_lost: false,
+                })),
+        );
+        mock_remote
+            .set_cached_devices_for_test(vec![crate::remote::manager::PublicConnectedDevice {
+                id: "mac-office".into(),
+                name: "公司 MacBook Pro".into(),
+                platform: "macOS".into(),
+                online: true,
+                compatible: true,
+                awareness_enabled: true,
+                presence_unknown: false,
+                summary: "在线".into(),
+            }])
+            .await;
+
+        let step = Arc::new(AtomicUsize::new(0));
+        let step_factory = step.clone();
+        let runtime = Arc::new(
+            base.with_override_remote(mock_remote.clone())
+                .with_override_provider(move || {
+                    Box::new(RemoteWriteToolProvider {
+                        step: step_factory.clone(),
+                    })
+                }),
+        );
+
+        let _ = runtime
+            .send_message("primary".into(), "让公司 Mac 跑回归测试".into())
+            .await
+            .unwrap();
+
+        let mut seq = 0;
+        let mut approval_id = None;
+        for _ in 0..20 {
+            let batch = runtime.next_events(seq, 500).await;
+            for item in batch {
+                seq = item.seq;
+                if let NativeEvent::ApprovalRequested { approval_id: id, .. } = item.event {
+                    approval_id = Some(id);
+                }
+            }
+            if approval_id.is_some() {
+                break;
+            }
+        }
+        let id = approval_id.expect("expected ApprovalRequested");
+
+        // Device drops offline BEFORE user taps Approve
+        mock_remote
+            .set_cached_devices_for_test(vec![crate::remote::manager::PublicConnectedDevice {
+                id: "mac-office".into(),
+                name: "公司 MacBook Pro".into(),
+                platform: "macOS".into(),
+                online: false,
+                compatible: true,
+                awareness_enabled: true,
+                presence_unknown: false,
+                summary: "离线".into(),
+            }])
+            .await;
+
+        let err = runtime.decide_approval(&id, "approve").await.unwrap_err();
+        assert!(err.to_string().contains("离线"));
+        assert_eq!(writes.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn write_journal_prevents_duplicate_remote_side_effect_on_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LocalStore::open(dir.path().join("bifang.db")).unwrap());
+        let secrets: Arc<dyn SecretStore> =
+            Arc::new(SandboxSecretStore::open(dir.path().join("secrets")).unwrap());
+        let events = Arc::new(EventHub::new());
+        let writes = Arc::new(AtomicUsize::new(0));
+        let remote = Arc::new(
+            RemoteManager::new(store.clone(), secrets.clone(), events.clone())
+                .unwrap()
+                .with_override_transport(Arc::new(CountingWriteTransport {
+                    write_count: writes.clone(),
+                    fail_with_reply_lost: false,
+                })),
+        );
+
+        let cmd = crate::remote::commands::build_send_message_command(
+            "sess-ios",
+            "hello",
+            "call_write_42",
+        )
+        .unwrap();
+        let first = remote
+            .execute_write_command("call_write_42", "mac-office", Some("sess-ios"), "send_message", cmd.clone())
+            .await
+            .unwrap();
+        assert_eq!(first["ok"], true);
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+
+        // Replaying the same invocation_id MUST NOT hit the remote host a second time.
+        let second = remote
+            .execute_write_command("call_write_42", "mac-office", Some("sess-ios"), "send_message", cmd)
+            .await
+            .unwrap();
+        assert_eq!(second["ok"], true);
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+
+        // And when RELAY_REPLY_LOST happens, a blind retry is blocked.
+        let lost_writes = Arc::new(AtomicUsize::new(0));
+        let remote_lost = Arc::new(
+            RemoteManager::new(store, secrets, events)
+                .unwrap()
+                .with_override_transport(Arc::new(CountingWriteTransport {
+                    write_count: lost_writes.clone(),
+                    fail_with_reply_lost: true,
+                })),
+        );
+        let cmd2 = crate::remote::commands::build_send_message_command(
+            "sess-ios",
+            "hello again",
+            "call_lost_99",
+        )
+        .unwrap();
+        assert!(remote_lost
+            .execute_write_command("call_lost_99", "mac-office", Some("sess-ios"), "send_message", cmd2.clone())
+            .await
+            .is_err());
+        assert_eq!(lost_writes.load(Ordering::SeqCst), 1);
+        let retry_err = remote_lost
+            .execute_write_command("call_lost_99", "mac-office", Some("sess-ios"), "send_message", cmd2)
+            .await
+            .unwrap_err();
+        assert!(retry_err.to_string().contains("禁止自动重复执行"));
+        assert_eq!(lost_writes.load(Ordering::SeqCst), 1);
+    }
+}

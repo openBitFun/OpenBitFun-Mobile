@@ -88,6 +88,8 @@ export interface LocalGenUIAppRecord {
   messageId: string;
   schemaVersion: number;
   title: string;
+  /** Scenario selected for the app. Older records default to general. */
+  scenario?: string;
   template: string;
   libraryId: string;
   libraryRevision: number;

@@ -279,6 +279,7 @@ export interface LocalGenUIGeneration {
   error: string;
   title: string;
   description: string;
+  scenario: string;
   source: string;
   valuesJson: string;
 }
@@ -357,7 +358,7 @@ function isPlainObject(value: Object | null | undefined): boolean {
 }
 
 function rejected(error: string): LocalGenUIGeneration {
-  return { ok: false, error, title: '', description: '', source: '', valuesJson: '{}' };
+  return { ok: false, error, title: '', description: '', scenario: 'general', source: '', valuesJson: '{}' };
 }
 
 /**
@@ -474,10 +475,11 @@ export function assembleLocalGeneration(raw: string, ownerFields: string[], norm
       values[names[j]] = fields[names[j]];
     }
   }
-  return { ok: true, error: '', title: (title as string).trim(), description, source: content as string, valuesJson: JSON.stringify(values) };
+  return { ok: true, error: '', title: (title as string).trim(), description, scenario: 'general', source: content as string, valuesJson: JSON.stringify(values) };
 }
 
-const FLAT_FIELDS: string[] = ['title', 'description', 'source', 'values'];
+const SCENARIOS: string[] = ['general', 'tracker', 'planner', 'game', 'learning'];
+const FLAT_FIELDS: string[] = ['title', 'description', 'scenario', 'source', 'values'];
 
 /** The local tool form: `{title, source, description?, values?}`. */
 function assembleFlatGeneration(args: Record<string, Object>, ownerFields: string[]): LocalGenUIGeneration {
@@ -499,6 +501,11 @@ function assembleFlatGeneration(args: Record<string, Object>, ownerFields: strin
     return rejected('source is required');
   }
   const description = typeof args['description'] === 'string' ? args['description'] as string : '';
+  const scenarioValue = args['scenario'];
+  if (scenarioValue !== undefined && (typeof scenarioValue !== 'string' || SCENARIOS.indexOf(scenarioValue as string) < 0)) {
+    return rejected('scenario must be one of general, tracker, planner, game or learning');
+  }
+  const scenario = scenarioValue === undefined ? 'general' : scenarioValue as string;
   const values: Record<string, Object> = {};
   if (args['values'] !== undefined && args['values'] !== null) {
     if (!isPlainObject(args['values'])) {
@@ -513,7 +520,7 @@ function assembleFlatGeneration(args: Record<string, Object>, ownerFields: strin
       values[names[j]] = fields[names[j]];
     }
   }
-  return { ok: true, error: '', title: (title as string).trim(), description, source: content, valuesJson: JSON.stringify(values) };
+  return { ok: true, error: '', title: (title as string).trim(), description, scenario, source: content, valuesJson: JSON.stringify(values) };
 }
 
 /** A closed top-level-or-nested string member, used for early titles only. */

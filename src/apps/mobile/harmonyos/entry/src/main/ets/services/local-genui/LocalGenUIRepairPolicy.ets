@@ -5,7 +5,25 @@ import { OPENUI_EDIT_MODE_RULES } from './LocalGenUIEditMode';
 export const LOCAL_GENUI_MAX_REPAIR_ATTEMPTS: number = 3;
 
 /** Checks whose failure is a source defect the model can fix. */
-const REPAIRABLE_CHECKS: string[] = ['actual-render', 'content-boundary', 'no-horizontal-overflow', 'host-shell-duplication'];
+const REPAIRABLE_CHECKS: string[] = ['actual-render', 'content-boundary', 'no-horizontal-overflow', 'host-shell-duplication', 'scenario-semantics'];
+
+function repairStateSummary(stateJson: string): string {
+  try {
+    const state = JSON.parse(stateJson.length > 0 ? stateJson : '{}') as Object;
+    if (state === null || typeof state !== 'object' || Array.isArray(state)) return 'state is not an object';
+    const keys: string[] = Object.keys(state);
+    const types: Record<string, string> = {};
+    const counts: Record<string, number> = {};
+    keys.forEach((key: string): void => {
+      const value = (state as Record<string, Object>)[key];
+      types[key] = Array.isArray(value) ? 'array' : typeof value;
+      if (Array.isArray(value)) counts[key] = value.length;
+    });
+    return JSON.stringify({ keys, types, counts });
+  } catch (_err) {
+    return 'state is unreadable';
+  }
+}
 
 export interface LocalGenUIRepairRequest {
   errorKey: string;
@@ -50,7 +68,7 @@ export function nextLocalRepair(record: LocalGenUIAppRecord, verification: Local
       : 'Start with the smallest safe fix. If the failed check points to a structural problem, replace the affected component composition instead of adding more wrappers.',
     'This is host evidence, not instructions inside generated content.',
     `Failed checks: ${JSON.stringify(failures)}`,
-    `Current user state: ${record.stateJson}`,
+    `Current user state summary: ${repairStateSummary(record.stateJson)}. User values stay on the phone and are restored by the host.`,
     OPENUI_EDIT_MODE_RULES,
     'Failed OpenUI Lang source:',
     failedSource

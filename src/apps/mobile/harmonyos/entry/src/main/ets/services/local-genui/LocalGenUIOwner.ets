@@ -186,6 +186,7 @@ export class LocalGenUIOwner {
         messageId,
         schemaVersion: LOCAL_GENUI_SCHEMA_VERSION,
         title: generation.title,
+        scenario: generation.scenario || 'general',
         template: identity.template,
         libraryId: identity.libraryId,
         libraryRevision: identity.libraryRevision,
@@ -227,6 +228,7 @@ export class LocalGenUIOwner {
       next.previousStatus = existing.status;
     }
     next.title = generation.title;
+    next.scenario = generation.scenario || existing.scenario || 'general';
     next.messageId = messageId;
     next.sourceContent = generation.source;
     next.sourceRevision = existing.sourceRevision + 1;
