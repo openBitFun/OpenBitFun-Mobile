@@ -68,6 +68,10 @@ test("skipping login enters a zero-mock 3-tab X-style workspace (对话 / 此刻
     await app.waitFor("text:交付");
     await app.screenshot(".nsh/review/03-now-tab.png");
 
+    await app.press("text:交付");
+    await app.waitFor("text:本机提醒");
+    expect(app.texts()).not.toContain("晨间设备与日程简报");
+
     // Switch to 我的 tab and inspect clean 5-row menu
     await selectMainTab(app, "我的");
     await app.waitFor("id:me-row-account");

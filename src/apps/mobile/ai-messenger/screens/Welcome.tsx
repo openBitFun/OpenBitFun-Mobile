@@ -1,59 +1,18 @@
-import { effect, keyboardFrame, openUrl, signal, View } from "nsh";
+import { accountSignIn } from "./accountSignIn";
+import { keyboardFrame, signal, View } from "nsh";
 import { Input } from "nsh/base";
 import { BifangSprite } from "../components/BifangCompanion";
 import { Copy } from "../components/Primitives";
 import {
-  authState, beginRelaySignIn, cancelActiveLogin, hapticSelection, hapticSuccess,
-  pendingLogin, pollActiveLogin, skipWelcomeLogin, updateRelayUrl
+  authState, hapticSelection, hapticSuccess,
+  pendingLogin, skipWelcomeLogin, updateRelayUrl
 } from "../store";
 
 export function WelcomeScreen() {
   const auth = () => authState();
   const showServer = signal(false);
   const relayUrlDraft = signal(auth().relayUrl);
-  const busy = signal(false);
-  const feedback = signal<{ ok: boolean; text: string } | null>(null);
-
-  effect(() => {
-    const active = pendingLogin();
-    if (!active) return;
-    const timer = setInterval(() => {
-      void pollActiveLogin().then(res => {
-        if (res.completed) {
-          hapticSuccess();
-          feedback.set({ ok: true, text: res.message ?? "登录成功，正在进入…" });
-        } else if (res.status !== "pending") {
-          feedback.set({ ok: false, text: res.message ?? "登录未完成或已过期" });
-        }
-      }).catch(err => {
-        feedback.set({ ok: false, text: "无法确认登录状态：" + String(err) });
-      });
-    }, Math.max(2000, active.intervalSeconds * 1000));
-    return () => clearInterval(timer);
-  });
-
-  async function startSignIn() {
-    if (busy()) return;
-    busy.set(true);
-    feedback.set(null);
-    try {
-      const targetRelay = relayUrlDraft().trim();
-      const started = await beginRelaySignIn(targetRelay || undefined);
-      feedback.set({
-        ok: true,
-        text: started.userCode
-          ? `请在浏览器输入验证码 ${started.userCode} 完成登录`
-          : "请在浏览器使用 GitHub 或邮箱完成登录",
-      });
-      if (started.verificationUrl) {
-        void openUrl(started.verificationUrl).catch(() => {});
-      }
-    } catch (error) {
-      feedback.set({ ok: false, text: "暂时连不上登录服务：" + String(error) });
-    } finally {
-      busy.set(false);
-    }
-  }
+  const { busy, feedback, startSignIn, openPage, check, cancel } = accountSignIn(relayUrlDraft);
 
   async function saveCustomServer() {
     if (busy()) return;
@@ -120,21 +79,21 @@ export function WelcomeScreen() {
 
       {pendingLogin() ? <View class="rounded-2xl bg-secondary p-4 gap-3">
         <View class="gap-1">
-          <Copy size={14} bold>等待浏览器完成登录</Copy>
+          <Copy size={14} bold>等待完成登录</Copy>
           <Copy size={12} muted>支持 GitHub 账号或邮箱验证码</Copy>
         </View>
         {pendingLogin()!.userCode ? <Copy size={22} bold>{pendingLogin()!.userCode}</Copy> : null}
-        {pendingLogin()!.verificationUrl ? <View role="button" focusable
-          onPress={() => void openUrl(pendingLogin()!.verificationUrl!).catch(() => {})}
+        <View role="button" focusable
+          onPress={() => void openPage()}
           class="self-start py-1 active:opacity-60">
           <Copy size={13} bold>重新打开登录页 ›</Copy>
-        </View> : null}
+        </View>
         <View class="flex-row gap-2 pt-1">
-          <View role="button" focusable onPress={() => void pollActiveLogin()}
+          <View role="button" focusable onPress={() => void check()}
             class="flex-1 h-12 items-center justify-center rounded-[14px] bg-primary px-4 active:opacity-85">
             <Copy size={14} bold class="text-primary-foreground">已完成登录</Copy>
           </View>
-          <View role="button" focusable onPress={cancelActiveLogin}
+          <View role="button" focusable onPress={cancel}
             class="h-12 items-center justify-center rounded-[14px] bg-background px-4 active:opacity-70">
             <Copy size={14}>取消</Copy>
           </View>

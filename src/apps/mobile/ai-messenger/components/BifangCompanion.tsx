@@ -1,4 +1,4 @@
-import { effect, Image, signal, View } from "nsh";
+import { effect, Image, reduceMotion, signal, View } from "nsh";
 import {
   cushionForColor, mascotImage, orbColorForMood,
   type BifangColor, type BifangFinish, type BifangMood
@@ -55,8 +55,9 @@ export function BifangSprite(p: {
   }
 
   const transformStyle = () => {
-    if (phase() === "jump") return "translateY(-16px) scale(1.07, 1.09) rotate(-6deg)";
-    if (phase() === "land") return "translateY(2px) scale(1.06, 0.93) rotate(2deg)";
+    if (reduceMotion()) return "none";
+    if (phase() === "jump") return "translateY(-5px) scale(1.035) rotate(-3deg)";
+    if (phase() === "land") return "translateY(1px) scale(1.025, 0.98) rotate(1deg)";
     return "translateY(0px) scale(1, 1) rotate(0deg)";
   };
 
@@ -74,7 +75,7 @@ export function BifangSprite(p: {
       justifyContent: "center",
       transform: transformStyle(),
       transitionProperty: "transform",
-      transitionTimingFunction: "spring(320, 16)"
+      transitionTimingFunction: "spring(340, 24)"
     }}>
     <Image
       src={mascotImage(color(), finish(), effectiveMood())}

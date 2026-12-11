@@ -3,9 +3,13 @@
 
 use crate::events::{EventHub, NativeEvent};
 use crate::remote::account::{
-    is_retired_official_relay, validate_relay_base_url, AuthPollResponse, AuthStartResponse,
+    authorized_access_token, is_retired_official_relay, validate_relay_base_url, AuthPollResponse, AuthStartResponse,
     PersistedAccountMeta, RelayDeviceEntry, RelayHttpClient, DEFAULT_RELAY_URL,
 };
+use super::account::uses_device_network;
+use super::link::{DeviceNetwork, Record, REAUTHORIZE, RECORD};
+use std::path::PathBuf;
+use std::collections::HashSet;
 use crate::remote::commands::{
     build_list_workspaces_command, parse_workspaces_response, validate_rpc_reply,
     SavedWorkspaceSummary,
@@ -16,7 +20,7 @@ use crate::remote::crypto::{
 };
 use crate::remote::host_stream::{
     fetch_host_catalog_sessions, fetch_session_digest, HostStreamError, ProjectedRemoteSession,
-    RemoteHostTransport, SessionDigest, HOST_STREAM_CHANGED_EVENT,
+    RemoteHostTransport, SessionDigest,
 };
 use crate::remote::im::ImManager;
 use crate::remote::realtime::{Incoming, RelayRpcSender, RelaySocket, RELAY_REPLY_LOST};
@@ -45,6 +49,7 @@ pub struct PublicAuthState {
     pub login: Option<String>,
     pub device_id: Option<String>,
     pub device_name: Option<String>,
+    pub requires_device_authorization: bool,
     pub retired_endpoint_warning: Option<String>,
 }
 
@@ -55,13 +60,16 @@ pub struct PublicConnectedDevice {
     pub name: String,
     pub platform: String,
     pub online: bool,
+    #[serde(default)]
+    pub presence_unknown: bool,
     pub compatible: bool,
     pub awareness_enabled: bool,
-    pub host_stream_supported: bool,
+
     pub summary: String,
 }
 
 struct LiveConnection {
+    id: Uuid,
     rpc: RelayRpcSender,
     shutdown: tokio::sync::oneshot::Sender<()>,
 }
@@ -77,11 +85,14 @@ pub struct RemoteManager {
     peer_keys: Arc<Mutex<HashMap<String, [u8; 32]>>>,
     /// In-memory only: latest fetched devices & projected sessions (zero SQLite stream replica).
     cached_devices: Arc<Mutex<Vec<PublicConnectedDevice>>>,
-    cached_sessions: Arc<Mutex<Vec<ProjectedRemoteSession>>>,
+    relay_dial: Mutex<()>,
     stream_cursors: Arc<Mutex<HashMap<(String, String), (u64, u64)>>>,
-    unsupported_hosts: Arc<Mutex<HashMap<String, bool>>>,
     /// Optional test override transport for scripted host verification.
     override_transport: Option<Arc<dyn RemoteHostTransport>>,
+    mesh_root: Option<PathBuf>,
+    mesh: Mutex<Option<Arc<DeviceNetwork>>>,
+    mesh_ids: Mutex<HashSet<String>>,
+    directory_update: Mutex<()>,
     im_handler: Option<Arc<ImManager>>,
 }
 
@@ -101,12 +112,43 @@ impl RemoteManager {
             live: Arc::new(Mutex::new(None)),
             peer_keys: Arc::new(Mutex::new(HashMap::new())),
             cached_devices: Arc::new(Mutex::new(Vec::new())),
-            cached_sessions: Arc::new(Mutex::new(Vec::new())),
+            relay_dial: Mutex::new(()),
             stream_cursors: Arc::new(Mutex::new(HashMap::new())),
-            unsupported_hosts: Arc::new(Mutex::new(HashMap::new())),
             override_transport: None,
+            mesh_root: None,
+            mesh: Mutex::new(None),
+            mesh_ids: Mutex::default(),
+            directory_update: Mutex::new(()),
             im_handler: None,
         })
+    }
+
+    pub fn with_device_network(mut self, root: PathBuf) -> Self {
+        self.mesh_root = Some(root);
+        self
+    }
+
+    async fn network(&self) -> Result<Option<Arc<DeviceNetwork>>> {
+        let Some(root) = self.mesh_root.as_ref() else { return Ok(None) };
+        let Some(meta) = self.store.load_account_meta()? else { return Ok(None) };
+        if !uses_device_network(&meta.relay_url) { return Ok(None) }
+        let mut mesh = self.mesh.lock().await;
+        if mesh.is_none() {
+            let record = Record::load(self.secrets.as_ref(), &meta.user_id)?.ok_or_else(|| anyhow!(REAUTHORIZE))?;
+            *mesh = Some(Arc::new(DeviceNetwork::start(root, record, self.http.clone(), self.secrets.clone())));
+        }
+        Ok(mesh.clone())
+    }
+
+    async fn close_account_connections(&self) {
+        let _dial = self.relay_dial.lock().await;
+        if let Some(mesh) = self.mesh.lock().await.take() { mesh.shutdown().await; }
+        if let Some(live) = self.live.lock().await.take() { let _ = live.shutdown.send(()); }
+        self.mesh_ids.lock().await.clear();
+        self.cached_devices.lock().await.clear();
+
+        self.stream_cursors.lock().await.clear();
+        self.peer_keys.lock().await.clear();
     }
 
     pub fn with_im_handler(mut self, im: Arc<ImManager>) -> Self {
@@ -174,7 +216,10 @@ impl RemoteManager {
         };
 
         if let (true, Some(meta)) = (has_token, meta) {
+            let requires_device_authorization = self.mesh_root.is_some() && uses_device_network(&meta.relay_url)
+                && Record::load(self.secrets.as_ref(), &meta.user_id)?.is_none();
             Ok(PublicAuthState {
+                requires_device_authorization,
                 signed_in: true,
                 relay_url: meta.relay_url,
                 connection_state: conn_state,
@@ -187,6 +232,7 @@ impl RemoteManager {
         } else {
             Ok(PublicAuthState {
                 signed_in: false,
+                requires_device_authorization: false,
                 relay_url,
                 connection_state: "disconnected".to_string(),
                 user_id: None,
@@ -203,8 +249,7 @@ impl RemoteManager {
         if state.signed_in && state.retired_endpoint_warning.is_none() {
             let this = Arc::clone(self);
             tokio::spawn(async move {
-                let _ = this.ensure_connected().await;
-                let _ = this.refresh_devices_and_sessions().await;
+                let _ = tokio::join!(this.ensure_connected(), this.refresh_devices());
             });
         }
         Ok(state)
@@ -262,11 +307,7 @@ impl RemoteManager {
             });
         }
 
-        let access_token = payload
-            .get("accessToken")
-            .or_else(|| payload.get("access_token"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("auth poll completed without accessToken"))?;
+        let access_token = authorized_access_token(&payload)?;
         let login_name = payload
             .get("user")
             .and_then(|u| {
@@ -293,6 +334,26 @@ impl RemoteManager {
             )
             .await?;
 
+        let _update = self.directory_update.lock().await;
+        let mut login_name = login_name;
+        let record = if self.mesh_root.is_some() && uses_device_network(&relay_url) {
+            let record = Record::register(&self.http, &payload, &user_id, self.secrets.as_ref()).await?;
+            if let Ok(response) = self.http.raw_client().get(format!("{}/me", super::link::IDENTITY))
+                .bearer_auth(access_token).send().await {
+                if let Ok(me) = response.json::<Value>().await {
+                    if let Some(name) = me["email"].as_str().or_else(|| me.pointer("/user/login").and_then(Value::as_str)) {
+                        login_name = name.to_string();
+                    }
+                }
+            }
+            Some(record)
+        } else { None };
+        self.close_account_connections().await;
+        if let Some(record) = record { record.save(self.secrets.as_ref())?; }
+        else { self.secrets.delete(RECORD)?; }
+        if self.secrets.get(crate::config::SECRET_MANAGED_ACCOUNT_TOKEN)? == self.secrets.get(SECRET_RELAY_TOKEN)? {
+            self.secrets.delete(crate::config::SECRET_MANAGED_ACCOUNT_TOKEN)?;
+        }
         self.secrets.set(SECRET_RELAY_TOKEN, &relay_token)?;
         // Also populate managed model token when the user hasn't configured an explicit override,
         // enabling seamless Managed mode after OpenBitFun sign-in.
@@ -325,8 +386,7 @@ impl RemoteManager {
 
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            let _ = this.ensure_connected().await;
-            let _ = this.refresh_devices_and_sessions().await;
+            let _ = tokio::join!(this.ensure_connected(), this.refresh_devices());
         });
 
         Ok(AuthPollResponse {
@@ -338,19 +398,18 @@ impl RemoteManager {
     }
 
     pub async fn sign_out(&self) -> Result<PublicAuthState> {
-        let relay_url = self.current_relay_url();
+        let _update = self.directory_update.lock().await;
+        self.close_account_connections().await;
+        self.secrets.delete(RECORD)?;
+        let relay_url = self.store.load_account_meta()?.map(|m| m.relay_url).unwrap_or_else(|| self.current_relay_url());
         if let Some(token) = self.secrets.get(SECRET_RELAY_TOKEN)? {
+            if self.secrets.get(crate::config::SECRET_MANAGED_ACCOUNT_TOKEN)?.as_ref() == Some(&token) {
+                self.secrets.delete(crate::config::SECRET_MANAGED_ACCOUNT_TOKEN)?;
+            }
             let _ = self.http.logout(&relay_url, &token).await;
-        }
-        if let Some(live) = self.live.lock().await.take() {
-            let _ = live.shutdown.send(());
         }
         self.secrets.delete(SECRET_RELAY_TOKEN)?;
         self.store.clear_account_meta()?;
-        self.peer_keys.lock().await.clear();
-        self.cached_devices.lock().await.clear();
-        self.cached_sessions.lock().await.clear();
-        self.stream_cursors.lock().await.clear();
         *self.connection_state.lock().await = "disconnected".to_string();
 
         self.events.push(NativeEvent::AuthUpdated {
@@ -366,6 +425,7 @@ impl RemoteManager {
     }
 
     async fn ensure_connected(self: &Arc<Self>) -> Result<RelayRpcSender> {
+        let _dial = self.relay_dial.lock().await;
         if let Some(live) = self.live.lock().await.as_ref() {
             return Ok(live.rpc.clone());
         }
@@ -373,16 +433,31 @@ impl RemoteManager {
             .secrets
             .get(SECRET_RELAY_TOKEN)?
             .ok_or_else(|| anyhow!("尚未登录 OpenBitFun 账号"))?;
-        let relay_url = self.current_relay_url();
+        let relay_url = self.store.load_account_meta()?.ok_or_else(|| anyhow!("尚未登录"))?.relay_url;
         *self.connection_state.lock().await = "connecting".to_string();
 
-        let mut socket =
-            RelaySocket::connect(&relay_url, &token, self.http.raw_client().clone()).await?;
+        let attempt = tokio::time::timeout(Duration::from_secs(15),
+            RelaySocket::connect(&relay_url, &token, self.http.raw_client().clone()))
+            .await.unwrap_or_else(|_| Err(anyhow!("消息连接超时")));
+        let mut socket = match attempt {
+            Ok(socket) => socket,
+            Err(error) => {
+                *self.connection_state.lock().await = "disconnected".into();
+                let meta = self.store.load_account_meta()?;
+                self.events.push(NativeEvent::AuthUpdated {
+                    signed_in: meta.is_some(), login: meta.map(|m| m.login),
+                    connection_state: "disconnected".into(),
+                });
+                return Err(error);
+            }
+        };
+        let id = Uuid::new_v4();
         let rpc = socket.rpc_sender();
         let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
 
         *self.connection_state.lock().await = "connected".to_string();
         *self.live.lock().await = Some(LiveConnection {
+            id,
             rpc: rpc.clone(),
             shutdown: tx,
         });
@@ -424,7 +499,11 @@ impl RemoteManager {
                 }
             }
             socket.close().await;
-            let _ = this.live.lock().await.take();
+            let _dial = this.relay_dial.lock().await;
+            let mut live = this.live.lock().await;
+            if !live.as_ref().is_some_and(|socket| socket.id == id) { return; }
+            live.take();
+            drop(live);
             this.peer_keys.lock().await.clear();
             *this.connection_state.lock().await = "disconnected".to_string();
             let login = this
@@ -451,28 +530,8 @@ impl RemoteManager {
         }
         if value.get("type").and_then(Value::as_str) == Some("device-presence") {
             self.peer_keys.lock().await.clear();
-            let _ = self.refresh_devices_and_sessions().await;
+            let _ = self.refresh_devices().await;
             return;
-        }
-        // Check for encrypted device_event hint (`host-stream-changed`)
-        let source = value
-            .get("sourceDeviceId")
-            .or_else(|| value.get("source_device_id"))
-            .and_then(Value::as_str);
-        let params = value.get("params").unwrap_or(&value);
-        let data = params.get("encrypted_data").and_then(Value::as_str);
-        let nonce = params.get("nonce").and_then(Value::as_str);
-        if let (Some(source_device_id), Some(data), Some(nonce)) = (source, data, nonce) {
-            if let Ok(plain) = self.decrypt_from_peer(source_device_id, data, nonce).await {
-                if let Ok(parsed) = serde_json::from_str::<Value>(&plain) {
-                    if parsed.get("cmd").and_then(Value::as_str) == Some("device_event")
-                        && parsed.get("event").and_then(Value::as_str)
-                            == Some(HOST_STREAM_CHANGED_EVENT)
-                    {
-                        let _ = self.refresh_devices_and_sessions().await;
-                    }
-                }
-            }
         }
     }
 
@@ -486,7 +545,7 @@ impl RemoteManager {
             .secrets
             .get(SECRET_RELAY_TOKEN)?
             .ok_or_else(|| anyhow!("尚未登录 OpenBitFun 账号"))?;
-        let relay_url = self.current_relay_url();
+        let relay_url = self.store.load_account_meta()?.ok_or_else(|| anyhow!("尚未登录"))?.relay_url;
         let local_secret = self.ensure_device_secret()?;
         let peer_pub = self
             .http
@@ -524,28 +583,28 @@ impl RemoteManager {
     ) -> Result<Vec<PublicConnectedDevice>> {
         self.store
             .set_device_awareness(device_id, enabled, now_ms())?;
-        let (devices, sessions) = self.refresh_devices_and_sessions().await?;
-        let _ = sessions;
-        Ok(devices)
+        self.refresh_devices().await
     }
 
     pub async fn list_cached_devices(&self) -> Vec<PublicConnectedDevice> {
         self.cached_devices.lock().await.clone()
     }
 
-    pub async fn list_cached_sessions(
-        &self,
-        device_id_filter: Option<&str>,
-    ) -> Vec<ProjectedRemoteSession> {
-        let sessions = self.cached_sessions.lock().await;
-        match device_id_filter.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(target) => sessions
-                .iter()
-                .filter(|s| s.device_id == target)
-                .cloned()
-                .collect(),
-            None => sessions.clone(),
+    pub async fn list_sessions(self: &Arc<Self>, target: Option<&str>) -> Result<Vec<ProjectedRemoteSession>> {
+        let _update = self.directory_update.lock().await;
+        let devices = self.list_cached_devices().await;
+        let targets = if let Some(target) = target {
+            let device = devices.iter().find(|d| d.id == target).ok_or_else(|| anyhow!("请刷新设备列表后重试"))?;
+            anyhow::ensure!(device.awareness_enabled && device.online && device.compatible, "该电脑当前无法读取会话");
+            vec![device]
+        } else {
+            devices.iter().filter(|d| d.online && d.compatible && d.awareness_enabled).collect()
+        };
+        let mut sessions = Vec::new();
+        for device in targets {
+            sessions.extend(self.fetch_sessions_for_device(&device.id).await?);
         }
+        Ok(sessions)
     }
 
     pub async fn device_display_name(&self, device_id: &str) -> String {
@@ -712,15 +771,32 @@ impl RemoteManager {
         *self.cached_devices.lock().await = devices;
     }
 
-    pub async fn refresh_devices_and_sessions(
+    pub async fn refresh_devices(
         self: &Arc<Self>,
-    ) -> Result<(Vec<PublicConnectedDevice>, Vec<ProjectedRemoteSession>)> {
+    ) -> Result<Vec<PublicConnectedDevice>> {
+        let _update = self.directory_update.lock().await;
         let Some(token) = self.secrets.get(SECRET_RELAY_TOKEN)? else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Vec::new());
         };
-        let relay_url = self.current_relay_url();
-        let local_id = self.ensure_local_device_id()?;
-        let entries = self.http.list_devices(&relay_url, &token).await?;
+        let meta = self.store.load_account_meta()?.ok_or_else(|| anyhow!("请重新登录"))?;
+        let local_id = meta.device_id;
+        let directory = async {
+            if let Some(mesh) = self.network().await? {
+                let (mut devices, status) = mesh.list().await?;
+                let ids: HashSet<_> = devices.iter().map(|d| d.device_id.clone()).collect();
+                if let Ok(legacy) = self.http.list_devices(&meta.relay_url, &token).await {
+                    devices.extend(legacy.into_iter().filter(|d| !ids.contains(&d.device_id)));
+                }
+                *self.mesh_ids.lock().await = ids;
+                Ok((devices, Some(status)))
+            } else {
+                Ok((self.http.list_devices(&meta.relay_url, &token).await?, None))
+            }
+        }.await;
+        let (entries, status) = directory.map_err(|e: anyhow::Error| {
+            self.events.push(NativeEvent::DeviceListUnavailable {});
+            e
+        })?;
         let awareness_map = self.store.list_device_awareness()?;
 
         let host_entries: Vec<RelayDeviceEntry> = entries
@@ -728,7 +804,7 @@ impl RemoteManager {
             .filter(|e| e.is_host_candidate(&local_id))
             .collect();
 
-        let mut all_sessions = Vec::new();
+
         let mut public_devices = Vec::new();
 
         for entry in host_entries {
@@ -736,47 +812,23 @@ impl RemoteManager {
                 .get(&entry.device_id)
                 .copied()
                 .unwrap_or(true);
-            let online = entry.is_online();
+            let mesh = if self.mesh_ids.lock().await.contains(&entry.device_id) { status.as_ref() } else { None };
+            let routed = mesh.is_some_and(|m| m.peer(&entry.device_id).is_some());
+            let online = if mesh.is_some() { routed || entry.online == Some(true) } else { entry.is_online() };
+            let mesh_unavailable = mesh.is_some_and(|m| !routed && m.state != openbitfun_link::MeshState::Running);
             let compatible = entry.is_compatible();
-            let mut host_stream_supported = !self
-                .unsupported_hosts
-                .lock()
-                .await
-                .get(&entry.device_id)
-                .copied()
-                .unwrap_or(false);
-
-            let mut device_sessions = Vec::new();
-            if online && compatible && awareness_enabled && host_stream_supported {
-                match self.fetch_sessions_for_device(&entry.device_id).await {
-                    Ok(list) => {
-                        device_sessions = list;
-                    }
-                    Err(HostStreamError::Unsupported) => {
-                        host_stream_supported = false;
-                        self.unsupported_hosts
-                            .lock()
-                            .await
-                            .insert(entry.device_id.clone(), true);
-                    }
-                    Err(_) => {
-                        // Keep device online status honest even if catalog read timed out.
-                    }
-                }
-            }
-
             let summary = if !awareness_enabled {
                 "已暂停毕方感知".to_string()
+            } else if mesh_unavailable {
+                "手机暂未连上设备网络，电脑状态待确认".to_string()
             } else if !online {
                 "设备当前离线".to_string()
             } else if !compatible {
                 "远端协议版本不兼容，请升级电脑端 OpenBitFun".to_string()
-            } else if !host_stream_supported {
-                "当前主机版本不支持 host_stream_v1，请升级电脑端 OpenBitFun".to_string()
-            } else if device_sessions.is_empty() {
-                "在线 · 暂无活跃会话".to_string()
+            } else if mesh.is_some() && !routed {
+                "暂时无法连接这台电脑".to_string()
             } else {
-                format!("在线 · {} 个会话", device_sessions.len())
+                "可按需查看会话".to_string()
             };
 
             public_devices.push(PublicConnectedDevice {
@@ -784,29 +836,34 @@ impl RemoteManager {
                 name: entry.display_name(),
                 platform: entry.platform_label(),
                 online,
+                presence_unknown: mesh_unavailable && !online,
                 compatible,
                 awareness_enabled,
-                host_stream_supported,
+
                 summary,
             });
-            all_sessions.extend(device_sessions);
+
         }
 
         *self.cached_devices.lock().await = public_devices.clone();
-        *self.cached_sessions.lock().await = all_sessions.clone();
+
 
         self.events.push(NativeEvent::DevicesUpdated {
             devices: public_devices.clone(),
-            sessions: all_sessions.clone(),
+            sessions: Vec::new(),
         });
 
-        Ok((public_devices, all_sessions))
+        Ok(public_devices)
     }
 
     pub async fn fetch_sessions_for_device(
         self: &Arc<Self>,
         device_id: &str,
     ) -> std::result::Result<Vec<ProjectedRemoteSession>, HostStreamError> {
+        if self.mesh_ids.lock().await.contains(device_id) {
+            let mesh = self.network().await.map_err(|e| HostStreamError::Other(e.to_string()))?.ok_or_else(|| HostStreamError::Other(REAUTHORIZE.into()))?;
+            return mesh.sessions(device_id).await.map_err(|e| HostStreamError::Other(e.to_string()));
+        }
         let adapter = ManagerTransportAdapter(Arc::clone(self));
         let transport: &dyn RemoteHostTransport = match &self.override_transport {
             Some(mock) => mock.as_ref(),
@@ -833,6 +890,12 @@ impl RemoteManager {
                     "用户已关闭该设备的毕方感知开关".to_string(),
                 ));
             }
+        }
+        if self.mesh_ids.lock().await.contains(device_id) {
+            let mesh = self.network().await.map_err(|e| HostStreamError::Other(e.to_string()))?.ok_or_else(|| HostStreamError::Other(REAUTHORIZE.into()))?;
+            let reply = mesh.invoke(device_id, serde_json::json!({"cmd":"get_session_messages","session_id":session_id,"limit":8}), Duration::from_secs(20))
+                .await.map_err(|e| HostStreamError::Other(e.to_string()))?;
+            return super::host_stream::mesh_digest(device_id, session_id, &reply);
         }
         let prev = self
             .stream_cursors
@@ -871,6 +934,10 @@ impl RemoteManager {
         command: Value,
         timeout: Duration,
     ) -> Result<Value> {
+        if self.mesh_ids.lock().await.contains(device_id) {
+            let mesh = self.network().await?.ok_or_else(|| anyhow!(REAUTHORIZE))?;
+            return mesh.invoke(device_id, command, timeout).await;
+        }
         let rpc = self.ensure_connected().await?;
         let key = self.peer_message_key(device_id, false).await?;
         let plaintext = serde_json::to_string(&command)?;

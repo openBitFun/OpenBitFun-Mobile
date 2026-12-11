@@ -5,13 +5,15 @@ export type OutboundDraft = {
   kind: "direct_im";
   threadId: string;
   recipient: string;
+  requestedRecipient: string;
+  peerUserId: string;
+  accountId: string;
   initialText: string;
   replyToId?: string;
 };
 
 export type Route =
   | { name: "home" }
-  | { name: "topics" }
   | { name: "settings_account" }
   | { name: "settings_model" }
   | { name: "settings_memory" }

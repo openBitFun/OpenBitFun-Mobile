@@ -1,18 +1,23 @@
-import { effect, Image, keyboardFrame, Scroll, signal, View } from "nsh";
-import { Input } from "nsh/base";
+import { DeviceSessions } from "../components/DeviceSessions";
+import { LocalReminders } from "../components/LocalReminders";
+import { ControlIcon } from "../components/ControlIcon";
+import { TopicsScreen } from "./Topics";
+import { createAnimatedValue, effect, Image, Keyboard, keyboardFrame, reduceMotion, safeArea, Scroll, signal, View, windowSize } from "nsh";
+import { Button, Input, Sheet } from "nsh/base";
 import { isAvailable, TabBar } from "nsh/mobile";
 import {
   activeConversationId, activeTab, activeTurnConversationId, activeTurnId, appState, authState,
-  bifangColor, bifangFinish, cancelBifangTurn, decideLiveApproval, dispatch, hapticImpact,
+  bifangColor, bifangFinish, cancelBifangTurn, decideLiveApproval, deviceListStatus, dispatch, hapticImpact,
   hapticSelection, markLiveImRead, modelConfig, notificationPrefs, recoverInterruptedTurn,
   recoveryItems, refreshAccountDevices, returnToWelcomeLogin, runtimeNotice, sendDirectImMessage,
-  sendToBifang, wardrobeBounce, type Tab
+  sendToBifang, type Tab
 } from "../store";
 import { navigation, openChat } from "../navigation";
-import { attentionCount, conversationById, latestMessages, proposalById, taskById } from "../domain/model";
+import { attentionCount, resolveDraftRecipient, conversationById, latestMessages, proposalById, taskById } from "../domain/model";
 import { companionPresence } from "../domain/attention";
 import { ART, BIFANG_COLORS } from "../assets";
-import { BifangAvatar, BifangSprite } from "../components/BifangCompanion";
+import { HeaderCompanion } from "../components/HeaderCompanion";
+import { BifangAvatar } from "../components/BifangCompanion";
 import { Copy } from "../components/Primitives";
 import { ProposalCard } from "../components/ProposalCard";
 import { TaskCard } from "../components/TaskCard";
@@ -28,8 +33,8 @@ const TASK_PRIORITY: Record<TaskStatus, number> = {
 
 // ── Tab 1: 对话（X-style uncluttered messaging canvas） ────────────────────────
 
-function ChatTab(p: { state: State }) {
-  const drafts = signal<Record<string, string>>({});
+function ChatTab(p: { headerHeight: number; tabBarHeight: number; state: State; drafts: Record<string, string>; setDraft: (id: string, value: string) => void }) {
+
   const selectedMessageId = signal<string | null>(null);
   const menuThread = signal(activeConversationId());
   const decisionClock = signal(Date.now());
@@ -39,13 +44,10 @@ function ChatTab(p: { state: State }) {
 
   const conversation = () => p.state.conversations.find(c => c.id === activeConversationId()) ?? p.state.conversations[0];
   const direct = () => conversation().kind === "direct";
-  const primary = () => conversation().kind === "primary";
   const messages = () => latestMessages(p.state, conversation().id);
-  const draft = () => drafts()[conversation().id] ?? "";
+  const draft = () => p.drafts[conversation().id] ?? "";
 
   const presence = () => companionPresence(p.state, conversation(), Math.max(decisionClock(), Date.now()));
-  const contactUnread = () => p.state.conversations.filter(c => c.kind === "direct" && c.unreadCount > 0).length;
-  const latest = () => messages()[messages().length - 1];
   const isStreamingHere = () => activeTurnId() !== null && activeTurnConversationId() === conversation().id;
 
   effect(() => {
@@ -85,6 +87,7 @@ function ChatTab(p: { state: State }) {
     if (message.conversationId !== conversation().id || direct() || message.authorId !== "user") return;
     dispatch({
       type: "add_memory",
+      conversationId: message.conversationId,
       id: "memo-" + message.id,
       scope: "备忘",
       text: message.text,
@@ -110,7 +113,7 @@ function ChatTab(p: { state: State }) {
   }
 
   function editDraft(value: string) {
-    drafts.set({ ...drafts(), [conversation().id]: value });
+    p.setDraft(conversation().id, value);
   }
 
   function send() {
@@ -143,44 +146,18 @@ function ChatTab(p: { state: State }) {
     }
   }
 
-  const headerTitle = () => primary() ? "毕方" : conversation().title;
-  const subtitle = () => {
-    if (direct()) return conversation().subtitle ?? "私聊";
-    if (isStreamingHere()) return "正在回复…";
-    if (!modelConfig().ready) return "待配置模型";
-    return modelConfig().mode === "managed" ? (modelConfig().managedModel || "官方托管") : modelConfig().model;
-  };
-
-  return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
-    {/* Crisp X-style compact top bar with 1px hairline */}
-    <View class="pt-[env(safe-area-inset-top)] border-b border-border bg-background">
-      <View class="h-13 px-4 flex-row items-center justify-between gap-2">
-        <View role="button" focusable testID="open-conversations" accessibilityLabel="打开会话列表"
-          onPress={() => { selectedMessageId.set(null); navigation.push({ name: "topics" }); }}
-          class="min-h-10 flex-row items-center gap-1.5 pr-2 active:opacity-70">
-          <Copy size={15} bold>会话</Copy>
-          {contactUnread() ? <View class="rounded-full bg-primary px-1.5 py-0.5">
-            <Copy size={10} bold class="text-primary-foreground">{contactUnread()}</Copy>
-          </View> : null}
-        </View>
-
-        <View class="flex-row items-center gap-2 min-w-0 flex-1 justify-center">
-          {direct() ? <View class="h-8 w-8 items-center justify-center rounded-full bg-secondary">
-            <Copy bold size={14}>{conversation().title.slice(0, 1)}</Copy>
-          </View> : <BifangAvatar size={32} mood={presence().mood}/>}
-          <View class="items-start min-w-0">
-            <Copy bold size={15}>{headerTitle()}</Copy>
-            <Copy size={11} muted>{subtitle()}</Copy>
-          </View>
-        </View>
-
-        {!direct() ? <View role="button" focusable accessibilityLabel="发起委托任务"
-          onPress={() => navigation.push({ name: "new_task", conversationId: conversation().id })}
-          class="h-9 w-9 items-center justify-center rounded-full bg-secondary active:opacity-70">
-          <Copy size={18}>＋</Copy>
-        </View> : <View class="w-9"/>}
-      </View>
-
+  const composerHeight = signal(56);
+  const bottomControls = () => keyboardFrame().height || p.tabBarHeight;
+  return <View class="flex-1 bg-background" style={{ paddingTop: safeArea().top, paddingBottom: keyboardFrame().height }}>
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive"
+      ref={node => { scroll = node; }}
+      onScroll={e => { follow = e.contentSize.height - e.size.height - e.offset.y < 80; }}>
+      <View class="gap-2 px-4" style={{
+        paddingTop: p.headerHeight + 12,
+        paddingBottom: composerHeight() + (keyboardFrame().height ? 0 : p.tabBarHeight) + 10,
+      }} onLayout={e => {
+        if (follow) scroll?.scrollTo({ y: e.bounds.size.height, animated: false });
+      }}>
       {!direct() && presence().decision ? <View role="button" focusable testID="pending-task-decision"
         onPress={() => {
           const decision = presence().decision;
@@ -190,32 +167,12 @@ function ChatTab(p: { state: State }) {
         <Copy size={12} bold class="text-obf-warning-ink">{presence().decision?.label}</Copy>
         <Copy size={12} bold class="text-obf-warning-ink">查看 ›</Copy>
       </View> : null}
-    </View>
-
-    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive"
-      ref={node => { scroll = node; }}
-      onScroll={e => { follow = e.contentSize.height - e.size.height - e.offset.y < 80; }}>
-      <View class="gap-3.5 px-4 pt-4 pb-4" onLayout={e => {
-        if (follow) scroll?.scrollTo({ y: e.bounds.size.height, animated: false });
-      }}>
-        {!messages().length ? <View class="items-center pt-20 pb-10 px-6 gap-5">
-          {direct() ? <View class="h-14 w-14 items-center justify-center rounded-full bg-secondary">
-            <Copy bold size={22}>{conversation().title.slice(0, 1)}</Copy>
-          </View> : <BifangSprite mood="idle" size={84} hopTrigger={wardrobeBounce()} interactive/>}
-          <View class="items-center gap-1.5">
-            <Copy bold size={18}>{direct() ? conversation().title : "开始和毕方聊聊"}</Copy>
-            <Copy size={14} muted class="text-center">
-              {direct()
-                ? "消息仅对双方可见，长按来信可引用给毕方。"
-                : modelConfig().ready
-                  ? "聊想法、记备忘，或问我电脑上的进展。"
-                  : "配置一个模型后，就可以直接开始对话。"}
-            </Copy>
-          </View>
+        {!messages().length ? <View class="items-start gap-1 rounded-2xl bg-secondary px-4 py-3 self-start max-w-[88%]">
+          <Copy>{direct() ? "和" + conversation().title + "的私聊" : modelConfig().ready
+            ? "今天想聊点什么？" : "选好模型，我们就可以开始聊天了。"}</Copy>
           {!direct() && !modelConfig().ready ? <View role="button" focusable testID="empty-configure-model"
-            onPress={() => navigation.push({ name: "settings_model" })}
-            class="h-11 items-center justify-center rounded-[14px] bg-primary px-6 active:opacity-85">
-            <Copy size={14} bold class="text-primary-foreground">配置模型</Copy>
+            onPress={() => navigation.push({ name: "settings_model" })} class="min-h-11 justify-center active:opacity-60">
+            <Copy size={14} bold class="text-obf-link">选择模型 ›</Copy>
           </View> : null}
         </View> : null}
 
@@ -255,7 +212,7 @@ function ChatTab(p: { state: State }) {
                 {prop.status === "pending" ? <View class="flex-row gap-2 pt-1">
                   <View role="button" focusable onPress={() => { hapticSelection(); dispatch({ type: "decide_memory_proposal", messageId: message.id, decision: "accept" }); }}
                     class="flex-1 h-9 items-center justify-center rounded-full bg-primary px-3">
-                    <Copy size={12} bold class="text-primary-foreground">记住这条</Copy>
+                    <Copy size={12} bold class="text-primary-foreground">在此会话记住</Copy>
                   </View>
                   <View role="button" focusable onPress={() => { hapticSelection(); dispatch({ type: "decide_memory_proposal", messageId: message.id, decision: "dismiss" }); }}
                     class="flex-1 h-9 items-center justify-center rounded-full border border-border px-3">
@@ -268,22 +225,21 @@ function ChatTab(p: { state: State }) {
 
           if (message.kind === "outbound_draft" && message.outboundDraft) {
             const sug = message.outboundDraft;
-            const matchedThread = p.state.conversations.find(
-              c => c.kind === "direct" && (c.title === sug.recipient || c.subtitle?.includes(sug.recipient))
-            );
+            const matchedThread = resolveDraftRecipient(p.state.conversations, sug.recipient);
+            const accountId = authState().userId;
             return <View class="items-start w-full">
               <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card p-4 gap-2">
                 <Copy size={11} bold class="text-obf-link">拟给「{sug.recipient}」的草稿（不会自动发出）</Copy>
-                <Copy size={14}>{sug.body}</Copy>
-                {sug.note ? <Copy size={12} muted>{sug.note}</Copy> : null}
-                {matchedThread ? <View role="button" focusable
+                <View testID={"draft-body-" + message.id}><Copy size={14}>{sug.body}</Copy></View>
+                {sug.note ? <Copy size={12} muted>仅自己可见 · {sug.note}</Copy> : null}
+                {matchedThread?.peerUserId && accountId ? <View role="button" focusable
                   onPress={() => navigation.push({
                     name: "outbound_preview",
-                    draft: { kind: "direct_im", threadId: matchedThread.id, recipient: matchedThread.title, initialText: sug.body },
+                    draft: { kind: "direct_im", threadId: matchedThread.id, recipient: matchedThread.title, requestedRecipient: sug.recipient, peerUserId: matchedThread.peerUserId!, accountId, initialText: sug.body },
                   })}
                   class="self-start rounded-full bg-primary px-3.5 py-1.5 mt-1">
                   <Copy size={12} bold class="text-primary-foreground">编辑并预览发送 ›</Copy>
-                </View> : null}
+                </View> : <Copy size={12} muted>{accountId ? "请用联系人的完整账号核对收件人。" : "登录并关联联系人后可发送。"}</Copy>}
               </View>
             </View>;
           }
@@ -296,7 +252,7 @@ function ChatTab(p: { state: State }) {
                 <View class="flex-row items-center justify-between gap-2">
                   <View class={`rounded-full px-2.5 py-0.5 ${pending ? "bg-obf-warning" : "bg-secondary"}`}>
                     <Copy size={10} bold class={pending ? "text-obf-warning-ink" : "text-muted-foreground"}>
-                      {pending ? "一次性设备授权 · 待确认" : appr.status === "approved" ? "已允许" : appr.status === "denied" ? "已拒绝" : "已过期 / 中断"}
+                      {pending ? (appr.toolName === "schedule_reminder" ? "待确认提醒" : "一次性设备授权 · 待确认") : appr.status === "approved" ? "已允许" : appr.status === "denied" ? "已拒绝" : "已过期 / 中断"}
                     </Copy>
                   </View>
                   <Copy size={11} muted>{appr.operation}</Copy>
@@ -344,17 +300,11 @@ function ChatTab(p: { state: State }) {
               testID={hasActions ? "message-actions-" + message.id : undefined}
               onPress={hasActions ? () => toggleMessage(message.id) : undefined}
               onLongPress={hasActions ? () => selectedMessageId.set(message.id) : undefined}
-              class={`max-w-[85%] rounded-2xl px-3.5 py-2.5 gap-1.5 ${mine ? "bg-primary" : "bg-card border border-border"}`}>
-              {message.thinking ? <View class="rounded-xl bg-secondary px-2.5 py-1.5">
-                <Copy size={11} bold muted>思考过程</Copy>
-                <Copy size={12} muted>{message.thinking}</Copy>
-              </View> : null}
+              class={`max-w-[88%] rounded-2xl px-3.5 py-2.5 gap-1.5 ${mine ? "bg-accent" : "bg-secondary"}`}>
               {message.toolNote ? <Copy size={11} bold class="text-obf-link">{message.toolNote}</Copy> : null}
-              <Copy class={mine ? "text-primary-foreground" : ""}>
-                {message.text || (message.streaming ? "毕方正在思考…" : "")}
-              </Copy>
-              {message.deliveryStatus === "queued_offline" ? <Copy size={10} class={mine ? "text-primary-foreground" : "text-obf-warning-ink"}>离线发件箱排队中</Copy> : null}
-              {message.streaming ? <Copy size={11} muted>生成中…</Copy> : null}
+              {message.text ? <Copy class={mine ? "text-accent-foreground" : ""}>{message.text}</Copy>
+                : message.streaming && !message.toolNote ? <Copy muted>正在回复…</Copy> : null}
+              {message.deliveryStatus === "queued_offline" ? <Copy size={10} class={mine ? "text-accent-foreground" : "text-obf-warning-ink"}>离线发件箱排队中</Copy> : null}
               {message.error ? <Copy size={12} class="text-obf-warning-ink">{message.error}</Copy> : null}
             </View>
             {liveImQuotable && selectedMessageId() === message.id ? <View role="button" focusable
@@ -421,26 +371,27 @@ function ChatTab(p: { state: State }) {
       </View>
     </Scroll>
 
-    {/* Crisp hairline composer bar */}
-    <View class="border-t border-border bg-background px-3.5 pt-2" style={{ paddingBottom: isAvailable ? 12 : 10 }}>
-      <View class="flex-row items-center gap-2 rounded-full border border-border bg-card pl-3.5 pr-1.5 py-1">
-        <View class="min-w-0 flex-1">
-          <Input testID="chat-message-input"
-            value={draft()}
-            onChange={({ value }) => editDraft(value)}
-            onSubmit={send}
-            placeholder={direct() ? "发给 " + conversation().title + "…" : "发消息给毕方…"}
-            class="min-h-9 text-foreground"
-          />
-        </View>
-        {isStreamingHere() ? <View role="button" focusable accessibilityLabel="停止生成" onPress={() => void cancelBifangTurn()}
-          class="h-9 w-9 items-center justify-center rounded-full bg-obf-warning active:opacity-80">
-          <Copy bold class="text-obf-warning-ink">■</Copy>
-        </View> : <View role="button" focusable accessibilityLabel={direct() ? "发给" + conversation().title : "发给毕方"}
-          disabled={!draft().trim()} onPress={send}
-          class="h-9 w-9 items-center justify-center rounded-full bg-primary disabled:opacity-30 active:opacity-80">
-          <Copy bold class="text-primary-foreground">↑</Copy>
-        </View>}
+    <View class="absolute left-0 right-0 px-4 py-1.5" style={{ bottom: bottomControls(), pointerEvents: "box-none" }}
+      onLayout={e => composerHeight.set(e.bounds.size.height)}>
+      <View class="h-12 flex-row items-center rounded-[24px] border border-border bg-background px-0.5"
+        style={{ glassEffect: "regular", overflow: "hidden" }}>
+        {!direct() ? <Button accessibilityLabel="发起委托任务"
+          onPress={() => { Keyboard.dismiss(); navigation.push({ name: "new_task", conversationId: conversation().id }); }}
+          class="h-11 w-11 items-center justify-center rounded-full active:bg-secondary">
+          <ControlIcon name="plus"/>
+        </Button> : <View class="w-4"/>}
+        <Input testID="chat-message-input" value={draft()} onChange={({ value }) => editDraft(value)}
+          returnKeyType="send" onSubmit={() => { if (!isStreamingHere()) send(); }}
+          accessibilityLabel={direct() ? "发给" + conversation().title : "发消息给毕方"}
+          placeholder="发消息" class="min-w-0 flex-1 h-11 text-foreground" style={{ fontSize: 16 }}/>
+        {isStreamingHere() || draft().trim() ? <Button
+          accessibilityLabel={isStreamingHere() ? "停止生成" : direct() ? "发给" + conversation().title : "发给毕方"}
+          onPress={() => { if (isStreamingHere()) void cancelBifangTurn(); else send(); }}
+          class="w-11 h-11 items-center justify-center active:opacity-60">
+          <View class="w-8 h-8 rounded-full bg-primary items-center justify-center">
+            <ControlIcon name={isStreamingHere() ? "stop" : "send"} size={20} inverted/>
+          </View>
+        </Button> : <View class="w-4"/>}
       </View>
     </View>
   </View>;
@@ -467,28 +418,29 @@ function NowTab(p: { state: State }) {
     refreshing.set(true);
     try {
       await refreshAccountDevices();
+    } catch {
+      // The shared status presents the retry action in this tab.
     } finally {
       refreshing.set(false);
     }
   }
 
   return <View class="flex-1 bg-background">
-    <View class="pt-[env(safe-area-inset-top)] border-b border-border bg-background">
+    <View class="bg-background">
       <View class="px-4 pt-3 pb-2 flex-row items-center justify-between">
         <Copy bold size={22}>此刻</Copy>
         {segment() === "设备" && authState().signedIn ? <View role="button" focusable disabled={refreshing()}
           onPress={() => void refreshDevices()} class="rounded-full bg-secondary px-3 py-1.5 disabled:opacity-45">
-          <Copy size={12} bold>{refreshing() ? "同步中…" : "刷新"}</Copy>
+          <Copy size={12} bold>{refreshing() ? "刷新中…" : "刷新"}</Copy>
         </View> : null}
       </View>
-      <View class="flex-row">
+      <View class="mx-4 mb-2 flex-row rounded-xl bg-secondary p-1">
         {NOW_SEGMENTS.map(seg => {
           const active = () => segment() === seg;
           return <View role="tab" focusable accessibilityState={{ selected: active() }}
             onPress={() => { hapticSelection(); segment.set(seg); }}
-            class="flex-1 items-center pt-2">
+            class={`min-h-9 flex-1 items-center justify-center rounded-lg ${active() ? "bg-card" : ""}`}>
             <Copy size={14} bold={active()} muted={!active()}>{seg}</Copy>
-            <View class={`mt-2 h-[3px] w-12 rounded-full ${active() ? "bg-primary" : "bg-transparent"}`}/>
           </View>;
         })}
       </View>
@@ -526,19 +478,20 @@ function NowTab(p: { state: State }) {
       </View> : null}
 
       {segment() === "设备" ? <View>
-        {!authState().signedIn ? <View class="px-6 py-20 items-center gap-3">
-          <Copy bold size={16}>连接你的电脑</Copy>
+        {authState().signedIn && p.state.devices.length > 0 && deviceListStatus() === "failed"
+          ? <View class="px-4 py-2"><Copy size={13} muted>刷新失败，以下是上次同步的电脑。</Copy></View> : null}
+        {(!authState().signedIn || authState().requiresDeviceAuthorization) ? <View class="px-6 py-20 items-center gap-3">
+          <Copy bold size={16}>{authState().requiresDeviceAuthorization ? "重新授权以查看电脑" : "连接你的电脑"}</Copy>
           <Copy size={13} muted class="text-center">在电脑上登录同一账号，就能在这里查看工作进展。</Copy>
           <View role="button" focusable onPress={() => navigation.push({ name: "settings_account" })}
             class="h-11 items-center justify-center rounded-[14px] bg-primary px-6 mt-1 active:opacity-85">
-            <Copy size={14} bold class="text-primary-foreground">登录账号</Copy>
+            <Copy size={14} bold class="text-primary-foreground">{authState().requiresDeviceAuthorization ? "前往账号与电脑" : "登录账号"}</Copy>
           </View>
         </View> : !p.state.devices.length ? <View class="px-6 py-20 items-center gap-1.5">
-          <Copy bold size={16}>还没有在线电脑</Copy>
-          <Copy size={13} muted class="text-center">在 Mac、Windows 或 Linux 上登录同一账号后会自动显示。</Copy>
+          <Copy bold size={16}>{deviceListStatus() === "failed" ? "暂时无法读取电脑列表" : deviceListStatus() === "loading" ? "正在查找电脑…" : "还没有关联的电脑"}</Copy>
+          {deviceListStatus() !== "loading" ? <Copy size={13} muted class="text-center">{deviceListStatus() === "failed" ? "请点右上角刷新，再试一次。" : "在桌面端或 CLI 登录同一账号后，点刷新查看。"}</Copy> : null}
         </View> : <View>
           {p.state.devices.map(dev => {
-            const devSessions = p.state.remoteSessions.filter(s => s.deviceId === dev.id);
             return <View class="border-b border-border">
               <View class="px-4 py-3.5 flex-row items-center justify-between gap-2">
                 <View class="min-w-0 flex-1 gap-0.5">
@@ -547,19 +500,11 @@ function NowTab(p: { state: State }) {
                 </View>
                 <View class={`rounded-full px-2.5 py-1 ${dev.online ? "bg-accent" : "bg-secondary"}`}>
                   <Copy size={11} bold class={dev.online ? "text-accent-foreground" : "text-muted-foreground"}>
-                    {dev.online ? "● 在线" : "○ 离线"}
+                    {dev.presenceUnknown ? "状态待确认" : dev.online ? "● 在线" : "○ 离线"}
                   </Copy>
                 </View>
               </View>
-              {devSessions.map(sess =>
-                <View role="button" focusable onPress={() => navigation.push({ name: "session", id: sess.id })}
-                  class="px-4 py-3 border-t border-border bg-card flex-row items-center justify-between gap-3 active:bg-secondary">
-                  <View class="min-w-0 flex-1 gap-0.5">
-                    <Copy size={14} bold>{sess.title}</Copy>
-                    <Copy size={12} muted>{sess.workspaceName} · {sess.headline}</Copy>
-                  </View>
-                  <Copy size={14} muted>›</Copy>
-                </View>)}
+              {dev.online && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id}/> : null}
             </View>;
           })}
         </View>}
@@ -582,23 +527,7 @@ function NowTab(p: { state: State }) {
             </View>)}
         </View>}
 
-        <View class="pt-4">
-          <View class="px-4 pb-2"><Copy size={13} bold muted>自动跟进策略</Copy></View>
-          {p.state.routines.map(rt =>
-            <View role="switch" focusable accessibilityState={{ checked: rt.enabled }}
-              onPress={() => { hapticSelection(); dispatch({ type: "toggle_routine", routineId: rt.id }); }}
-              class="px-4 py-3.5 border-t border-border flex-row items-center justify-between gap-3">
-              <View class="min-w-0 flex-1 gap-0.5">
-                <Copy bold size={14}>{rt.title}</Copy>
-                <Copy size={12} muted>{rt.trigger}</Copy>
-              </View>
-              <View class={`rounded-full px-3 py-1 ${rt.enabled ? "bg-primary" : "bg-secondary"}`}>
-                <Copy size={11} bold class={rt.enabled ? "text-primary-foreground" : "text-muted-foreground"}>
-                  {rt.enabled ? "已开启" : "已关闭"}
-                </Copy>
-              </View>
-            </View>)}
-        </View>
+        <LocalReminders/>
       </View> : null}
     </Scroll>
   </View>;
@@ -608,7 +537,7 @@ function NowTab(p: { state: State }) {
 
 function MeRow(p: { testID?: string; title: string; subtitle: string; value?: string; onPress: () => void }) {
   return <View role="button" focusable testID={p.testID} onPress={() => { hapticSelection(); p.onPress(); }}
-    class="px-4 py-4 border-b border-border flex-row items-center justify-between gap-3 active:bg-secondary">
+    class="min-h-14 bg-secondary px-4 py-2.5 flex-row items-center justify-between gap-3 active:bg-secondary">
     <View class="min-w-0 flex-1 gap-0.5">
       <Copy bold size={15}>{p.title}</Copy>
       <Copy size={12} muted>{p.subtitle}</Copy>
@@ -627,7 +556,7 @@ function MeTab(p: { state: State }) {
   const onlineCount = () => p.state.devices.filter(d => d.online).length;
 
   return <View class="flex-1 bg-background">
-    <View class="pt-[env(safe-area-inset-top)] border-b border-border px-4 pb-3 pt-3">
+    <View class="px-4 pt-3 pb-2">
       <Copy bold size={22}>我的</Copy>
     </View>
     <Scroll class="flex-1" contentClass={isAvailable ? "pb-24" : "pb-10"}>
@@ -638,7 +567,7 @@ function MeTab(p: { state: State }) {
             <Copy bold size={17}>{auth().signedIn ? (auth().login ?? "OpenBitFun 用户") : "未登录"}</Copy>
             <Copy size={13} muted>
               {auth().signedIn
-                ? (auth().connectionState === "connected" ? "已连接，电脑进度实时同步" : "已登录，等待连接")
+                ? "已登录"
                 : "登录后可同步电脑与消息"}
             </Copy>
           </View>
@@ -650,10 +579,11 @@ function MeTab(p: { state: State }) {
         </View> : null}
       </View>
 
+      <View class="mx-4 mt-3 gap-px rounded-2xl overflow-hidden">
       <MeRow
         testID="me-row-account"
         title="账号与电脑"
-        subtitle={auth().signedIn ? `${onlineCount()} 台电脑在线` : "登录账号并管理已连接电脑"}
+        subtitle={auth().requiresDeviceAuthorization ? "重新授权以查看电脑" : auth().signedIn && deviceListStatus() !== "ready" ? "查看账号下的电脑" : auth().signedIn ? `${onlineCount()} 台电脑在线` : "登录账号并管理已连接电脑"}
         value={auth().signedIn ? "已登录" : "未登录"}
         onPress={() => navigation.push({ name: "settings_account" })}
       />
@@ -683,6 +613,7 @@ function MeTab(p: { state: State }) {
         subtitle={notificationPrefs().quietHoursEnabled ? "夜间免打扰已开启" : "提醒方式与本地缓存"}
         onPress={() => navigation.push({ name: "settings_notifications" })}
       />
+      </View>
     </Scroll>
   </View>;
 }
@@ -691,9 +622,33 @@ function MeTab(p: { state: State }) {
 
 export function Home() {
   const state = () => appState();
+  const drawer = signal(false);
+  const drafts = signal<Record<string, string>>({});
+  const current = () => conversationById(state(), activeConversationId());
+  const peer = () => tab() === "对话" && current()?.kind === "direct";
+  const title = () => tab() === "对话" && current()?.kind !== "primary" ? current()?.title : "毕方";
+  const unread = () => state().conversations.some(c => c.kind === "direct" && c.unreadCount > 0);
+  function openDrawer() {
+    Keyboard.dismiss();
+    hapticSelection();
+    drawer.set(true);
+  }
   const tab = () => activeTab();
   const selectedIndex = () => TABS.indexOf(tab());
   const attention = () => attentionCount(state());
+
+  const tabOffset = createAnimatedValue(0);
+  let previousTab = selectedIndex();
+  effect(() => {
+    const next = selectedIndex();
+    if (next !== previousTab && !reduceMotion()) {
+      tabOffset.set(next > previousTab ? 14 : -14);
+      void tabOffset.timing(0, { duration: 190, easing: "easeOut" });
+    } else {
+      tabOffset.set(0);
+    }
+    previousTab = next;
+  });
 
   function switchTab(next: Tab) {
     if (next === tab()) return;
@@ -701,13 +656,45 @@ export function Home() {
     activeTab.set(next);
   }
 
-  return <View class="flex-1 bg-background">
-    <View class="flex-1">
-      {tab() === "对话" ? <ChatTab state={state()}/> : null}
+  const drawerWidth = () => Math.min(360, Math.round(windowSize().width * 0.79));
+  const headerHeight = signal(88);
+  const tabBarHeight = signal(80);
+  return <View class={isAvailable ? "flex-1 bg-muted" : "flex-1 bg-muted pb-[env(safe-area-inset-bottom)]"}>
+    <View class="flex-1 bg-background overflow-hidden" style={{
+      transform: drawer() ? `translateX(${drawerWidth()}px)` : "translateX(0px)",
+      borderRadius: drawer() ? 28 : 0, transitionProperty: "transform, border-radius",
+      transitionDuration: reduceMotion() ? 0 : 240, transitionTimingFunction: "ease-out",
+    }}>
+    <View class="flex-1" style={{ transform: [{ translateX: tabOffset }],
+      paddingTop: tab() === "对话" ? 0 : safeArea().top + headerHeight(),
+      paddingBottom: tab() === "对话" || keyboardFrame().height ? 0 : tabBarHeight(),
+    }}>
+      {tab() === "对话" ? <ChatTab headerHeight={headerHeight()} tabBarHeight={tabBarHeight()} state={state()} drafts={drafts()} setDraft={(id, value) => drafts.set({ ...drafts(), [id]: value })}/> : null}
       {tab() === "此刻" ? <NowTab state={state()}/> : null}
       {tab() === "我的" ? <MeTab state={state()}/> : null}
     </View>
-    {isAvailable ? <TabBar
+    <View class="absolute left-0 right-0" style={{ top: safeArea().top, pointerEvents: "box-none" }}
+      onLayout={e => headerHeight.set(e.bounds.size.height)}>
+      <View class="px-4 flex-row items-start" style={{ pointerEvents: "box-none" }}>
+        <Button testID="open-conversations" accessibilityLabel={unread() ? "会话，有未读消息" : "打开会话列表"}
+          onPress={openDrawer} expanded={drawer()} hasPopup
+          class="w-11 h-11 rounded-full bg-background items-center justify-center gap-1.5 active:opacity-60"
+          style={{ glassEffect: "regular" }}>
+          <View class="w-5 h-[2px] rounded-full bg-foreground"/>
+          <View class="w-5 h-[2px] rounded-full bg-foreground"/>
+          {unread() ? <View class="absolute top-1 right-1 h-2 w-2 rounded-full bg-obf-brand-dot"/> : null}
+        </Button>
+        <View class="flex-1 items-center min-w-0 pb-1" style={{ pointerEvents: "box-none" }}>
+          {peer() ? <View class="w-11 h-11 rounded-full bg-secondary items-center justify-center"><Copy bold>{current()?.title.slice(0, 1)}</Copy></View>
+            : <HeaderCompanion running={Boolean(activeTurnId())} visible={!drawer() && navigation.routes().length === 1}/>}
+          <View class="rounded-lg bg-background px-1.5"><Copy size={13} bold lines={1}>{title()}</Copy></View>
+        </View>
+        <View class="w-11"/>
+      </View>
+    </View>
+    {keyboardFrame().height > 0 ? null : <View class="absolute bottom-0 left-0 right-0"
+      style={{ pointerEvents: "box-none" }} onLayout={e => tabBarHeight.set(e.bounds.size.height)}>
+      {isAvailable ? <TabBar
       testID="main-tab-bar"
       selectedIndex={selectedIndex()}
       items={[
@@ -725,5 +712,12 @@ export function Home() {
           <Copy size={12} bold={tab() === item} muted={tab() !== item}>{item}</Copy>
         </View>)}
     </View>}
+    </View>}
+    </View>
+    <Sheet open={drawer()} side="left" accessibilityLabel="会话" onOpenChange={e => drawer.set(e.open)}
+      popupClass="bg-muted" popupStyle={{ width: drawerWidth() }}
+      backdropStyle={{ backgroundColor: "transparent" }}>
+      <TopicsScreen close={() => drawer.set(false)}/>
+    </Sheet>
   </View>;
 }

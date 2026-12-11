@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  initialState, reduce, taskById, proposalById, latestMessages, taskRunHistory,
+  initialState, reduce, resolveDraftRecipient, taskById, proposalById, latestMessages, taskRunHistory,
   conversationById, sessionById, deviceById
 } from "./model.ts";
 import { createDemoState } from "../fixtures/demo.ts";
@@ -206,16 +206,14 @@ test("completion posts one artifact message and marks linked remote session comp
   assert.equal(state, completed);
 });
 
-test("streaming turns accumulate thinking/text, settle cleanly, and clear stale flags on relaunch", () => {
+test("streaming turns accumulate reply text, settle cleanly, and clear stale flags on relaunch", () => {
   let state = initialState();
   state = reduce(state, { type: "stream_start", conversationId: "primary", turnId: "turn-1", messageId: "msg-ai-1", now: 100 });
-  state = reduce(state, { type: "stream_thinking_delta", messageId: "msg-ai-1", delta: "先看上下文" });
   state = reduce(state, { type: "stream_text_delta", messageId: "msg-ai-1", delta: "你好，" });
   state = reduce(state, { type: "stream_text_delta", messageId: "msg-ai-1", delta: "毕方上线了。" });
 
   const mid = latestMessages(state, "primary").at(-1);
   assert.equal(mid?.streaming, true);
-  assert.equal(mid?.thinking, "先看上下文");
   assert.equal(mid?.text, "你好，毕方上线了。");
 
   const interrupted = reduce(state, { type: "clear_stale_streaming" });
@@ -372,4 +370,17 @@ test("live IM threads deduplicate offline outbox messages by clientMsgId and pub
     now: 2000
   });
   assert.equal(latestMessages(state, "primary").at(-1)?.kind, "genui");
+});
+
+test("draft recipients require a unique live contact and a complete name or login", () => {
+  const update = { type: "upsert_live_im_thread" as const, threadId: "dm-a", peerUserId: "user-a",
+    peerDisplayName: "小林", peerLogin: "lin.team", unreadCount: 0, lastServerSeq: 0 };
+  let state = reduce(initialState(), update);
+  state = reduce(state, { ...update, threadId: "dm-b", peerUserId: "user-b", peerLogin: "lin.design" });
+  assert.equal(resolveDraftRecipient(state.conversations, "小林"), undefined);
+  assert.equal(resolveDraftRecipient(state.conversations, "lin."), undefined);
+  assert.equal(resolveDraftRecipient(state.conversations, "@lin.team")?.id, "dm-a");
+  const legacy = { ...state.conversations.find(c => c.id === "dm-a")!, peerLogin: undefined };
+  assert.equal(resolveDraftRecipient([legacy], "lin.team")?.id, "dm-a");
+  assert.equal(resolveDraftRecipient([{ ...legacy, isLiveIm: false }], "lin.team"), undefined);
 });

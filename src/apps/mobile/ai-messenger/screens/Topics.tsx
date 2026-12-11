@@ -1,17 +1,25 @@
-import { keyboardFrame, Scroll, signal, View } from "nsh";
-import { Input } from "nsh/base";
-import { activeConversationId, appState, authState, dispatch, hapticSelection, openDirectContact } from "../store";
+import { Keyboard, keyboardFrame, safeArea, Scroll, signal, View } from "nsh";
+import { Button, Input } from "nsh/base";
+import { activeConversationId, activeTab, appState, authState, dispatch, hapticSelection, openDirectContact } from "../store";
 import { navigation, openChat } from "../navigation";
 import { latestMessages } from "../domain/model";
-import { BifangAvatar } from "../components/BifangCompanion";
-import { Copy, PageHeader, SectionTitle } from "../components/Primitives";
+import { ControlIcon } from "../components/ControlIcon";
+import type { Conversation } from "../domain/types";
+import { Copy } from "../components/Primitives";
 
-export function TopicsScreen() {
+export function TopicsScreen(p: { close: () => void }) {
+  const creating = signal<"topic" | "direct" | null>(null);
   const newTitle = signal("");
   const contactHandle = signal("");
   const contactBusy = signal(false);
   const contactNotice = signal<string | null>(null);
   const state = () => appState();
+
+  function select(id: string) {
+    Keyboard.dismiss();
+    p.close();
+    openChat(id);
+  }
 
   async function addContact() {
     const handle = contactHandle().trim();
@@ -22,20 +30,13 @@ export function TopicsScreen() {
       const thread = await openDirectContact(handle);
       hapticSelection();
       contactHandle.set("");
-      openChat(thread.threadId);
+      select(thread.threadId);
     } catch (error) {
       contactNotice.set(String(error));
     } finally {
       contactBusy.set(false);
     }
   }
-
-  const threads = () => {
-    const all = state().conversations;
-    return [...all.filter(c => c.kind === "primary"),
-      ...all.filter(c => c.kind === "direct").sort((a, b) => (b.unreadCount > 0 ? 1 : 0) - (a.unreadCount > 0 ? 1 : 0)),
-      ...all.filter(c => c.kind === "topic")];
-  };
 
   function createTopic() {
     const title = newTitle().trim();
@@ -44,66 +45,93 @@ export function TopicsScreen() {
     dispatch({ type: "create_topic", id, title, now: Date.now() });
     hapticSelection();
     newTitle.set("");
-    openChat(id);
+    select(id);
   }
 
-  return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
-    <PageHeader title="会话" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-3 pb-8">
-      <View class="rounded-3xl border border-border bg-card overflow-hidden">
-        {threads().map((conv, idx) => {
-          const msgs = latestMessages(state(), conv.id);
-          const last = msgs[msgs.length - 1];
-          const active = activeConversationId() === conv.id;
-          return <View role="button" focusable testID={"thread-" + conv.id} accessibilityLabel={conv.title} onPress={() => { hapticSelection(); openChat(conv.id); }}
-            class={`px-4 py-3.5 flex-row items-center gap-3 active:bg-muted ${idx === state().conversations.length - 1 ? "" : "border-b border-border"} ${active ? "bg-accent" : ""}`}>
-            {conv.kind === "direct" ? <View class="h-11 w-11 items-center justify-center rounded-full bg-secondary">
-              <Copy bold size={17}>{conv.title.startsWith("小") ? conv.title.slice(1, 2) : conv.title.slice(0, 1)}</Copy>
-            </View> : <BifangAvatar size={44} mood="idle"/>}
-            <View class="min-w-0 flex-1 gap-0.5">
-              <View class="flex-row items-center gap-2">
-                <Copy bold size={15} class={active ? "text-accent-foreground" : ""}>{conv.title}</Copy>
-                {conv.unreadCount > 0 ? <Copy size={11} bold class="text-obf-link">{conv.unreadCount} 条未读</Copy> : null}
-                <View class="rounded-full bg-background px-2 py-0.5">
-                  <Copy size={10} muted>{conv.kind === "primary" ? "私人助理" : conv.kind === "direct" ? "站内联系人" : "私密专题"}</Copy>
-                </View>
-              </View>
-              <Copy size={12} muted>{last?.text ?? (conv.kind === "direct" ? "你和" + conv.title + "的消息" : "和毕方聊聊这件事")}</Copy>
-            </View>
-            <Copy size={16} muted>›</Copy>
-          </View>;
-        })}
+  function threadRow(conv: Conversation) {
+    const active = activeTab() === "对话" && activeConversationId() === conv.id;
+    const direct = conv.kind === "direct";
+    const preview = direct ? latestMessages(state(), conv.id).at(-1)?.text : undefined;
+    const label = conv.kind === "primary" ? "主对话" : conv.title;
+    return <Button testID={"thread-" + conv.id} selected={active}
+      accessibilityLabel={conv.unreadCount ? label + "，" + conv.unreadCount + " 条未读" : label}
+      onPress={() => { hapticSelection(); select(conv.id); }}
+      class={`min-h-12 px-3 py-1.5 flex-row items-center gap-3 rounded-[14px] active:opacity-60 ${active ? "bg-border" : ""}`}>
+      <View class="w-6 items-center justify-center">
+        {direct ? <View class="w-7 h-7 rounded-full bg-background items-center justify-center">
+          <Copy bold size={14}>{Array.from(label)[0]}</Copy>
+        </View> : <ControlIcon name={conv.kind === "primary" ? "chat" : "topic"}/>}
       </View>
+      <View class="min-w-0 flex-1">
+        <Copy lines={1} size={16} bold={active}>{label}</Copy>
+        {preview ? <Copy lines={1} muted size={12}>{preview}</Copy> : null}
+      </View>
+      {conv.unreadCount ? <Copy size={12} bold>{conv.unreadCount}</Copy> : null}
+    </Button>;
+  }
 
-      <View class="gap-2">
-        <SectionTitle title="和毕方开个专题"/>
-        <View class="flex-row items-center gap-2">
-          <View class="min-w-0 flex-1">
-            <Input value={newTitle()} onChange={({ value }) => newTitle.set(value)} onSubmit={createTopic}
-              placeholder="例如：下周发版准备 / 读书笔记" class="min-h-11 rounded-2xl bg-secondary px-4 text-foreground"/>
-          </View>
-          <View role="button" focusable disabled={!newTitle().trim()} onPress={createTopic}
-            class="h-11 items-center justify-center rounded-2xl bg-primary px-4 disabled:opacity-40">
-            <Copy size={13} bold class="text-primary-foreground">创建</Copy>
-          </View>
-        </View>
-        <Copy size={12} muted>专题里的内容只有你和毕方可见。</Copy>
-      </View>
+  function conversationGroup(kind: "topic" | "direct") {
+    const direct = kind === "direct";
+    const items = state().conversations.filter(c => c.kind === kind);
+    if (direct) items.sort((a, b) => Number(b.unreadCount > 0) - Number(a.unreadCount > 0));
+    const adding = creating() === kind;
+    const action = direct ? "发起私聊" : "新建专题";
+    return <View class="mt-4">
+      <Copy size={13} muted bold class="px-3">{direct ? "私聊" : "专题"}</Copy>
+      {items.map(threadRow)}
+      <Button accessibilityLabel={action} expanded={adding} onPress={() => {
+        Keyboard.dismiss();
+        contactNotice.set(null);
+        creating.set(adding ? null : kind);
+      }} class="min-h-11 px-3 flex-row gap-3 items-center active:opacity-60">
+        <View class="w-6 items-center"><ControlIcon name={adding ? "close" : "plus"} size={18}/></View>
+        <Copy size={15}>{action}</Copy>
+      </Button>
+      {adding ? <View class="px-3 pb-2 gap-2">
+        {direct && !authState().signedIn ? <Button
+          onPress={() => { p.close(); navigation.push({ name: "settings_account" }); }}
+          class="min-h-11 justify-center"><Copy class="text-obf-link">登录后添加联系人 ›</Copy></Button>
+        : <View class="flex-row items-center gap-2">
+          <Input testID={direct ? "im-contact-handle-input" : "topic-title"}
+            value={direct ? contactHandle() : newTitle()}
+            onChange={({ value }) => (direct ? contactHandle : newTitle).set(value)}
+            onSubmit={() => direct ? void addContact() : createTopic()}
+            placeholder={direct ? "账号或邮箱" : "专题名称"} class="min-w-0 flex-1 h-11 rounded-xl bg-background px-3 text-foreground"/>
+          <Button testID={direct ? "im-contact-open-button" : "topic-create"}
+            disabled={direct ? !contactHandle().trim() || contactBusy() : !newTitle().trim()}
+            onPress={() => direct ? void addContact() : createTopic()}
+            class="h-11 justify-center px-3 rounded-xl bg-primary disabled:opacity-40">
+            <Copy size={14} bold class="text-primary-foreground">{direct ? "发起" : "创建"}</Copy>
+          </Button>
+        </View>}
+        {direct && contactNotice() ? <Copy size={12} class="text-obf-warning-ink">{contactNotice()}</Copy> : null}
+      </View> : null}
+    </View>;
+  }
 
-      <View class="gap-2">
-        <SectionTitle title="发起站内真人单聊" subtitle={authState().signedIn ? "输入对方的 OpenBitFun 账号名或邮箱，直接站内私聊" : "登录 OpenBitFun 账号后可添加真实联系人"}/>
-        <View class="flex-row items-center gap-2">
-          <View class="min-w-0 flex-1">
-            <Input testID="im-contact-handle-input" value={contactHandle()} onChange={({ value }) => contactHandle.set(value)} onSubmit={() => void addContact()}
-              placeholder="输入联系人账号（如 alice）…" class="min-h-11 rounded-2xl bg-secondary px-4 text-foreground"/>
-          </View>
-          <View role="button" focusable testID="im-contact-open-button" disabled={!contactHandle().trim() || contactBusy()} onPress={() => void addContact()}
-            class="h-11 items-center justify-center rounded-2xl bg-primary px-4 disabled:opacity-40">
-            <Copy size={13} bold class="text-primary-foreground">{contactBusy() ? "连接中…" : "发起"}</Copy>
-          </View>
-        </View>
-        {contactNotice() ? <Copy size={12} class="text-obf-warning-ink">{contactNotice()}</Copy> : null}
-      </View>
+  return <View class="flex-1 bg-muted" style={{
+    paddingTop: safeArea().top, paddingBottom: Math.max(keyboardFrame().height, safeArea().bottom),
+  }}>
+    <View class="h-14 px-5 flex-row items-center justify-between">
+      <Copy size={25} bold>毕方</Copy>
+      <Button accessibilityLabel="关闭会话列表" onPress={p.close} class="w-11 h-11 items-center justify-center active:opacity-60">
+        <ControlIcon name="close" size={18}/>
+      </Button>
+    </View>
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="px-3 pt-4 pb-4">
+      {state().conversations.filter(c => c.kind === "primary").map(threadRow)}
+      <Button selected={activeTab() === "此刻"} onPress={() => { hapticSelection(); p.close(); activeTab.set("此刻"); }}
+        class={`min-h-12 px-3 flex-row gap-3 items-center rounded-[14px] active:opacity-60 ${activeTab() === "此刻" ? "bg-border" : ""}`}>
+        <View class="w-6 items-center"><ControlIcon name="now"/></View><Copy size={16}>此刻</Copy>
+      </Button>
+      <View class="mx-3 mt-4 border-t border-border"/>
+      {conversationGroup("direct")}
+      {conversationGroup("topic")}
     </Scroll>
+    <Button onPress={() => { Keyboard.dismiss(); p.close(); activeTab.set("我的"); }}
+      class="mx-3 min-h-12 px-3 flex-row items-center gap-3 active:opacity-60">
+      <View class="w-6 items-center"><ControlIcon name="person"/></View>
+      <Copy size={15}>我的设置</Copy>
+    </Button>
   </View>;
 }

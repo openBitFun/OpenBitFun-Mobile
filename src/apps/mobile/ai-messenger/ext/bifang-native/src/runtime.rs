@@ -50,9 +50,11 @@ fn build_bifang_instructions(memories: &[StoredMemory]) -> String {
          4. 需要立项跟进复杂工作时，调用 `propose_task` 给出结构化提案卡片，待用户确认后再立项。\n\
          5. 当需要把讨论结论、清单沉淀为交付稿时，可调用 `publish_space_artifact`。\n\
          6. 需要帮用户给真人联系人拟消息时，只调用 `prepare_outbound_draft`，绝不替用户直接发送。\n\
-         7. 当用户询问电脑上的工作进展或 OpenBitFun 会话状态时，可先调用 `remote_list_devices`、`remote_list_sessions`、`remote_list_workspaces` 和 `remote_read_session_digest` 查证实时状态；回答时必须注明设备与会话来源，设备离线或未登录时诚实说明，绝不编造远端状态。\n\
+         7. 询问有哪些电脑或电脑是否在线时只调用 remote_list_devices。用户询问会话列表时才读取指定电脑的会话标题，只有询问某个会话的内容时才读取该会话。相关工具有 `remote_list_devices`、`remote_list_sessions`、`remote_list_workspaces` 和 `remote_read_session_digest` 查证实时状态；回答时必须注明设备与会话来源，设备离线或未登录时诚实说明，绝不编造远端状态。\n\
          8. 当用户明确要求你代为在电脑上继续推进、批准/拒绝远端待确认命令、取消远端回合或在已保存工作区新建会话时，可调用 `remote_send_session_input`、`remote_decide_host_permission`、`remote_control_session` 或 `remote_create_session`；这些写操作会在手机上触发一次性范围授权确认，未经用户点击允许绝不会执行。新建会话只能使用 `remote_list_workspaces` 返回的已保存工作区与 `remote_connection_id`，绝不捏造或新建 SSH 连接。\n",
     );
+    #[cfg(target_os = "ios")]
+    prompt.push_str("用户明确要求若干秒、分钟或小时后提醒时，调用 schedule_reminder，系统会请用户确认，成功后才能说已设好。只支持从确认时起计时的一次性固定内容通知。指定钟点时请用户确认相对时长。当前无法安排周期性晨报或在将来读取邮箱、设备或日历。\n");
     if !memories.is_empty() {
         prompt.push_str("\n用户已确认的长期记忆（仅供参考，请尊重其中边界）：\n");
         for item in memories.iter().take(24) {
@@ -146,6 +148,7 @@ impl BifangRuntime {
         )?);
         let remote = Arc::new(
             RemoteManager::new(store.clone(), secrets.clone(), events.clone())?
+                .with_device_network(base.join("device_network"))
                 .with_im_handler(im.clone()),
         );
 
@@ -262,10 +265,10 @@ impl BifangRuntime {
     }
 
     pub fn list_memories(&self) -> Result<Vec<StoredMemory>> {
-        self.store.list_memories()
+        self.store.list_memories(None)
     }
 
-    pub fn save_memory(&self, id: Option<String>, scope: String, text: String, source: String) -> Result<StoredMemory> {
+    pub fn save_memory(&self, id: Option<String>, scope: String, text: String, source: String, conversation_id: Option<String>) -> Result<StoredMemory> {
         let trimmed = text.trim();
         ensure!(!trimmed.is_empty(), "记忆内容不能为空");
         let memory = StoredMemory {
@@ -282,7 +285,7 @@ impl BifangRuntime {
             },
             created_at: now_ms(),
         };
-        self.store.upsert_memory(&memory)?;
+        self.store.upsert_memory(&memory, conversation_id.as_deref())?;
         Ok(memory)
     }
 
@@ -304,8 +307,8 @@ impl BifangRuntime {
         })
     }
 
-    fn open_agent(&self) -> Result<Agent> {
-        let memories = self.store.list_memories().unwrap_or_default();
+    fn open_agent(&self, conversation_id: &str) -> Result<Agent> {
+        let memories = self.store.list_memories(Some(conversation_id))?;
         let instructions = build_bifang_instructions(&memories);
         let mut builder = if let Some(factory) = &self.override_provider {
             AgentBuilder::from_provider(BoxedProvider(factory()))
@@ -324,7 +327,7 @@ impl BifangRuntime {
             remote: self.remote.clone(),
             session_conversations: self.session_conversations.clone(),
         };
-        for tool in build_bifang_tools(env)? {
+        for tool in build_bifang_tools(env, conversation_id)? {
             builder = builder.tool(tool)?;
         }
         builder.open(&self.workspace_root, &self.data_root)
@@ -364,7 +367,7 @@ impl BifangRuntime {
         ensure!(!prompt.is_empty(), "消息内容不能为空");
         ensure!(!conversation_id.trim().is_empty(), "会话 ID 不能为空");
 
-        let agent = self.open_agent()?;
+        let agent = self.open_agent(&conversation_id)?;
         let session = self.open_or_create_session(&agent, &conversation_id).await?;
         let cancel = CancellationToken::new();
         let handle = session.start_turn(prompt, cancel.clone()).await;
@@ -675,10 +678,10 @@ impl BifangRuntime {
             "approve" => (PermissionReply::Once, "approved", None),
             "deny" => (
                 PermissionReply::Reject {
-                    feedback: Some("用户拒绝了本次设备操作".to_string()),
+                    feedback: Some("用户拒绝了本次操作".to_string()),
                 },
                 "denied",
-                Some("你已拒绝本次操作，远端会话未被修改".to_string()),
+                Some("你已拒绝本次操作".to_string()),
             ),
             other => return Err(anyhow!("不支持的审批动作：{other}")),
         };
@@ -709,7 +712,7 @@ impl BifangRuntime {
         if mappings.is_empty() {
             return Ok(Vec::new());
         }
-        let Ok(agent) = self.open_agent() else {
+        let Ok(agent) = self.open_agent("") else {
             return Ok(Vec::new());
         };
         let mut items = Vec::new();
@@ -757,7 +760,7 @@ impl BifangRuntime {
         turn_id: String,
         resolution: Option<String>,
     ) -> Result<SendMessageResult> {
-        let agent = self.open_agent()?;
+        let agent = self.open_agent(&conversation_id)?;
         let session = self.open_or_create_session(&agent, &conversation_id).await?;
         let Some(recovery) = session.tool_recovery().await? else {
             return Err(anyhow!("该会话没有待恢复的中断回合"));
@@ -836,6 +839,7 @@ fn tool_started_label(tool_name: &str) -> String {
         "remote_decide_host_permission" => "正在向远端主机提交权限决定…".to_string(),
         "remote_control_session" => "正在向远端主机发送控制指令…".to_string(),
         "remote_create_session" => "正在目标主机已保存工作区创建会话…".to_string(),
+        "schedule_reminder" => "正在设置本机提醒…".to_string(),
         "memory_search" => "正在查阅你的长期记忆…".to_string(),
         "memory_propose_save" => "正在整理记忆提议…".to_string(),
         "propose_task" => "正在整理任务提案…".to_string(),
@@ -864,6 +868,11 @@ fn describe_approval_request(
         .to_string();
 
     match tool_name {
+        "schedule_reminder" => {
+            let seconds = args["delay_seconds"].as_u64().unwrap_or(0);
+            let text = args["text"].as_str().unwrap_or("");
+            ("提醒".into(), "本机提醒".into(), format!("确认后 {seconds} 秒提醒一次"), text.into())
+        }
         "remote_send_session_input" => {
             let content = args
                 .get("content")
@@ -1120,7 +1129,7 @@ mod tests {
         let runtime = BifangRuntime::open(dir.path()).unwrap();
 
         let saved = runtime
-            .save_memory(None, "偏好".into(), "结论先行".into(), "主对话".into())
+            .save_memory(None, "偏好".into(), "结论先行".into(), "主对话".into(), Some("primary".into()))
             .unwrap();
         let list = runtime.list_memories().unwrap();
         assert_eq!(list.len(), 1);
@@ -1128,6 +1137,85 @@ mod tests {
 
         assert!(runtime.forget_memory(&saved.id).unwrap());
         assert!(runtime.list_memories().unwrap().is_empty());
+    }
+
+    #[test]
+    fn upgrading_keeps_unattributed_memories_for_manual_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bifang.db");
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch("CREATE TABLE memories (
+            id TEXT PRIMARY KEY, scope TEXT NOT NULL, text TEXT NOT NULL,
+            source TEXT NOT NULL, created_at INTEGER NOT NULL);
+            INSERT INTO memories VALUES ('legacy', '偏好', '旧备忘', '来源不详', 1);").unwrap();
+        drop(old);
+        for _ in 0..2 {
+            let store = LocalStore::open(&path).unwrap();
+            assert_eq!(store.list_memories(None).unwrap()[0].id, "legacy");
+            assert!(store.list_memories(Some("primary")).unwrap().is_empty());
+        }
+    }
+
+    struct MemorySearchProvider;
+
+    #[async_trait::async_trait]
+    impl ModelProvider for MemorySearchProvider {
+        fn model_id(&self) -> &str { "memory-isolation-test" }
+
+        async fn stream(&self, messages: Vec<ModelMessage>, _: Vec<ToolDefinition>) -> Result<ModelStream> {
+            let reply = if messages.iter().any(|m| m.tool_call_id.is_some()) {
+                UnifiedResponse {
+                    text: Some(messages.iter().filter_map(|m| m.content.as_deref()).collect::<Vec<_>>().join("\n")),
+                    finish_reason: Some("stop".into()),
+                    ..Default::default()
+                }
+            } else {
+                UnifiedResponse {
+                    tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                        tool_call_index: Some(0), id: Some("search_test".into()),
+                        name: Some("memory_search".into()), arguments: Some("{}".into()),
+                        arguments_is_snapshot: true,
+                    }),
+                    finish_reason: Some("tool_calls".into()),
+                    ..Default::default()
+                }
+            };
+            Ok(ModelStream::new(futures::stream::iter([Ok(reply)])))
+        }
+    }
+
+    #[tokio::test]
+    async fn topic_memories_are_scoped_in_instructions_and_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(BifangRuntime::open(dir.path()).unwrap()
+            .with_override_provider(|| Box::new(MemorySearchProvider)));
+        for (scope, marker) in [(Some("topic-a"), "PRIVATE_A"), (Some("topic-b"), "PRIVATE_B"),
+                                (Some(""), "SHARED_SETTING"), (None, "UNKNOWN_ORIGIN")] {
+            runtime.save_memory(None, "偏好".into(), marker.into(), "same display title".into(),
+                scope.map(str::to_owned)).unwrap();
+        }
+        assert_eq!(runtime.list_memories().unwrap().len(), 4);
+        let mut seq = 0;
+        for (topic, own, other) in [("topic-a", "PRIVATE_A", "PRIVATE_B"), ("topic-b", "PRIVATE_B", "PRIVATE_A")] {
+            runtime.send_message(topic.into(), "查记忆".into()).await.unwrap();
+            let output = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    for item in runtime.next_events(seq, 500).await {
+                        seq = item.seq;
+                        if let NativeEvent::TurnFinished { status, text, .. } = item.event {
+                            assert_eq!(status, "completed");
+                            return text;
+                        }
+                    }
+                }
+            }).await.unwrap();
+            // Both system instructions and the search result contain each visible marker.
+            for marker in [own, "SHARED_SETTING"] {
+                assert_eq!(output.matches(marker).count(), 2, "{output}");
+            }
+            assert!(!output.contains(other));
+            assert!(!output.contains("UNKNOWN_ORIGIN"));
+        }
     }
 
     struct ToolCallingProvider {
@@ -1289,6 +1377,9 @@ mod tests {
             _timeout: Duration,
         ) -> Result<serde_json::Value> {
             assert_eq!(device_id, "mac-office");
+            if command["cmd"] == "get_workspace_info" {
+                return Ok(serde_json::json!({"resp":"workspace_info","capabilities":["host_stream_v1"]}));
+            }
             assert_eq!(command["cmd"], "read_stream");
             assert_eq!(command["stream_id"], "sess-ios");
             Ok(serde_json::json!({
@@ -1592,7 +1683,7 @@ mod tests {
                 online: true,
                 compatible: true,
                 awareness_enabled: true,
-                host_stream_supported: true,
+                presence_unknown: false,
                 summary: "在线".into(),
             }])
             .await;
@@ -1638,7 +1729,7 @@ mod tests {
                 online: false,
                 compatible: true,
                 awareness_enabled: true,
-                host_stream_supported: true,
+                presence_unknown: false,
                 summary: "离线".into(),
             }])
             .await;

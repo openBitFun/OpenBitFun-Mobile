@@ -3,6 +3,10 @@
 
 use nsh_core::prelude::*;
 
+#[cfg(target_os = "ios")]
+#[path = "ios/reminders.rs"]
+mod reminders;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod config;
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,6 +29,7 @@ fn native(registry: &mut Registry) {
         .module::<ModelSettings>()
         .module::<Agent>()
         .module::<Memory>()
+        .module::<Reminders>()
         .module::<Auth>()
         .module::<Devices>()
         .module::<Im>();
@@ -347,10 +352,11 @@ impl Memory {
         text: String,
         source: String,
         id: Option<String>,
+        conversation_id: Option<String>,
     ) -> Result<String, String> {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (scope, text, source, id);
+            let _ = (scope, text, source, id, conversation_id);
             return Err("web_unsupported".to_string());
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -358,7 +364,7 @@ impl Memory {
             let rt = bridge::runtime()?;
             bridge::run_on_tokio(async move {
                 let item = rt
-                    .save_memory(id, scope, text, source)
+                    .save_memory(id, scope, text, source, conversation_id)
                     .map_err(|e| e.to_string())?;
                 serde_json::to_string(&item).map_err(|e| e.to_string())
             })
@@ -519,7 +525,7 @@ impl Devices {
         }
     }
 
-    /// Returns cached projected remote sessions as JSON array (`ProjectedRemoteSession[]`).
+    /// Reads requested remote session titles on demand as JSON array (`ProjectedRemoteSession[]`).
     pub async fn list_sessions(device_id: Option<String>) -> Result<String, String> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -530,14 +536,14 @@ impl Devices {
         {
             let rt = bridge::runtime()?;
             bridge::run_on_tokio(async move {
-                let sessions = rt.remote().list_cached_sessions(device_id.as_deref()).await;
+                let sessions = rt.remote().list_sessions(device_id.as_deref()).await.map_err(|e| e.to_string())?;
                 serde_json::to_string(&sessions).map_err(|e| e.to_string())
             })
             .await
         }
     }
 
-    /// Fetches live device list and `@host/catalog` session summaries from online hosts over E2EE Relay. Returns `{ devices, sessions }`.
+    /// Fetches account devices and their presence. Returns `{ devices, sessions }`.
     pub async fn refresh() -> Result<String, String> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -547,14 +553,14 @@ impl Devices {
         {
             let rt = bridge::runtime()?;
             bridge::run_on_tokio(async move {
-                let (devices, sessions) = rt
+                let devices = rt
                     .remote()
-                    .refresh_devices_and_sessions()
+                    .refresh_devices()
                     .await
                     .map_err(|e| e.to_string())?;
                 serde_json::to_string(&serde_json::json!({
                     "devices": devices,
-                    "sessions": sessions,
+                    "sessions": [],
                 }))
                 .map_err(|e| e.to_string())
             })
@@ -761,5 +767,31 @@ impl Im {
             })
             .await
         }
+    }
+}
+
+/// One-time notifications scheduled on this phone.
+#[module]
+pub struct Reminders;
+
+#[module]
+impl Reminders {
+    /// Reads pending Bifang reminders from the system notification center.
+    pub async fn pending() -> Result<String, String> {
+        #[cfg(target_os = "ios")]
+        {
+            let items = reminders::pending().await.map_err(|err| err.to_string())?;
+            return serde_json::to_string(&items).map_err(|err| err.to_string());
+        }
+        #[cfg(not(target_os = "ios"))]
+        Err("当前设备暂不支持本机提醒".into())
+    }
+
+    /// Removes one pending Bifang reminder by its system request identifier.
+    pub fn cancel(id: String) -> Result<(), String> {
+        #[cfg(target_os = "ios")]
+        { reminders::cancel(&id).map_err(|err| err.to_string()) }
+        #[cfg(not(target_os = "ios"))]
+        { let _ = id; Err("当前设备暂不支持本机提醒".into()) }
     }
 }

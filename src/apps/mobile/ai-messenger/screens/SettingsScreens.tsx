@@ -1,9 +1,11 @@
-import { effect, keyboardFrame, openUrl, Scroll, signal, View } from "nsh";
+import { DeviceSessions } from "../components/DeviceSessions";
+import { accountSignIn } from "./accountSignIn";
+import { keyboardFrame, Scroll, signal, View } from "nsh";
 import { Input } from "nsh/base";
 import {
-  appState, authState, beginRelaySignIn, bifangColor, bifangFinish, cancelActiveLogin,
+  appState, authState, deviceListStatus, bifangColor, bifangFinish,
   checkModelConnection, clearLocalChatCache, clearModelApiKey, dispatch, hapticSelection,
-  hapticSuccess, modelConfig, notificationPrefs, pendingLogin, pollActiveLogin,
+  hapticSuccess, modelConfig, notificationPrefs, pendingLogin,
   refreshAccountDevices, saveModelSettings, setBifangColor, setBifangFinish, signOutAccount,
   toggleDeviceAwareness, toggleNotificationPref, updateRelayUrl, wardrobeBounce
 } from "../store";
@@ -43,44 +45,7 @@ export function SettingsAccountScreen() {
   const devices = () => appState().devices;
   const showServer = signal(false);
   const relayUrlDraft = signal(auth().relayUrl);
-  const busy = signal(false);
-  const feedback = signal<{ ok: boolean; text: string } | null>(null);
-
-  effect(() => {
-    const active = pendingLogin();
-    if (!active) return;
-    const timer = setInterval(() => {
-      void pollActiveLogin().then(res => {
-        if (res.completed) {
-          hapticSuccess();
-          feedback.set({ ok: true, text: res.message ?? "登录成功" });
-        } else if (res.status !== "pending") {
-          feedback.set({ ok: false, text: res.message ?? "登录未完成" });
-        }
-      }).catch(err => feedback.set({ ok: false, text: String(err) }));
-    }, Math.max(2000, active.intervalSeconds * 1000));
-    return () => clearInterval(timer);
-  });
-
-  async function startSignIn() {
-    if (busy()) return;
-    busy.set(true);
-    feedback.set(null);
-    try {
-      const started = await beginRelaySignIn(relayUrlDraft().trim() || undefined);
-      feedback.set({
-        ok: true,
-        text: started.userCode
-          ? `请在浏览器输入验证码 ${started.userCode} 完成登录`
-          : "请在浏览器使用 GitHub 或邮箱完成登录",
-      });
-      if (started.verificationUrl) void openUrl(started.verificationUrl).catch(() => {});
-    } catch (error) {
-      feedback.set({ ok: false, text: "暂时连不上登录服务：" + String(error) });
-    } finally {
-      busy.set(false);
-    }
-  }
+  const { busy, feedback, startSignIn, openPage, check, cancel } = accountSignIn(relayUrlDraft);
 
   async function saveServer() {
     if (busy()) return;
@@ -104,7 +69,7 @@ export function SettingsAccountScreen() {
     try {
       await refreshAccountDevices();
       hapticSuccess();
-      feedback.set({ ok: true, text: "已刷新在线电脑列表" });
+      feedback.set({ ok: true, text: "已刷新电脑列表" });
     } catch (error) {
       feedback.set({ ok: false, text: "刷新失败：" + String(error) });
     } finally {
@@ -133,29 +98,33 @@ export function SettingsAccountScreen() {
           <Copy bold size={18}>{auth().signedIn ? (auth().login ?? "OpenBitFun 用户") : "尚未登录"}</Copy>
           <Copy size={13} muted>
             {auth().signedIn
-              ? (auth().connectionState === "connected" ? "已连接，电脑进度实时同步" : auth().connectionState === "connecting" ? "正在连接…" : "暂未连接")
+              ? "已登录"
               : "支持 GitHub 或邮箱验证码，与电脑端保持一致即可自动同步"}
           </Copy>
         </View>
 
+        {auth().requiresDeviceAuthorization && !pendingLogin() ? <View class="gap-2">
+          <Copy size={13} muted>重新授权后，即可查看同一账号下的新版 OpenBitFun 电脑。</Copy>
+          <Action title="重新授权" onPress={() => void startSignIn()}/>
+        </View> : null}
         {auth().retiredEndpointWarning ? <View class="rounded-xl bg-obf-warning px-3.5 py-2.5">
           <Copy size={12} class="text-obf-warning-ink">{auth().retiredEndpointWarning}</Copy>
         </View> : null}
 
         {pendingLogin() ? <View class="rounded-2xl bg-secondary p-4 gap-3">
-          <Copy size={13} bold>等待浏览器完成登录</Copy>
+          <Copy size={13} bold>等待完成登录</Copy>
           {pendingLogin()!.userCode ? <Copy size={22} bold>{pendingLogin()!.userCode}</Copy> : null}
-          {pendingLogin()!.verificationUrl ? <View role="button" focusable
-            onPress={() => void openUrl(pendingLogin()!.verificationUrl!).catch(() => {})}
+          <View role="button" focusable
+            onPress={() => void openPage()}
             class="self-start py-0.5 active:opacity-60">
             <Copy size={13} bold>重新打开登录页 ›</Copy>
-          </View> : null}
+          </View>
           <View class="flex-row gap-2">
-            <View role="button" focusable onPress={() => void pollActiveLogin()}
+            <View role="button" focusable onPress={() => void check()}
               class="flex-1 h-11 items-center justify-center rounded-[14px] bg-primary px-3 active:opacity-85">
               <Copy size={13} bold class="text-primary-foreground">已完成登录</Copy>
             </View>
-            <View role="button" focusable onPress={cancelActiveLogin}
+            <View role="button" focusable onPress={cancel}
               class="h-11 items-center justify-center rounded-[14px] bg-background px-4 active:opacity-70">
               <Copy size={13}>取消</Copy>
             </View>
@@ -183,26 +152,27 @@ export function SettingsAccountScreen() {
       <View class="border-b border-border">
         <View class="px-4 pt-4 pb-2 flex-row items-center justify-between">
           <Copy size={13} bold muted>已连接电脑</Copy>
-          <Copy size={12} muted>{devices().length} 台</Copy>
+          <Copy size={12} muted>{auth().signedIn && deviceListStatus() !== "ready" ? "" : devices().length + " 台"}</Copy>
         </View>
         {!auth().signedIn ? <View class="px-4 pb-5 pt-1">
           <Copy size={13} muted>登录账号后，在线的 Mac、Windows 或 Linux 电脑会自动显示在这里。</Copy>
-        </View> : !devices().length ? <View class="px-4 pb-5 pt-1">
-          <Copy size={13} muted>暂未发现其他已登录电脑，请在电脑上登录同一账号后点击刷新。</Copy>
+        </View> : auth().requiresDeviceAuthorization ? <View class="px-4 pb-5 pt-1"><Copy size={13} muted>授权后显示电脑列表。</Copy></View> : !devices().length ? <View class="px-4 pb-5 pt-1">
+          <Copy size={13} muted>{deviceListStatus() === "failed" ? "暂时无法读取电脑列表，请点刷新重试。" : deviceListStatus() === "loading" ? "正在查找电脑…" : "暂未发现关联的电脑。在桌面端或 CLI 登录同一账号后，点刷新查看。"}</Copy>
         </View> : devices().map(dev =>
           <View class="px-4 py-3.5 border-t border-border flex-row items-center justify-between gap-3">
             <View class="min-w-0 flex-1 gap-0.5">
               <View class="flex-row items-center gap-2">
                 <Copy bold size={15}>{dev.name}</Copy>
-                <Copy size={11} muted>{dev.online ? "在线" : "离线"}</Copy>
+                <Copy size={11} muted>{dev.presenceUnknown ? "状态待确认" : dev.online ? "在线" : "离线"}</Copy>
               </View>
               <Copy size={12} muted>{dev.platform} · {dev.summary}</Copy>
+              {dev.online && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id}/> : null}
             </View>
             <View role="switch" focusable accessibilityState={{ checked: dev.awarenessEnabled !== false }}
               onPress={() => { hapticSelection(); void toggleDeviceAwareness(dev.id, dev.awarenessEnabled === false); }}
               class={`rounded-lg px-3 py-1.5 ${dev.awarenessEnabled !== false ? "bg-primary" : "bg-secondary"}`}>
               <Copy size={12} bold class={dev.awarenessEnabled !== false ? "text-primary-foreground" : "text-muted-foreground"}>
-                {dev.awarenessEnabled !== false ? "同步中" : "已暂停"}
+                {dev.awarenessEnabled !== false ? "感知已开启" : "已暂停"}
               </Copy>
             </View>
           </View>)}
@@ -424,6 +394,7 @@ export function SettingsMemoryScreen() {
     const targetScope = scopeFilter() === "全部" ? "偏好" : scopeFilter();
     dispatch({
       type: "add_memory",
+      conversationId: null,
       id: "mem-" + Date.now(),
       scope: targetScope as MemoryItem["scope"],
       text,
@@ -467,7 +438,7 @@ export function SettingsMemoryScreen() {
     <View class="border-t border-border px-4 py-2.5 flex-row items-center gap-2">
       <View class="min-w-0 flex-1">
         <Input value={draft()} onChange={({ value }) => draft.set(value)} onSubmit={addMemory}
-          placeholder="添加一条偏好或备忘…" class="min-h-10 rounded-xl bg-secondary px-3.5 text-foreground"/>
+          placeholder="添加各专题都可使用的记忆…" class="min-h-10 rounded-xl bg-secondary px-3.5 text-foreground"/>
       </View>
       <View role="button" focusable disabled={!draft().trim()} onPress={addMemory}
         class="h-10 items-center justify-center rounded-xl bg-primary px-4 disabled:opacity-40 active:opacity-85">

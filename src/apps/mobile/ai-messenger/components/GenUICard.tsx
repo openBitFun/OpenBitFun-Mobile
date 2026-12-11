@@ -46,6 +46,7 @@ export function GenUICard(p: {
       const text = action.payload.text || action.label;
       dispatch({
         type: "add_memory",
+        conversationId: p.conversationId,
         id: "mem-genui-" + p.cardId + "-" + action.id,
         scope,
         text,

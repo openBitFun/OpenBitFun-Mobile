@@ -7,3 +7,4 @@ pub mod host_stream;
 pub mod im;
 pub mod manager;
 pub mod realtime;
+pub mod link;

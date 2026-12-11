@@ -61,6 +61,7 @@ export const focusedCardId = signal<string>("");
 export const hopPulse = signal<number>(0);
 
 export const modelConfig = signal<PublicModelConfig>(defaultPublicModelConfig);
+export const deviceListStatus = signal<"loading" | "ready" | "failed">("loading");
 export const authState = signal<PublicAuthState>(defaultPublicAuthState);
 export const pendingLogin = signal<AuthStartResponse | null>(null);
 export const activeTurnId = signal<string | null>(null);
@@ -103,6 +104,9 @@ async function initNativeRuntime() {
     ]);
     modelConfig.set(cfg);
     authState.set(auth);
+    if (!auth.signedIn || auth.requiresDeviceAuthorization) {
+      dispatch({ type: "sync_remote_devices", devices: [], sessions: [], now: Date.now() });
+    }
     if (memories.length) {
       dispatch({ type: "sync_memories", memories });
     }
@@ -151,7 +155,7 @@ function handleNativeEvent(ev: NativeEvent) {
       dispatch({ type: "stream_text_delta", messageId: ev.message_id, delta: ev.delta });
       return;
     case "thinking_delta":
-      dispatch({ type: "stream_thinking_delta", messageId: ev.message_id, delta: ev.delta });
+      // Reasoning deltas never enter the chat view or its local archive.
       return;
     case "tool_started": {
       const msgId = turnMessages.get(ev.turn_id);
@@ -271,8 +275,12 @@ function handleNativeEvent(ev: NativeEvent) {
         }
       }
       return;
+    case "device_list_unavailable":
+      if (authState().signedIn) deviceListStatus.set("failed");
+      return;
     case "devices_updated":
       if (authState().signedIn) {
+        deviceListStatus.set("ready");
         dispatch({
           type: "sync_remote_devices",
           devices: ev.devices.map(toConnectedDevice),
@@ -322,14 +330,14 @@ export function dispatch(action: Action) {
   appState.set(next);
 
   if (action.type === "add_memory") {
-    void saveNativeMemory({ id: action.id, scope: action.scope, text: action.text, source: action.source }).catch(() => {});
+    void saveNativeMemory({ id: action.id, scope: action.scope, text: action.text, source: action.source }, action.conversationId ?? "").catch(() => runtimeNotice.set("记忆未能保存到助理，请重新添加。"));
   } else if (action.type === "forget_memory") {
     void forgetNativeMemory(action.memoryId).catch(() => {});
   } else if (action.type === "decide_memory_proposal" && action.decision === "accept") {
     const msg = previous.messages.find(m => m.id === action.messageId);
     const prop = msg?.memoryProposal;
     if (prop) {
-      void saveNativeMemory({ id: prop.id, scope: prop.scope, text: prop.text, source: prop.source }).catch(() => {});
+      void saveNativeMemory({ id: prop.id, scope: prop.scope, text: prop.text, source: prop.source }, msg.conversationId).catch(() => runtimeNotice.set("记忆未能保存到助理，请重新添加。"));
     }
   }
 }
@@ -397,12 +405,24 @@ export async function beginRelaySignIn(relayUrl?: string): Promise<AuthStartResp
   return started;
 }
 
+let activePoll: { transactionId: string; result: Promise<AuthPollResponse> } | null = null;
+
 export async function pollActiveLogin(): Promise<AuthPollResponse> {
   const current = pendingLogin();
-  if (!current) {
-    return { status: "idle", completed: false, message: "当前没有进行中的登录请求" };
+  if (!current) return { status: "idle", completed: false };
+  if (activePoll?.transactionId === current.transactionId) return activePoll.result;
+  const result = finishLoginPoll(current);
+  activePoll = { transactionId: current.transactionId, result };
+  try {
+    return await result;
+  } finally {
+    if (activePoll?.result === result) activePoll = null;
   }
+}
+
+async function finishLoginPoll(current: AuthStartResponse): Promise<AuthPollResponse> {
   const polled = await pollRelayLogin(current.transactionId, current.transactionSecret);
+  if (pendingLogin()?.transactionId !== current.transactionId) return { status: "idle", completed: false };
   if (polled.completed) {
     pendingLogin.set(null);
     const refreshedAuth = await restoreAuth().catch(() => authState());
@@ -428,6 +448,7 @@ export async function updateRelayUrl(relayUrl: string): Promise<PublicAuthState>
 export async function signOutAccount(): Promise<PublicAuthState> {
   pendingLogin.set(null);
   const updated = await signOutRelay();
+  deviceListStatus.set("loading");
   authState.set(updated);
   dispatch({ type: "sync_remote_devices", devices: [], sessions: [], now: Date.now() });
   if (!modelConfig().ready) {
@@ -437,8 +458,17 @@ export async function signOutAccount(): Promise<PublicAuthState> {
 }
 
 export async function refreshAccountDevices(): Promise<void> {
-  const { devices, sessions } = await refreshRemoteDevices();
-  dispatch({ type: "sync_remote_devices", devices, sessions, now: Date.now() });
+  const account = authState().userId;
+  deviceListStatus.set("loading");
+  try {
+    const { devices, sessions } = await refreshRemoteDevices();
+    if (!authState().signedIn || authState().userId !== account) return;
+    dispatch({ type: "sync_remote_devices", devices, sessions, now: Date.now() });
+    deviceListStatus.set("ready");
+  } catch (error) {
+    if (authState().userId === account) deviceListStatus.set("failed");
+    throw error;
+  }
 }
 
 export async function toggleDeviceAwareness(deviceId: string, enabled: boolean): Promise<void> {

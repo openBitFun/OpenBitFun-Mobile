@@ -1,9 +1,7 @@
 import { View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
-import { isAvailable } from "nsh/mobile";
 import { navigation, type Route } from "./navigation";
 import { Home } from "./screens/Home";
-import { TopicsScreen } from "./screens/Topics";
 import {
   SettingsAccountScreen,
   SettingsMemoryScreen,
@@ -22,8 +20,6 @@ import { Copy } from "./components/Primitives";
 
 function Page(p: { route: Route }) {
   switch (p.route.name) {
-    case "home": return <Home/>;
-    case "topics": return <TopicsScreen/>;
     case "settings_account": return <SettingsAccountScreen/>;
     case "settings_model": return <SettingsModelScreen/>;
     case "settings_memory": return <SettingsMemoryScreen/>;
@@ -49,10 +45,9 @@ export default function AppShell() {
       <Copy size={14} muted>正在启动 OpenBitFun…</Copy>
     </View> : needsWelcome() ? <WelcomeScreen/> : <NavStack state={navigation} style={{ flex: 1 }}>
       {(route) => {
-        const bleedTop = route.name === "home";
-        const padBottom = route.name !== "home" || !isAvailable;
+        if (route.name === "home") return <NavPage headerVisible={false}><Home/></NavPage>;
         return <NavPage headerVisible={false}>
-          <View class={`flex-1 bg-background ${bleedTop ? "" : "pt-[env(safe-area-inset-top)]"} ${padBottom ? "pb-[env(safe-area-inset-bottom)]" : ""}`}>
+          <View class="flex-1 bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
             <Page route={route}/>
           </View>
         </NavPage>;

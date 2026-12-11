@@ -60,13 +60,14 @@ export interface PublicAuthState {
   login?: string | null;
   deviceId?: string | null;
   deviceName?: string | null;
+  requiresDeviceAuthorization?: boolean;
   retiredEndpointWarning?: string | null;
 }
 
 export interface AuthStartResponse {
   transactionId: string;
   transactionSecret: string;
-  verificationUrl?: string | null;
+  verificationUrl: string;
   userCode?: string | null;
   intervalSeconds: number;
   expiresInSeconds: number;
@@ -81,11 +82,12 @@ export interface AuthPollResponse {
 export interface PublicConnectedDevice {
   id: string;
   name: string;
-  platform: "macOS" | "Linux" | "Windows";
+  platform: "macOS" | "Linux" | "Windows" | "电脑";
   online: boolean;
+  presenceUnknown?: boolean;
   compatible: boolean;
   awarenessEnabled: boolean;
-  hostStreamSupported: boolean;
+
   summary: string;
 }
 
@@ -201,6 +203,7 @@ export type NativeEvent =
       login?: string | null;
       connection_state: string;
     }
+  | { type: "device_list_unavailable" }
   | {
       type: "devices_updated";
       devices: PublicConnectedDevice[];
@@ -263,9 +266,10 @@ export function toConnectedDevice(d: PublicConnectedDevice): ConnectedDevice {
     name: d.name,
     platform: d.platform,
     online: d.online,
+    presenceUnknown: d.presenceUnknown,
     summary: d.summary,
     awarenessEnabled: d.awarenessEnabled,
-    hostStreamSupported: d.hostStreamSupported,
+
     compatible: d.compatible,
   };
 }
@@ -306,6 +310,11 @@ export async function saveRelayUrl(relayUrl: string): Promise<PublicAuthState> {
 export async function signOutRelay(): Promise<PublicAuthState> {
   const raw = await Auth.signOut();
   return JSON.parse(raw) as PublicAuthState;
+}
+
+export async function listComputerSessions(deviceId: string): Promise<RemoteSession[]> {
+  const raw = await Devices.listSessions(deviceId);
+  return (JSON.parse(raw) as ProjectedRemoteSession[]).map(toRemoteSession);
 }
 
 export async function refreshRemoteDevices(): Promise<{
@@ -420,8 +429,8 @@ export async function listNativeMemories(): Promise<MemoryItem[]> {
   return rows.map(row => ({ id: row.id, scope: row.scope, text: row.text, source: row.source }));
 }
 
-export async function saveNativeMemory(item: MemoryItem): Promise<void> {
-  await Memory.save(item.scope, item.text, item.source, item.id);
+export async function saveNativeMemory(item: MemoryItem, conversationId: string): Promise<void> {
+  await Memory.save(item.scope, item.text, item.source, item.id, conversationId);
 }
 
 export async function forgetNativeMemory(memoryId: string): Promise<void> {

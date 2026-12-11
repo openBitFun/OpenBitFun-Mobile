@@ -39,12 +39,11 @@ export type Action =
   | { type: "set_connected_online"; online: boolean; now: number }
   | { type: "toggle_routine"; routineId: string }
   | { type: "forget_memory"; memoryId: string }
-  | { type: "add_memory"; id: string; scope: MemoryItem["scope"]; text: string; source: string }
+  | { type: "add_memory"; conversationId: string | null; id: string; scope: MemoryItem["scope"]; text: string; source: string }
   | { type: "complete"; taskId: string; artifactId: string; title: string; body: string; messageId: string; now: number }
   | { type: "mark_read"; conversationId: string }
   | { type: "stream_start"; conversationId: string; turnId: string; messageId: string; now: number }
   | { type: "stream_text_delta"; messageId: string; delta: string }
-  | { type: "stream_thinking_delta"; messageId: string; delta: string }
   | { type: "stream_tool_note"; messageId: string; note?: string }
   | { type: "stream_finish"; messageId: string; status: "completed" | "cancelled" | "failed" | "unknown"; text: string; error?: string }
   | { type: "propose_memory"; conversationId: string; proposalId: string; scope: MemoryItem["scope"]; text: string; source: string; now: number }
@@ -652,19 +651,6 @@ export function reduce(state: State, action: Action): State {
         ),
       };
     }
-    case "stream_thinking_delta": {
-      if (!action.delta) return state;
-      const target = state.messages.find(item => item.id === action.messageId);
-      if (!target) return state;
-      return {
-        ...state,
-        messages: state.messages.map(item =>
-          item.id === action.messageId
-            ? { ...item, thinking: (item.thinking ?? "") + action.delta, streaming: true }
-            : item
-        ),
-      };
-    }
     case "stream_tool_note": {
       const target = state.messages.find(item => item.id === action.messageId);
       if (!target) return state;
@@ -878,7 +864,7 @@ export function reduce(state: State, action: Action): State {
         id,
         conversationId: action.conversationId,
         authorId: "bifang",
-        text: `需要你确认一次远端设备操作：${action.resource}`,
+        text: action.toolName === "schedule_reminder" ? "请确认本机提醒" : `需要你确认一次远端设备操作：${action.resource}`,
         createdAt: action.now,
         kind: "live_approval",
         turnId: action.turnId,
@@ -968,6 +954,7 @@ export function reduce(state: State, action: Action): State {
                   subtitle: `@${action.peerLogin} · 站内单聊`,
                   isLiveIm: true,
                   peerUserId: action.peerUserId,
+                  peerLogin: action.peerLogin,
                   unreadCount: Math.max(c.unreadCount, action.unreadCount),
                   lastServerSeq: Math.max(c.lastServerSeq ?? 0, action.lastServerSeq),
                 }
@@ -986,6 +973,7 @@ export function reduce(state: State, action: Action): State {
         revision: 0,
         isLiveIm: true,
         peerUserId: action.peerUserId,
+        peerLogin: action.peerLogin,
         lastServerSeq: action.lastServerSeq,
       };
       return {
@@ -1192,4 +1180,16 @@ export function latestMessages(state: State, conversationId: string) {
 }
 export function taskRunHistory(state: State, task: Task) {
   return task.runIds.map(id => state.runs.find(run => run.id === id)).filter((item): item is Run => !!item);
+}
+
+// Older archives carry the login only in the formatted live-thread subtitle.
+export function resolveDraftRecipient(conversations: Conversation[], recipient: string): Conversation | undefined {
+  const name = recipient.trim();
+  if (!name) return;
+  const matches = conversations.filter(thread => {
+    if (thread.kind !== "direct" || !thread.isLiveIm || !thread.peerUserId) return false;
+    const login = thread.peerLogin ?? /^@(.+) · 站内单聊$/.exec(thread.subtitle ?? "")?.[1];
+    return thread.title === name || (login != null && (name === login || name === "@" + login));
+  });
+  return matches.length === 1 ? matches[0] : undefined;
 }

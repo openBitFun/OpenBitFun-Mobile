@@ -124,7 +124,7 @@ function readLiveSnapshot(raw: string) {
   if (!state.conversations.some(thread => thread.id === "primary" && thread.kind === "primary")) {
     throw new Error("Missing primary thread");
   }
-  return { state, appearance };
+  return { state: { ...state, remoteSessions: [] }, appearance };
 }
 
 export function liveArchive(storage: LocalStorage, report: (message: string | null) => void) {
@@ -150,7 +150,7 @@ export function liveArchive(storage: LocalStorage, report: (message: string | nu
       const current = pending;
       pending = undefined;
       try {
-        await storage.setItem(liveStorageKey, JSON.stringify({ version: 3, ...current }));
+        await storage.setItem(liveStorageKey, JSON.stringify({ version: 3, ...current, state: { ...current.state, remoteSessions: [] } }));
         report(null);
       } catch {
         report("本次更改尚未保存到本机。");

@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 pub const HOST_CATALOG_ID: &str = "@host/catalog";
-pub const HOST_STREAM_CHANGED_EVENT: &str = "host-stream-changed";
+
 pub const HOST_STREAM_UNSUPPORTED_CODE: &str = "HOST_STREAM_UNSUPPORTED";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,6 +185,15 @@ pub async fn read_stream_page(
     device_id: &str,
     req: &StreamReadRequest,
 ) -> std::result::Result<StreamPage, HostStreamError> {
+    let info = transport.invoke_device_command(
+        device_id, serde_json::json!({"cmd": "get_workspace_info"}), Duration::from_secs(15)
+    ).await.map_err(|e| HostStreamError::Other(e.to_string()))?;
+    if info["resp"] != "workspace_info" {
+        return Err(HostStreamError::Other("未能读取电脑支持的功能".into()));
+    }
+    if !info["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c == "host_stream_v1")) {
+        return Err(HostStreamError::Unsupported);
+    }
     let cmd = serde_json::json!({
         "cmd": "read_stream",
         "stream_id": req.stream_id,
@@ -226,7 +235,7 @@ pub async fn fetch_host_catalog_sessions(
             before: None,
             epoch: None,
             limit: Some(120),
-            subscribe: true,
+            subscribe: false,
         },
     )
     .await?;
@@ -268,7 +277,7 @@ pub async fn fetch_session_digest(
             before: None,
             epoch: previous_epoch,
             limit: Some(48),
-            subscribe: true,
+            subscribe: false,
         },
     )
     .await?;
@@ -327,6 +336,26 @@ pub fn project_sessions_from_catalog(
     }
 
     by_id.into_values().take(20).collect()
+}
+
+pub fn mesh_sessions(device: &str, reply: &Value) -> Result<Vec<ProjectedRemoteSession>, HostStreamError> {
+    if reply["resp"] != "session_list" || !reply["sessions"].is_array() {
+        return Err(HostStreamError::Other(reply["message"].as_str().unwrap_or("电脑返回的会话列表格式有误").into()));
+    }
+    Ok(project_sessions_from_list_response(device, reply))
+}
+
+pub fn mesh_digest(device: &str, session: &str, reply: &Value) -> Result<SessionDigest, HostStreamError> {
+    if reply["resp"] != "messages" || reply["session_id"] != session {
+        return Err(HostStreamError::Other(reply["message"].as_str().unwrap_or("电脑未返回指定会话").into()));
+    }
+    let messages = reply["messages"].as_array().ok_or_else(|| HostStreamError::Other("电脑未返回会话消息".into()))?;
+    let recent_steps: Vec<String> = messages.iter().filter(|m| matches!(m["role"].as_str(), Some("user" | "assistant")))
+        .filter_map(|m| m["content"].as_str()).map(str::trim).filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(240).collect()).collect();
+    Ok(SessionDigest { device_id: device.into(), session_id: session.into(), status: "unknown".into(),
+        epoch: 0, cursor: 0, stream_gap_detected: false, truncated: reply["has_more"].as_bool().unwrap_or(false),
+        headline: recent_steps.last().cloned().unwrap_or_else(|| "暂无消息".into()), recent_steps, awaiting_approval_summary: None })
 }
 
 fn project_sessions_from_list_response(
@@ -547,10 +576,10 @@ mod tests {
     #[tokio::test]
     async fn detects_unsupported_legacy_host_cleanly() {
         let transport = MockTransport {
-            handler: Box::new(|_, _| {
+            handler: Box::new(|_, cmd| {
+                assert_eq!(cmd["cmd"], "get_workspace_info");
                 Ok(serde_json::json!({
-                    "resp": "error",
-                    "message": "invalid RPC command: unknown variant `read_stream`"
+                    "resp": "workspace_info", "capabilities": []
                 }))
             }),
         };
@@ -564,6 +593,9 @@ mod tests {
     async fn detects_stream_event_gap_and_summarizes_turns() {
         let transport = MockTransport {
             handler: Box::new(|_, cmd| {
+                if cmd["cmd"] == "get_workspace_info" {
+                    return Ok(serde_json::json!({"resp":"workspace_info","capabilities":["host_stream_v1"]}));
+                }
                 assert_eq!(cmd["cmd"], "read_stream");
                 assert_eq!(cmd["stream_id"], "sess-1");
                 Ok(serde_json::json!({
@@ -631,5 +663,32 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].workspace_name, "OpenBitFun-Mobile");
         assert_eq!(list[0].status, "running");
+    }
+}
+
+#[cfg(test)]
+mod mesh_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_only_the_requested_session_and_visible_messages() {
+        let reply = json!({"resp":"messages","session_id":"s","has_more":true,"messages":[
+            {"role":"assistant","thinking":"private","content":"done"},
+            {"role":"tool","content":"internal"},
+            {"role":"user","content":"next"}]});
+        let digest = mesh_digest("d","s",&reply).unwrap();
+        assert_eq!(digest.recent_steps, ["done", "next"]);
+        assert!(digest.truncated);
+        assert!(mesh_digest("d","other",&reply).is_err());
+    }
+
+    #[test]
+    fn distinguishes_an_empty_catalog_from_a_refused_read() {
+        assert!(mesh_sessions("d",&json!({"resp":"session_list","sessions":[]})).unwrap().is_empty());
+        assert!(mesh_sessions("d",&json!({"resp":"error","message":"unavailable"})).is_err());
+        let rows = mesh_sessions("d",&json!({"resp":"session_list","sessions":[
+            {"session_id":"s","name":"Research","workspace_name":"Work"}]})).unwrap();
+        assert_eq!((&rows[0].id,&rows[0].device_id,&rows[0].title), (&"s".into(),&"d".into(),&"Research".into()));
     }
 }

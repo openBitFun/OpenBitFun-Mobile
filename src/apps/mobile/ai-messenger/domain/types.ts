@@ -30,8 +30,9 @@ export interface Agent {
 export interface ConnectedDevice {
   id: string;
   name: string;
-  platform: "macOS" | "Linux" | "Windows";
+  platform: "macOS" | "Linux" | "Windows" | "电脑";
   online: boolean;
+  presenceUnknown?: boolean;
   summary: string;
   awarenessEnabled?: boolean;
   hostStreamSupported?: boolean;
@@ -117,7 +118,6 @@ export interface Message {
   sessionId?: string;
   turnId?: string;
   streaming?: boolean;
-  thinking?: string;
   toolNote?: string;
   error?: string;
   deliveryStatus?: "delivered" | "queued_offline" | "failed";
@@ -142,6 +142,7 @@ export interface Conversation {
   revision: number;
   isLiveIm?: boolean;
   peerUserId?: string;
+  peerLogin?: string;
   lastServerSeq?: number;
 }
 export interface ProposalApprovalTemplate {

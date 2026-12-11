@@ -2,7 +2,8 @@ import { keyboardFrame, signal, View } from "nsh";
 import { Input } from "nsh/base";
 import { Copy } from "../components/Primitives";
 import { navigation, openChat, type OutboundDraft } from "../navigation";
-import { sendDirectImMessage } from "../store";
+import { resolveDraftRecipient } from "../domain/model";
+import { appState, authState, sendDirectImMessage } from "../store";
 
 export function OutboundPreview(p: { draft: OutboundDraft }) {
   const draft = p.draft;
@@ -15,6 +16,12 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
   async function send() {
     const body = editedBody().trim();
     if (!body || busy()) return;
+    const thread = resolveDraftRecipient(appState().conversations, draft.requestedRecipient);
+    if (!authState().signedIn || authState().userId !== draft.accountId ||
+        thread?.id !== draft.threadId || thread.peerUserId !== draft.peerUserId) {
+      error.set("账号或联系人已变更，请返回重新核对。");
+      return;
+    }
     busy.set(true);
     error.set("");
     try {
@@ -42,7 +49,7 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
     <View class="flex-1 gap-3 p-4" style={{ paddingBottom: keyboardFrame().height + 8 }}>
       <Copy size={12} muted>站内单聊 · 收件人：{draft.recipient}</Copy>
       <Copy size={20} bold>发给 {draft.recipient}</Copy>
-      <Copy size={13} muted>对方只会收到下面你确认后的正文，私聊讨论和设备记录不会外发。</Copy>
+      <Copy size={13} muted>请核对下面的正文。确认后，这段文字会发送到对方的站内会话。</Copy>
       {error() ? <Copy size={13} class="text-obf-warning-ink">{error()}</Copy> : null}
       <Input multiline testID="outbound-preview-body" accessibilityLabel="消息正文"
         placeholder="输入要发出的完整正文" defaultValue={draft.initialText}

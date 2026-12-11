@@ -193,9 +193,9 @@ struct PublishGenUiCardOutput {
 struct PrepareOutboundDraftArgs {
     /// Intended human recipient name.
     recipient: String,
-    /// Complete proposed message text for the user to inspect, edit, and manually send.
+    /// Only the recipient-facing text the user wants to share. Exclude private reasons, memories and device logs unless explicitly requested.
     body: String,
-    /// Optional private note explaining what was intentionally left out of the draft.
+    /// Optional note visible only to the user. Do not repeat sensitive details.
     #[serde(default)]
     note: Option<String>,
 }
@@ -209,7 +209,7 @@ struct PrepareOutboundDraftOutput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RemoteListDevicesArgs {
-    /// Set true to refresh live status from OpenBitFun Relay before returning.
+    /// Set true to refresh live status from the account device network before returning.
     #[serde(default)]
     refresh: bool,
 }
@@ -243,7 +243,7 @@ struct RemoteListSessionsOutput {
 struct RemoteReadSessionDigestArgs {
     /// Target computer device_id from `remote_list_devices` / `remote_list_sessions`.
     device_id: String,
-    /// Target OpenBitFun session_id to inspect via `host_stream_v1`.
+    /// Target OpenBitFun session_id to inspect.
     session_id: String,
 }
 
@@ -346,15 +346,17 @@ struct RemoteActionOutput {
     reply: serde_json::Value,
 }
 
-pub fn build_bifang_tools(env: ToolEnv) -> Result<Vec<Tool>> {
+pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Tool>> {
     let env_search = env.clone();
+    let memory_conversation = conversation_id.to_owned();
     let memory_search = Tool::new(
         "memory_search",
         "Search the user's confirmed long-term memories and personal memos by optional keyword or scope (偏好/工作/边界/备忘).",
         move |args: MemorySearchArgs, _ctx: ToolContext| {
             let store = env_search.store.clone();
+            let conversation = memory_conversation.clone();
             async move {
-                let memories = store.search_memories(args.query.as_deref(), args.scope.as_deref())?;
+                let memories = store.search_memories(&conversation, args.query.as_deref(), args.scope.as_deref())?;
                 Ok(MemorySearchOutput {
                     count: memories.len(),
                     memories,
@@ -503,15 +505,18 @@ pub fn build_bifang_tools(env: ToolEnv) -> Result<Vec<Tool>> {
         },
     )?;
 
-    let env_draft = env.clone();
+    let draft_events = env.events.clone();
+    let draft_conversation = conversation_id.to_owned();
     let prepare_outbound_draft = Tool::new(
         "prepare_outbound_draft",
         "Prepare a draft message for a human contact so the user can review, edit, and manually confirm sending. Never sends the message automatically.",
-        move |args: PrepareOutboundDraftArgs, ctx: ToolContext| {
-            let env = env_draft.clone();
+        move |args: PrepareOutboundDraftArgs, _ctx: ToolContext| {
+            let events = draft_events.clone();
+            let conversation_id = draft_conversation.clone();
             async move {
-                let conversation_id = env.conversation_id_for(&ctx);
-                env.events.push(NativeEvent::OutboundDraftPrepared {
+                anyhow::ensure!(!args.recipient.trim().is_empty() && !args.body.trim().is_empty(),
+                    "请提供收件人和草稿正文");
+                events.push(NativeEvent::OutboundDraftPrepared {
                     conversation_id,
                     recipient: args.recipient.trim().to_string(),
                     body: args.body.trim().to_string(),
@@ -540,23 +545,12 @@ pub fn build_bifang_tools(env: ToolEnv) -> Result<Vec<Tool>> {
                         devices: Vec::new(),
                     });
                 }
-                let devices = if args.refresh {
-                    remote
-                        .refresh_devices_and_sessions()
-                        .await
-                        .map(|(d, _)| d)
-                        .unwrap_or_else(|_| Vec::new())
+                anyhow::ensure!(!auth.requires_device_authorization, crate::remote::link::REAUTHORIZE);
+                let cached = remote.list_cached_devices().await;
+                let devices = if args.refresh || cached.is_empty() {
+                    remote.refresh_devices().await?
                 } else {
-                    let cached = remote.list_cached_devices().await;
-                    if cached.is_empty() {
-                        remote
-                            .refresh_devices_and_sessions()
-                            .await
-                            .map(|(d, _)| d)
-                            .unwrap_or_default()
-                    } else {
-                        cached
-                    }
+                    cached
                 };
                 Ok(RemoteListDevicesOutput {
                     signed_in: true,
@@ -570,7 +564,7 @@ pub fn build_bifang_tools(env: ToolEnv) -> Result<Vec<Tool>> {
     let env_sess = env.clone();
     let remote_list_sessions = Tool::new(
         "remote_list_sessions",
-        "Read-only: list observed OpenBitFun sessions across the user's online computers (read on demand from `@host/catalog`).",
+        "Read-only: Read session titles on demand. Use device_id when the user names a computer. Never call for a device presence question.",
         move |args: RemoteListSessionsArgs, _ctx: ToolContext| {
             let remote = env_sess.remote.clone();
             async move {
@@ -581,12 +575,13 @@ pub fn build_bifang_tools(env: ToolEnv) -> Result<Vec<Tool>> {
                         sessions: Vec::new(),
                     });
                 }
-                if args.refresh {
-                    let _ = remote.refresh_devices_and_sessions().await;
+                anyhow::ensure!(!auth.requires_device_authorization, crate::remote::link::REAUTHORIZE);
+                if args.refresh || remote.list_cached_devices().await.is_empty() {
+                    remote.refresh_devices().await?;
                 }
                 let sessions = remote
-                    .list_cached_sessions(args.device_id.as_deref())
-                    .await;
+                    .list_sessions(args.device_id.as_deref())
+                    .await?;
                 Ok(RemoteListSessionsOutput {
                     signed_in: true,
                     sessions,
@@ -598,7 +593,7 @@ pub fn build_bifang_tools(env: ToolEnv) -> Result<Vec<Tool>> {
     let env_digest = env.clone();
     let remote_read_session_digest = Tool::new(
         "remote_read_session_digest",
-        "Read-only: inspect recent progress, blockers, and pending confirmations of a remote OpenBitFun session via `host_stream_v1`.",
+        "Read-only: inspect recent progress, blockers, and pending confirmations of a remote OpenBitFun session.",
         move |args: RemoteReadSessionDigestArgs, _ctx: ToolContext| {
             let remote = env_digest.remote.clone();
             async move {
@@ -805,7 +800,23 @@ pub fn build_bifang_tools(env: ToolEnv) -> Result<Vec<Tool>> {
         },
     )?;
 
+    #[cfg(target_os = "ios")]
+    let schedule_reminder = {
+        #[derive(Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct ReminderArgs {
+            /// Exact notification text visible on the lock screen.
+            text: String,
+            /// Seconds from confirmation. Only for explicitly relative, one-time reminders.
+            delay_seconds: u32,
+        }
+        Tool::new("schedule_reminder", "Schedule one iPhone notification after a user-specified delay. Only use for a one-time relative reminder, never for recurring jobs or fetching data later. User confirms the text and delay.", |args: ReminderArgs, ctx: ToolContext| async move {
+            crate::reminders::schedule(&ctx.tool_call_id, &args.text, args.delay_seconds).await
+        })?
+    };
     Ok(vec![
+        #[cfg(target_os = "ios")]
+        schedule_reminder,
         memory_search,
         memory_propose_save,
         propose_task,

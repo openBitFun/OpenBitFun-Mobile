@@ -5,7 +5,7 @@ import { createDemoState } from "../fixtures/demo.ts";
 import { outingConversationId, outingMemoryId } from "./outings.ts";
 import { workConversationId, workQuestionId } from "./work-reply.ts";
 import { defaultWardrobe } from "./appearance.ts";
-import { personalArchive } from "./personal-storage.ts";
+import { liveArchive, personalArchive } from "./personal-storage.ts";
 
 function memoryDisk(initial: string | null = null) {
   let value = initial;
@@ -20,7 +20,7 @@ test("reopen restores the exact private and shared threads, then remembers a for
   const archive = personalArchive(disk, () => {});
   assert.equal(await archive.load(), null);
   let state = createDemoState(1000000);
-  state = reduce(state, { type: "add_memory", id: outingMemoryId, scope: "偏好", source: "我的毕方", text: "优先下午" });
+  state = reduce(state, { type: "add_memory", conversationId: null, id: outingMemoryId, scope: "偏好", source: "我的毕方", text: "优先下午" });
   state = reduce(state, { type: "start_outing", now: 1000001 });
   state = reduce(state, { type: "outing_note", text: "这周想避开人多的地方", now: 1000002 });
   state = reduce(state, { type: "share_outing", body: "小林，周六去看展吗？", now: 1000003 });
@@ -108,4 +108,15 @@ test("old snapshots keep existing content and acquire the default wardrobe until
   assert.deepEqual(await reopened.load(), { state: saved.state, appearance: look });
   await reopened.reset(initial);
   assert.deepEqual((await reopened.load())?.appearance, defaultWardrobe);
+});
+
+
+test("live device session listings are discarded on upgrade and excluded from saved snapshots", async () => {
+  const state = createDemoState(1000);
+  assert.ok(state.remoteSessions.length);
+  const disk = memoryDisk(JSON.stringify({ version: 3, state, appearance: defaultWardrobe }));
+  const archive = liveArchive(disk, () => {});
+  assert.deepEqual((await archive.load())?.state.remoteSessions, []);
+  await archive.save(state, defaultWardrobe);
+  assert.deepEqual(JSON.parse((await disk.getItem())!).state.remoteSessions, []);
 });

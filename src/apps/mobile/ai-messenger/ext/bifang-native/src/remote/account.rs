@@ -28,11 +28,65 @@ pub struct PersistedAccountMeta {
 pub struct AuthStartResponse {
     pub transaction_id: String,
     pub transaction_secret: String,
-    pub verification_url: Option<String>,
+    pub verification_url: String,
     pub user_code: Option<String>,
     pub interval_seconds: u64,
     pub expires_in_seconds: u64,
-    pub raw: serde_json::Value,
+}
+
+impl AuthStartResponse {
+    fn from_wire(value: &serde_json::Value) -> Result<Self> {
+        let transaction_id = value["transactionId"]
+            .as_str()
+            .or_else(|| value["transaction_id"].as_str())
+            .ok_or_else(|| anyhow!("missing transactionId in auth start response"))?
+            .to_string();
+        let transaction_secret = value["transactionSecret"]
+            .as_str()
+            .or_else(|| value["transaction_secret"].as_str())
+            .ok_or_else(|| anyhow!("missing transactionSecret in auth start response"))?
+            .to_string();
+        let verification_url = value["authorizationUrl"]
+            .as_str()
+            .or_else(|| value["verificationUrl"].as_str())
+            .or_else(|| value["verificationUri"].as_str())
+            .or_else(|| value["authUrl"].as_str())
+            .or_else(|| value["url"].as_str())
+            .filter(|url| !url.trim().is_empty())
+            .ok_or_else(|| anyhow!("登录服务未提供登录地址，请重试。"))?
+            .to_string();
+        let user_code = value["userCode"]
+            .as_str()
+            .or_else(|| value["user_code"].as_str())
+            .map(str::to_string);
+        let interval_seconds = value["pollIntervalSeconds"]
+            .as_u64()
+            .or_else(|| value["intervalSeconds"].as_u64())
+            .or_else(|| value["interval"].as_u64())
+            .unwrap_or(3)
+            .clamp(2, 15);
+        let expires_in_seconds = value["expiresInSeconds"]
+            .as_u64()
+            .or_else(|| value["expiresIn"].as_u64())
+            .unwrap_or(600);
+        Ok(AuthStartResponse {
+            transaction_id,
+            transaction_secret,
+            verification_url,
+            user_code,
+            interval_seconds,
+            expires_in_seconds,
+        })
+    }
+}
+
+pub fn authorized_access_token(payload: &serde_json::Value) -> Result<&str> {
+    [payload.pointer("/tokens/accessToken"), payload.get("accessToken"), payload.get("access_token")]
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .find(|token| !token.trim().is_empty())
+        .ok_or_else(|| anyhow!("登录服务未返回有效凭据，请重新登录。"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,17 +101,24 @@ pub struct AuthPollResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayDeviceEntry {
+    #[serde(alias = "device_id")]
     pub device_id: String,
+    #[serde(alias = "device_name")]
     pub device_name: String,
     #[serde(default)]
+    #[serde(alias = "device_kind")]
     pub device_kind: Option<String>,
     #[serde(default)]
+    #[serde(alias = "device_alias")]
     pub device_alias: Option<String>,
     #[serde(default)]
+    #[serde(alias = "device_model")]
     pub device_model: Option<String>,
     #[serde(default)]
+    #[serde(alias = "device_os")]
     pub device_os: Option<String>,
     #[serde(default)]
+    #[serde(alias = "device_os_version")]
     pub device_os_version: Option<String>,
     #[serde(default, rename = "client_version", alias = "clientVersion")]
     pub device_client_version: Option<String>,
@@ -68,6 +129,7 @@ pub struct RelayDeviceEntry {
     #[serde(default)]
     pub online: Option<bool>,
     #[serde(default)]
+    #[serde(alias = "last_seen_at")]
     pub last_seen_at: Option<i64>,
 }
 
@@ -94,7 +156,7 @@ impl RelayDeviceEntry {
         } else if os.contains("linux") {
             "Linux".to_string()
         } else {
-            "macOS".to_string()
+            "电脑".to_string()
         }
     }
 
@@ -110,10 +172,14 @@ impl RelayDeviceEntry {
         if self.device_id == local_device_id {
             return false;
         }
-        !matches!(
-            self.device_kind.as_deref(),
-            Some("mobile") | Some("watch")
-        )
+        match self.device_kind.as_deref().map(str::trim) {
+            Some("desktop" | "cli") => true,
+            None | Some("") => !matches!(
+                self.device_name.trim().to_ascii_lowercase().as_str(),
+                "harmonyos phone" | "harmonyos watch" | "openbitfun mobile · 毕方"
+            ),
+            _ => false,
+        }
     }
 }
 
@@ -164,6 +230,16 @@ pub fn validate_relay_base_url(relay_url: &str) -> Result<reqwest::Url> {
         url.set_query(None);
     }
     Ok(url)
+}
+
+pub fn uses_device_network(value: &str) -> bool {
+    validate_relay_base_url(value).is_ok_and(|url| url.scheme() == "https"
+        && url.host_str() == Some("remote.openbitfun.com") && url.port().is_none()
+        && LIVE_RELAY_ENDPOINT_PATHS.contains(&url.path().trim_end_matches('/')))
+}
+
+pub fn unauthorized(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status) == Some(reqwest::StatusCode::UNAUTHORIZED)
 }
 
 pub fn is_retired_official_relay(value: &str) -> bool {
@@ -220,6 +296,7 @@ impl RelayHttpClient {
     }
 
     async fn read_error(resp: reqwest::Response) -> anyhow::Error {
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED { return resp.error_for_status().unwrap_err().into(); }
         let status = resp.status();
         let body = resp.bytes().await.unwrap_or_default();
         if let Ok(err) = serde_json::from_slice::<ErrorBody>(&body) {
@@ -233,51 +310,16 @@ impl RelayHttpClient {
 
     /// Starts unified OpenBitFun login (GitHub + Email verification code) via `methods=all`.
     pub async fn start_auth(&self, relay_url: &str) -> Result<AuthStartResponse> {
-        let mut url = Self::endpoint(relay_url, "/api/auth/github/start")?;
+        let mut url = if uses_device_network(relay_url) {
+            reqwest::Url::parse(&format!("{}/auth/desktop/start", super::link::IDENTITY))?
+        } else { Self::endpoint(relay_url, "/api/auth/github/start")? };
         url.set_query(Some("methods=all"));
         let resp = self.http.post(url).send().await?;
         if !resp.status().is_success() {
             return Err(Self::read_error(resp).await);
         }
         let value: serde_json::Value = resp.json().await?;
-        let transaction_id = value["transactionId"]
-            .as_str()
-            .or_else(|| value["transaction_id"].as_str())
-            .ok_or_else(|| anyhow!("missing transactionId in auth start response"))?
-            .to_string();
-        let transaction_secret = value["transactionSecret"]
-            .as_str()
-            .or_else(|| value["transaction_secret"].as_str())
-            .ok_or_else(|| anyhow!("missing transactionSecret in auth start response"))?
-            .to_string();
-        let verification_url = value["verificationUrl"]
-            .as_str()
-            .or_else(|| value["verificationUri"].as_str())
-            .or_else(|| value["authUrl"].as_str())
-            .or_else(|| value["url"].as_str())
-            .map(str::to_string);
-        let user_code = value["userCode"]
-            .as_str()
-            .or_else(|| value["user_code"].as_str())
-            .map(str::to_string);
-        let interval_seconds = value["intervalSeconds"]
-            .as_u64()
-            .or_else(|| value["interval"].as_u64())
-            .unwrap_or(3)
-            .clamp(2, 15);
-        let expires_in_seconds = value["expiresInSeconds"]
-            .as_u64()
-            .or_else(|| value["expiresIn"].as_u64())
-            .unwrap_or(600);
-        Ok(AuthStartResponse {
-            transaction_id,
-            transaction_secret,
-            verification_url,
-            user_code,
-            interval_seconds,
-            expires_in_seconds,
-            raw: value,
-        })
+        AuthStartResponse::from_wire(&value)
     }
 
     /// Polls the unified login transaction. Returns raw authority payload containing
@@ -288,7 +330,9 @@ impl RelayHttpClient {
         transaction_id: &str,
         transaction_secret: &str,
     ) -> Result<serde_json::Value> {
-        let url = Self::endpoint(relay_url, "/api/auth/github/poll")?;
+        let url = if uses_device_network(relay_url) {
+            reqwest::Url::parse(&format!("{}/auth/desktop/poll", super::link::IDENTITY))?
+        } else { Self::endpoint(relay_url, "/api/auth/github/poll")? };
         let resp = self
             .http
             .post(url)
@@ -323,8 +367,8 @@ impl RelayHttpClient {
             "device_kind": DEVICE_KIND_MOBILE,
             "public_key": public_key_base64(device_secret),
             "request_id": Uuid::new_v4().to_string(),
-            "client_version": CLIENT_VERSION,
-            "client_protocol": CLIENT_PROTOCOL_VERSION,
+            "clientVersion": CLIENT_VERSION,
+            "clientProtocol": CLIENT_PROTOCOL_VERSION,
             "device_os": device_os,
             "device_model": device_model,
         });
@@ -398,6 +442,43 @@ fn local_device_metadata() -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_unified_login_and_legacy_responses() {
+        let mut start = serde_json::json!({
+            "transactionId": "id", "transactionSecret": "secret", "pollIntervalSeconds": 5,
+            "authorizationUrl": "https://auth.openbitfun.com/sign-in#example"
+        });
+        let parsed = AuthStartResponse::from_wire(&start).unwrap();
+        assert_eq!(parsed.verification_url, "https://auth.openbitfun.com/sign-in#example");
+        assert_eq!(parsed.interval_seconds, 5);
+        start.as_object_mut().unwrap().remove("authorizationUrl");
+        assert!(AuthStartResponse::from_wire(&start).is_err());
+        start["verificationUrl"] = "https://example.org/sign-in".into();
+        assert!(AuthStartResponse::from_wire(&start).is_ok());
+        for reply in [serde_json::json!({"tokens": {"accessToken": "token"}}),
+                      serde_json::json!({"accessToken": "token"}), serde_json::json!({"access_token": "token"})] {
+            assert_eq!(authorized_access_token(&reply).unwrap(), "token");
+        }
+        assert!(authorized_access_token(&serde_json::json!({"tokens": {}})).is_err());
+    }
+
+    #[test]
+    fn reads_device_directory_and_filters_controller_rows() {
+        let rows: Vec<RelayDeviceEntry> = serde_json::from_value(serde_json::json!([
+            {"device_id":"host","device_name":"Work","device_alias":"Office","device_os":"Darwin","device_kind":"desktop","online":true},
+            {"device_id":"cli","device_name":"Runner","device_kind":"cli","online":false},
+            {"device_id":"other","device_name":"Phone","device_kind":"mobile"},
+            {"deviceId":"self","deviceName":"My phone"},
+            {"device_id":"legacy","device_name":"Old computer"}
+        ])).unwrap();
+        let hosts: Vec<_> = rows.iter().filter(|r| r.is_host_candidate("self")).collect();
+        assert_eq!(hosts.len(), 3);
+        assert_eq!(hosts[0].display_name(), "Office");
+        assert_eq!(hosts[0].platform_label(), "macOS");
+        assert!(!hosts[1].is_online());
+        assert!(hosts[2].is_online());
+    }
 
     #[test]
     fn validates_and_normalizes_relay_urls() {

@@ -115,6 +115,7 @@ pub enum NativeEvent {
         login: Option<String>,
         connection_state: String,
     },
+    DeviceListUnavailable {},
     DevicesUpdated {
         devices: Vec<PublicConnectedDevice>,
         sessions: Vec<ProjectedRemoteSession>,
