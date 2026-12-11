@@ -13,6 +13,12 @@ Stable identity, role, capabilities, availability, policy and permission require
 ### Message
 Immutable identity and conversation sequence/revision; author; timestamp; content blocks; optional task/artifact/approval references; delivery/streaming metadata. Editing or retrying a response must not mutate another message's identity.
 
+### Goal, Commitment and Trigger (proposed)
+
+A goal identifies an ongoing outcome, its owner and its end or pause condition. A commitment records a specific promise, the party or event being awaited, its source and the next check. A trigger binds a schedule or authorized event to the work it should start. A one-off task can exist independently of all three.
+
+For a weekday briefing, each scheduled occurrence can start a task with its own runs. A retry belongs to that occurrence. Finishing the briefing leaves the goal active. Ending the goal retires its future triggers and keeps past deliveries available. The first milestone exercises schedules on an online host. Event subscriptions follow in the next milestone. [Product roadmap](PERSONAL_AGENT_ROADMAP.md)
+
 ### Task
 User-recognizable work objective with originating conversation, accountable owner, collaborators, execution requirements, preferred/effective target, lifecycle state, permission grants, current Run reference, result and timestamps.
 

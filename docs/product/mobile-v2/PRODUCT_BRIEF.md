@@ -1,5 +1,7 @@
 # OpenBitFun Mobile — Product Brief
 
+Historical v0.1 concept. For current scope and delivery priorities, see the [product specification](../../../src/apps/mobile/docs/ai-messenger/README.md) and [personal agent roadmap](../../../src/apps/mobile/docs/ai-messenger/PERSONAL_AGENT_ROADMAP.md).
+
 ## Agreed decisions
 - Product shape: Hybrid AI Messenger + Personal Assistant.
 - Agent model: persistent primary assistant, independent agent contacts and multi-agent group conversations.
