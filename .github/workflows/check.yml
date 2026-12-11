@@ -1,7 +1,7 @@
 name: Native mobile checks
 on:
   push:
-    branches: [main]
+    branches: [main, "wgq/independent-ai-mobile-product"]
   pull_request:
 permissions:
   contents: read
@@ -21,10 +21,13 @@ jobs:
       - run: pnpm run check
       - run: pnpm run harmony:genui-runtime
       - run: pnpm run harmony:genui-runtime:check
+      - run: pnpm run mobile:design-lab:check
       - run: pnpm run test:harmony
       - run: pnpm run test:miniapps
       - run: pnpm run test:brand
       - run: node --test tests/mobile-package.test.mjs
+      - run: node --experimental-strip-types --test src/apps/mobile/ai-messenger/domain/*.test.ts
+      - run: node --test src/apps/mobile/ai-messenger/theme/tokens.test.mjs
       - run: pnpm run test:browser
   android:
     runs-on: ubuntu-latest
@@ -111,3 +114,26 @@ jobs:
           name: ios-streaming-ui-test-results
           path: ${{ runner.temp }}/StreamingPresentationUITests.xcresult
           if-no-files-found: ignore
+
+  nsh-ai-messenger:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install pinned NSH CLI
+        run: curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.8.1 sh
+      - name: Add NSH to PATH
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check NSH app types
+        run: nsh check .
+        working-directory: src/apps/mobile/ai-messenger
+      - name: Run domain and token tests
+        run: |
+          node --experimental-strip-types --test domain/*.test.ts
+          node --test theme/tokens.test.mjs
+        working-directory: src/apps/mobile/ai-messenger
+      - name: Build NSH app bundle
+        run: nsh build
+        working-directory: src/apps/mobile/ai-messenger

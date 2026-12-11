@@ -39,6 +39,8 @@ import { LocalGenUIModelStore, LocalGenUIModelUpdate } from './LocalGenUIModelSt
 import { LocalGenUIImageSearch } from './LocalGenUIImageSearch';
 import { LocalGenUIModelCatalog, LocalGenUIModelChoice, LocalGenUIModelProfile } from './LocalGenUIModelCatalog';
 import { LocalGenUIBackgroundKeepAlive } from './LocalGenUIBackgroundKeepAlive';
+import { parseLocalGenUIScenario } from './LocalGenUIScenario';
+import { evaluateLocalScenarioSemantics } from './LocalGenUISemantics';
 
 /** Projection of one app for the presentation layer. */
 export interface LocalGenUIAppView {
@@ -106,6 +108,11 @@ interface LocalGenUIPendingRepair {
   appId: string;
   prompt: string;
   messageId: string;
+}
+
+interface LocalGenUIScenarioResult {
+  scenario: string;
+  error: string;
 }
 
 class TurnSink implements LocalGenUIFrameSink {
@@ -698,6 +705,16 @@ export class LocalGenUISessionController {
 
   private async runTurn(serial: number, sessionId: string, prompt: string, assistant: LocalGenUIMessage,
     target: LocalGenUIAppRecord | undefined, hostPrompt: boolean, modelId: string, editBase: string = ''): Promise<void> {
+    let selectedScenario = target && target.scenario ? target.scenario : '';
+    let providerError = '';
+    if (selectedScenario.length === 0) {
+      const selection = await this.selectScenario(serial, sessionId, prompt, target, modelId);
+      selectedScenario = selection.scenario;
+      providerError = selection.error;
+    }
+    if (selectedScenario !== 'none' && !this.contract.scenarioPacks[selectedScenario]) {
+      selectedScenario = 'general';
+    }
     const turnId = Encoding.randomId('turn');
     const owner = this.owner;
     const normalizer = new LocalGenUITurnNormalizer(turnId, this.contract.manifest.toolName, {
@@ -732,16 +749,19 @@ export class LocalGenUISessionController {
       });
     };
     handle([normalizer.started()]);
-    let providerError = '';
-    try {
-      await this.provider.streamTurn({
-        modelId,
-        system: `${this.contract.prompt}\n\nRuntime date context:\n${localGenUIDateContext()}\n\nCross-device capability context:\n${JSON.stringify(HarmonyCollaborationService.environment())}\nThe environment reports local prerequisites only, not peer discovery. A nonempty unavailable field means CrossDeviceImage cannot start on this device.`,
-        toolSchemaJson: this.contract.toolSchemaJson,
-        messages: await this.history(sessionId, prompt, hostPrompt ? undefined : target)
-      }, new TurnSink((frames: LocalProviderFrame[]): void => handle(normalizer.accept(frames))));
-    } catch (err) {
-      providerError = err instanceof Error ? err.message : String(err);
+    if (providerError.length === 0) {
+      try {
+        await this.provider.streamTurn({
+          modelId,
+          system: `${this.contract.prompt}\n\n${selectedScenario === 'none'
+            ? 'The selector chose none. Answer the user in plain text and do not call GenerativeUI.'
+            : `Selected scenario: ${selectedScenario}\n${this.contract.scenarioPacks[selectedScenario]}\n\nThe scenario is already selected. Call the ${this.contract.manifest.toolName} tool exactly once with the complete mini app.`}\n\nRuntime date context:\n${localGenUIDateContext()}\n\nCross-device capability context:\n${JSON.stringify(HarmonyCollaborationService.environment())}\nThe environment reports local prerequisites only, not peer discovery. A nonempty unavailable field means CrossDeviceImage cannot start on this device.`,
+          toolSchemaJson: this.contract.toolSchemaJson,
+          messages: await this.history(sessionId, prompt, hostPrompt ? undefined : target)
+        }, new TurnSink((frames: LocalProviderFrame[]): void => handle(normalizer.accept(frames))));
+      } catch (err) {
+        providerError = err instanceof Error ? err.message : String(err);
+      }
     }
     if (serial !== this.turnSerial) {
       providerError = RemoteI18n.t('localGenui.cancelled');
@@ -791,6 +811,9 @@ export class LocalGenUISessionController {
       RemoteLogger.info(`local genui edit merged ${committedIdentity.appId}: patch ${result.generation.source.split('\n').length} lines over base ${editBase.split('\n').length} -> ${merged.source.split('\n').length}`);
       result.generation.source = merged.source;
     }
+    // The host owns the selected pack. A model that omits the optional field
+    // must not reset an existing app to the generic scenario.
+    result.generation.scenario = selectedScenario === 'none' ? 'general' : selectedScenario;
     assistant.type = 'genui';
     assistant.appId = committedIdentity.appId;
     assistant.appTitle = result.generation.title;
@@ -815,6 +838,47 @@ export class LocalGenUISessionController {
     } else {
       await this.openApp(verified.appId);
     }
+  }
+
+  private async selectScenario(serial: number, sessionId: string, prompt: string,
+    target: LocalGenUIAppRecord | undefined, modelId: string): Promise<LocalGenUIScenarioResult> {
+    let raw = '';
+    let selecting = false;
+    let providerError = '';
+    try {
+      await this.provider.streamTurn({
+        modelId,
+        system: this.contract.scenarioSelectionPrompt,
+        toolSchemaJson: this.contract.scenarioToolSchemaJson,
+        messages: await this.history(sessionId, prompt, target)
+      }, new TurnSink((frames: LocalProviderFrame[]): void => {
+        frames.forEach((item: LocalProviderFrame): void => {
+          if (item.kind === 'tool') {
+            if (item.toolName === 'selectScenario') {
+              selecting = true;
+            }
+            if (selecting && (item.toolName.length === 0 || item.toolName === 'selectScenario')) {
+              raw += item.arguments;
+            }
+          } else if (item.kind === 'error') {
+            providerError = item.text;
+          }
+        });
+      }));
+    } catch (err) {
+      providerError = err instanceof Error ? err.message : String(err);
+    }
+    if (serial !== this.turnSerial) {
+      return { scenario: 'general', error: RemoteI18n.t('localGenui.cancelled') };
+    }
+    if (providerError.length > 0) {
+      return { scenario: 'general', error: providerError };
+    }
+    const selection = parseLocalGenUIScenario(raw);
+    if (selection.warning.length > 0) {
+      RemoteLogger.warn(`local genui scenario selection: ${selection.warning}`);
+    }
+    return { scenario: selection.scenario, error: '' };
   }
 
   private async queueRepair(record: LocalGenUIAppRecord, failedSource: string, assistant: LocalGenUIMessage): Promise<boolean> {
@@ -889,6 +953,11 @@ export class LocalGenUISessionController {
       presentation,
       requiredChecks: this.contract.requiredChecks
     });
+    const scenario = record.scenario || 'general';
+    if (scenario === 'tracker') {
+      checks.push(evaluateLocalScenarioSemantics(scenario, record.sourceContent));
+    }
+    const requiredChecks = this.requiredChecksFor(scenario);
     const verification = verificationOf(checks, this.contract.manifest, presentation, sourceHash, stateHash, new Date().toISOString());
     RemoteLogger.info(`local genui verification ${record.appId} r${record.sourceRevision}: ${checks.map((item) => `${item.name}=${item.result}`).join(',')}`);
     checks.filter((item) => item.result !== 'passed').forEach((item) => RemoteLogger.info(`local genui check ${item.name}: ${item.detail}`));
@@ -897,7 +966,14 @@ export class LocalGenUISessionController {
       RemoteLogger.info(`local genui geometry: ${boundary.detail}`);
     }
     const declared: Record<string, string> = checkerProbe && checkerProbe.stateTypes ? checkerProbe.stateTypes : {};
-    return await this.owner.recordVerification(record.appId, record.sourceRevision, verification, this.contract.requiredChecks, declared);
+    return await this.owner.recordVerification(record.appId, record.sourceRevision, verification, requiredChecks, declared);
+  }
+
+  private requiredChecksFor(scenario: string): string[] {
+    if (scenario !== 'tracker' || this.contract.requiredChecks.indexOf('scenario-semantics') >= 0) {
+      return this.contract.requiredChecks.slice();
+    }
+    return this.contract.requiredChecks.concat(['scenario-semantics']);
   }
 
   private async withTimeout(promise: Promise<void>, ms: number): Promise<boolean> {

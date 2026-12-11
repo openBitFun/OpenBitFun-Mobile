@@ -1,0 +1,119 @@
+import { expect, open, test } from "nsh/test";
+
+type PreviewApp = Awaited<ReturnType<typeof open>>;
+
+async function runWithScreen(name: string, scenario: (app: PreviewApp) => Promise<void>) {
+  const app = await open("./App.tsx");
+  try {
+    await scenario(app);
+  } catch (error) {
+    console.log("Failure screen " + name, JSON.stringify({
+      texts: app.texts(),
+      composer: app.value("id:chat-message-input"),
+    }));
+    try {
+      await app.screenshot(".nsh/review/" + name + "-failed.png");
+    } catch (captureError) {
+      console.log("Screenshot unavailable", String(captureError));
+    }
+    throw error;
+  }
+}
+
+async function selectMainTab(app: PreviewApp, name: "对话" | "此刻" | "我的") {
+  if (app.shows("id:tab-" + name)) {
+    await app.press("id:tab-" + name);
+    return;
+  }
+  await app.waitFor("id:main-tab-bar");
+  const rect = app.layout("id:main-tab-bar");
+  if (!rect) throw new Error("main-tab-bar layout unavailable");
+  const idx = name === "对话" ? 0 : name === "此刻" ? 1 : 2;
+  // On iOS 26, UIKit's floating pill UITabBar handles hit-testing in its ~60% pill local coordinate width.
+  const pillWidth = rect.width * 0.60;
+  const x = Math.round(pillWidth * ((idx + 0.5) / 3));
+  const y = Math.round(rect.height * 0.35);
+  await app.press("id:main-tab-bar", { position: { x, y } });
+}
+
+test("first launch opens the clean Welcome login screen with custom Relay toggle", async () => {
+  await runWithScreen("welcome", async app => {
+    await app.waitFor("id:welcome-sign-in");
+    await app.waitFor("id:welcome-skip-login");
+    expect(app.texts()).not.toContain("小林");
+    expect(app.texts()).not.toContain("陈工");
+    expect(app.texts()).not.toContain("公司 MacBook Pro");
+    await app.screenshot(".nsh/review/01-welcome.png");
+
+    await app.press("id:welcome-relay-toggle");
+    await app.waitFor("id:welcome-relay-url");
+  });
+}, 90_000);
+
+test("skipping login enters a zero-mock 3-tab X-style workspace (对话 / 此刻 / 我的)", async () => {
+  await runWithScreen("tabs-clean", async app => {
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
+
+    await app.waitFor("id:chat-message-input");
+    expect(app.texts()).not.toContain("小林");
+    expect(app.texts()).not.toContain("陈工");
+    expect(app.texts()).not.toContain("公司 MacBook Pro");
+    await app.screenshot(".nsh/review/02-chat-empty.png");
+
+    // Switch to 此刻 tab and check segmented sub-tabs
+    await selectMainTab(app, "此刻");
+    await app.waitFor("text:待处理");
+    await app.waitFor("text:设备");
+    await app.waitFor("text:交付");
+    await app.screenshot(".nsh/review/03-now-tab.png");
+
+    await app.press("text:交付");
+    await app.waitFor("text:本机提醒");
+    expect(app.texts()).not.toContain("晨间设备与日程简报");
+
+    // Switch to 我的 tab and inspect clean 5-row menu
+    await selectMainTab(app, "我的");
+    await app.waitFor("id:me-row-account");
+    await app.waitFor("id:me-row-model");
+    await app.waitFor("id:me-row-memory");
+    await app.waitFor("id:me-row-wardrobe");
+    await app.waitFor("id:me-row-notifications");
+    await app.screenshot(".nsh/review/04-me-tab.png");
+  });
+}, 120_000);
+
+test("model settings screen saves BYO key via bifang-native without echoing plaintext", async () => {
+  await runWithScreen("settings-model", async app => {
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
+    await selectMainTab(app, "我的");
+    await app.waitFor("id:me-row-model");
+    await app.press("id:me-row-model");
+
+    await app.waitFor("id:model-api-key");
+    await app.type("id:model-api-key", "sk-test-secret-9876");
+    await app.press("id:model-save-button");
+    await app.waitFor("text:已就绪");
+    expect(app.texts()).not.toContain("sk-test-secret-9876");
+    await app.screenshot(".nsh/review/05-settings-model.png");
+
+    await app.press("id:model-mode-managed");
+    await app.waitFor("text:官方托管");
+  });
+}, 120_000);
+
+test("account settings screen exposes real Relay sign-in and custom server settings", async () => {
+  await runWithScreen("settings-account", async app => {
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
+    await selectMainTab(app, "我的");
+    await app.waitFor("id:me-row-account");
+    await app.press("id:me-row-account");
+
+    await app.waitFor("id:relay-sign-in");
+    await app.screenshot(".nsh/review/06-settings-account.png");
+    await app.press("id:account-server-toggle");
+    await app.waitFor("id:relay-url-input");
+  });
+}, 120_000);

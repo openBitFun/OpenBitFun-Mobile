@@ -24,6 +24,7 @@ Native mobile applications are product entrypoints under `src/apps/mobile`.
 | `android/` | Android app, resources, lifecycle, and adapters |
 | `ios/` | iOS app, resources, lifecycle, and adapters |
 | `harmonyos/` | HarmonyOS app, resources, lifecycle, and adapters |
+| `ai-messenger/` | Experimental standalone NSH AI Messenger product prototype; separate from the native Remote Controller |
 | `shared/` | Kotlin Multiplatform core: protocol, crypto, transport, persistence, domain, feature stores |
 | `miniapps/` | Build-time packaging and isolated document bridge for product-owned offline tools; native storage and WebView lifecycle stay in each app |
 | `design-system/` | HarmonyOS-derived mobile tokens, component contracts, deterministic preview scenarios, and the desktop comparison surface |
@@ -34,8 +35,11 @@ HarmonyOS is the visual reference implementation. Stable colors, typography,
 geometry, breakpoints, motion durations, component anatomy, and comparison
 scenarios are recorded under `design-system/`; Android and iOS consume generated
 native constants but continue to render with Compose and SwiftUI respectively.
-Do not introduce a shared cross-platform renderer or make generated files the
-source of truth.
+Do not introduce a shared cross-platform renderer into the existing Remote Controller or make generated files the
+source of truth. The isolated `ai-messenger/` directory is an explicit experimental product prototype using NSH 0.8.1
+(built-in iOS/Android/Web targets, plus HarmonyOS/OpenHarmony via `huacnlee/nsh-platform-harmonyos`);
+it must not be embedded into or replace the existing ArkUI / Compose / SwiftUI controller. Keep its product/runtime
+boundary explicit, reuse the canonical semantic tokens, and keep Cloud Runtime deferred out of v1 scope.
 
 - Change the HarmonyOS implementation and the source contract together when a
   stable visual fact changes.
@@ -48,6 +52,41 @@ source of truth.
   fixture is intentionally reviewed into the repository.
 - Keep safe areas, keyboard behavior, accessibility, navigation gestures, and
   platform presentation primitives in each native app.
+
+## Mobile UI & Copy Craft
+
+Design mobile screens as a mature native product rather than a mobile-sized web
+landing page. Every visible element must justify itself by the user's actual
+decision on that screen—never by template inertia.
+
+- **Layout & Grouping**: Avoid mechanically stretching unrelated blocks across
+  the viewport with `justify-between` or empty spacers. Group related content
+  naturally (for example, keep mascot, brand name, and concise positioning
+  together as one cohesive unit rather than floating the mascot alone at the
+  top).
+- **Semantic Corner Radius**: Do not apply full-pill (`rounded-full`) styling
+  indiscriminately. Match radius to component semantics (native `12–14pt`
+  rounded rectangles for primary buttons, inputs, and grouped controls; reserve
+  full pills for avatars, circular icon buttons, and compact status badges).
+- **Typography & Chinese Line Breaks**: Avoid Web Hero oversized marketing
+  slogans paired with long gray descriptions. Keep copy tight and natural in
+  Chinese, verify line breaks on device screenshots, and prevent awkward
+  mid-word splits or single-character orphan lines.
+- **Component Restraint**: Eliminate web-form boilerplate—no `— 或 —` horizontal
+  dividers between non-parallel paths (such as sign-in vs. local use), no
+  outlined secondary boxes where a quiet borderless text action fits better, no
+  default-blue web hyperlinks mixed into muted footnotes, and no decorative
+  cards/borders/tags without functional purpose.
+- **User-Centric Copy**: Speak in terms of what the user can do, never how the
+  app is built. Do not leak technical terms (`SDK`, `Runtime`, `Relay`, `BYO`,
+  `E2EE`, `进程内运行时`) onto primary screens or welcome copy.
+- **Progressive Disclosure**: Keep advanced settings (such as custom server
+  endpoints) tucked behind an unobtrusive secondary entry or disclosure rather
+  than exposing them on first-level surfaces.
+- **Token Fidelity & Native Ergonomics**: Reuse existing OpenBitFun semantic
+  tokens without inventing extra colors, shadows, or decorative chrome. Prefer
+  native navigation, segmented controls, touch targets, and haptics over
+  shrunk-down web patterns.
 
 ## Shared Core
 

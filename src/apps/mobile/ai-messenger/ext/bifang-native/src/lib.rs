@@ -1,0 +1,797 @@
+//! NSH native Rust module (`bifang-native`) embedding `OpenBitFun-SDK` (`obf-agent-runtime`)
+//! for OpenBitFun Mobile (Bifang).
+
+use nsh_core::prelude::*;
+
+#[cfg(target_os = "ios")]
+#[path = "ios/reminders.rs"]
+mod reminders;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod config;
+#[cfg(not(target_arch = "wasm32"))]
+mod events;
+#[cfg(not(target_arch = "wasm32"))]
+mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+mod runtime;
+#[cfg(not(target_arch = "wasm32"))]
+mod secret_store;
+#[cfg(not(target_arch = "wasm32"))]
+mod storage;
+#[cfg(not(target_arch = "wasm32"))]
+mod tools;
+
+/// What `bifang-native` exports to TSX (`import { Agent, Auth, Devices, Im, Memory, ModelSettings } from "bifang-native"`).
+#[native_module("bifang-native")]
+fn native(registry: &mut Registry) {
+    registry
+        .module::<ModelSettings>()
+        .module::<Agent>()
+        .module::<Memory>()
+        .module::<Reminders>()
+        .module::<Auth>()
+        .module::<Devices>()
+        .module::<Im>();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod bridge {
+    use crate::runtime::BifangRuntime;
+    use std::path::PathBuf;
+    use std::sync::{Arc, OnceLock};
+
+    static TOKIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    static RUNTIME: OnceLock<Result<Arc<BifangRuntime>, String>> = OnceLock::new();
+
+    fn tokio_rt() -> &'static tokio::runtime::Runtime {
+        TOKIO_RT.get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .thread_name("bifang-agent-rt")
+                .build()
+                .expect("failed to start bifang tokio runtime")
+        })
+    }
+
+    fn resolve_app_data_dir() -> PathBuf {
+        if let Some(dir) = nsh_core::element::data_dir() {
+            return dir.join("bifang-core");
+        }
+        std::env::temp_dir().join("openbitfun-bifang-core")
+    }
+
+    pub fn runtime() -> Result<Arc<BifangRuntime>, String> {
+        RUNTIME
+            .get_or_init(|| {
+                let dir = resolve_app_data_dir();
+                BifangRuntime::open(dir)
+                    .map(Arc::new)
+                    .map_err(|e| format!("init bifang runtime failed: {e}"))
+            })
+            .clone()
+    }
+
+    /// Runs an async future on the dedicated Tokio runtime and awaits its result from NSH's executor.
+    pub async fn run_on_tokio<F, T>(fut: F) -> Result<T, String>
+    where
+        F: std::future::Future<Output = Result<T, String>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio_rt().spawn(async move {
+            let result = fut.await;
+            let _ = tx.send(result);
+        });
+        rx.await.map_err(|_| "runtime task aborted".to_string())?
+    }
+}
+
+/// Model & provider configuration (BYO + OpenBitFun Managed proxy). Secrets never leave Rust in plaintext.
+#[module]
+pub struct ModelSettings;
+
+#[module]
+impl ModelSettings {
+    /// Returns the public, masked model configuration as JSON.
+    pub async fn get_config() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err("web_unsupported: on-device native agent runtime requires iOS/Android/desktop".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let cfg = rt.get_model_config().map_err(|e| e.to_string())?;
+                serde_json::to_string(&cfg).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Saves model configuration JSON (`SaveModelSettingsInput`) and stores secrets safely. Returns updated public config JSON.
+    pub async fn save_config(config_json: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = config_json;
+            return Err("web_unsupported: native model settings require mobile/desktop runtime".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let input: config::SaveModelSettingsInput =
+                    serde_json::from_str(&config_json).map_err(|e| format!("配置格式错误：{e}"))?;
+                let cfg = rt.save_model_config(input).map_err(|e| e.to_string())?;
+                serde_json::to_string(&cfg).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Removes the stored BYO API key and returns updated public config JSON.
+    pub async fn clear_api_key() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let cfg = rt.clear_api_key().map_err(|e| e.to_string())?;
+                serde_json::to_string(&cfg).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Tests connectivity against the active BYO or Managed model provider. Returns `{ ok, message, latencyMs }`.
+    pub async fn test_connection() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let result = rt.test_connection().await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&result).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+}
+
+/// On-device Bifang Agent Runtime powered by `OpenBitFun-SDK` (`obf-agent-runtime`).
+#[module]
+pub struct Agent;
+
+#[module]
+impl Agent {
+    /// Returns runtime readiness and active turn status as JSON.
+    pub async fn status() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok(r#"{"ready":false,"mode":"byo","activeLabel":"Web 演示模式","activeTurns":0,"latestSeq":0,"pendingApprovals":0}"#.to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let status = rt.status().await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&status).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Sends a user message to Bifang in `conversation_id` and starts a streaming turn. Returns `{ turnId, messageId }`.
+    pub async fn send_message(conversation_id: String, text: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (conversation_id, text);
+            return Err("web_unsupported: on-device agent runtime requires native mobile/desktop build".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let result = rt
+                    .send_message(conversation_id, text)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&result).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Requests cancellation of an active streaming turn.
+    pub async fn cancel_turn(turn_id: String) -> Result<bool, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = turn_id;
+            return Ok(false);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move { rt.cancel_turn(&turn_id).await.map_err(|e| e.to_string()) })
+                .await
+        }
+    }
+
+    /// Submits an explicit user approval decision (`"approve"` or `"deny"`) for a pending permission request.
+    pub async fn decide_approval(approval_id: String, decision: String) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (approval_id, decision);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                rt.decide_approval(&approval_id, &decision)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Long-polls sequenced runtime events after `after_seq`. Returns JSON array of `{ seq, event }`.
+    pub async fn next_events(
+        after_seq: Option<f64>,
+        timeout_ms: Option<f64>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (after_seq, timeout_ms);
+            return Ok("[]".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            let after = after_seq.unwrap_or(0.0).max(0.0) as u64;
+            let timeout = timeout_ms.unwrap_or(15_000.0).max(50.0) as u64;
+            bridge::run_on_tokio(async move {
+                let batch = rt.next_events(after, timeout).await;
+                serde_json::to_string(&batch).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Inspects saved `obf-agent-runtime` sessions for interrupted tool rounds on cold start.
+    pub async fn reconcile_recovery() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok("[]".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let items = rt.reconcile_recovery().await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&items).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Safely recovers or reconciles an interrupted tool turn without blindly repeating side effects.
+    pub async fn recover_turn(
+        conversation_id: String,
+        turn_id: String,
+        resolution: Option<String>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (conversation_id, turn_id, resolution);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let res = rt
+                    .recover_turn(conversation_id, turn_id, resolution)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&res).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Mobile lifecycle hook: cleanly cancels active foreground turns when the OS backgrounds the app.
+    pub async fn on_background() -> Result<u32, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok(0);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move { Ok(rt.on_background().await as u32) }).await
+        }
+    }
+}
+
+/// Durable local memory store for Bifang (transparent, user-confirmed, forgettable).
+#[module]
+pub struct Memory;
+
+#[module]
+impl Memory {
+    /// Lists all saved memories as JSON array.
+    pub async fn list() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok("[]".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let items = rt.list_memories().map_err(|e| e.to_string())?;
+                serde_json::to_string(&items).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Persists a user-confirmed memory item and returns it as JSON.
+    pub async fn save(
+        scope: String,
+        text: String,
+        source: String,
+        id: Option<String>,
+        conversation_id: Option<String>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (scope, text, source, id, conversation_id);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let item = rt
+                    .save_memory(id, scope, text, source, conversation_id)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&item).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Deletes a saved memory item by ID.
+    pub async fn forget(memory_id: String) -> Result<bool, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = memory_id;
+            return Ok(false);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move { rt.forget_memory(&memory_id).map_err(|e| e.to_string()) })
+                .await
+        }
+    }
+}
+
+/// OpenBitFun Relay account authentication (unified GitHub + Email-code sign-in).
+#[module]
+pub struct Auth;
+
+#[module]
+impl Auth {
+    /// Restores the saved OpenBitFun Relay session (if any) and starts realtime presence sync. Returns `PublicAuthState` JSON.
+    pub async fn restore() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok(r#"{"signedIn":false,"relayUrl":"https://remote.openbitfun.com/relay?v=1.0.10","connectionState":"disconnected"}"#.to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let state = rt
+                    .remote()
+                    .restore_and_connect()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&state).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Starts unified OpenBitFun sign-in (supporting both GitHub and Email verification code via `methods=all`). Returns `AuthStartResponse` JSON.
+    pub async fn start_login(relay_url: Option<String>) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = relay_url;
+            return Err("web_unsupported: OpenBitFun Relay sign-in requires native mobile/desktop build".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let started = rt
+                    .remote()
+                    .start_login(relay_url)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&started).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Polls an active login transaction and exchanges a completed login for a device-scoped E2EE Relay token. Returns `AuthPollResponse` JSON.
+    pub async fn poll_login(
+        transaction_id: String,
+        transaction_secret: String,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (transaction_id, transaction_secret);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let polled = rt
+                    .remote()
+                    .poll_login(&transaction_id, &transaction_secret)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&polled).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Updates the Relay server URL (defaults to official `remote.openbitfun.com/relay?v=1.0.10` when empty). Returns `PublicAuthState` JSON.
+    pub async fn set_relay_url(relay_url: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = relay_url;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let state = rt
+                    .remote()
+                    .set_relay_url(relay_url)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&state).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Signs out from OpenBitFun Relay, revokes the token, closes Socket.IO, and clears cached peer keys.
+    pub async fn sign_out() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let state = rt.remote().sign_out().await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&state).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+}
+
+/// Account-connected OpenBitFun host awareness (`host_stream_v1`, read-only in Phase 2).
+#[module]
+pub struct Devices;
+
+#[module]
+impl Devices {
+    /// Returns cached account host devices as JSON array (`PublicConnectedDevice[]`).
+    pub async fn list_devices() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok("[]".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let devices = rt.remote().list_cached_devices().await;
+                serde_json::to_string(&devices).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Reads requested remote session titles on demand as JSON array (`ProjectedRemoteSession[]`).
+    pub async fn list_sessions(device_id: Option<String>) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = device_id;
+            return Ok("[]".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let sessions = rt.remote().list_sessions(device_id.as_deref()).await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&sessions).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Fetches account devices and their presence. Returns `{ devices, sessions }`.
+    pub async fn refresh() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok(r#"{"devices":[],"sessions":[]}"#.to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let devices = rt
+                    .remote()
+                    .refresh_devices()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&serde_json::json!({
+                    "devices": devices,
+                    "sessions": [],
+                }))
+                .map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Enables or pauses Bifang awareness for a specific signed-in computer.
+    pub async fn set_awareness_enabled(
+        device_id: String,
+        enabled: bool,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (device_id, enabled);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let devices = rt
+                    .remote()
+                    .set_device_awareness(&device_id, enabled)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&devices).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+}
+
+/// Native in-app person-to-person IM client backed by OpenBitFun Relay IM extension + local SQLite outbox.
+/// Bifang Agent never invokes this module directly; only explicit user actions send messages.
+#[module]
+pub struct Im;
+
+#[module]
+impl Im {
+    /// Lists cached direct IM threads as JSON array (`StoredImThread[]`).
+    pub async fn list_threads() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok("[]".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let threads = rt.im().list_cached_threads().map_err(|e| e.to_string())?;
+                serde_json::to_string(&threads).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Syncs direct IM threads from Relay `/api/im/threads` and returns updated JSON array.
+    pub async fn sync_threads() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok("[]".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let threads = rt.im().sync_threads().await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&threads).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Opens or creates a 1:1 direct thread with another OpenBitFun account handle (`peer_handle`).
+    pub async fn open_thread(peer_handle: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = peer_handle;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let thread = rt
+                    .im()
+                    .open_direct_thread(&peer_handle)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&thread).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Lists cached messages for a direct IM thread as JSON array (`StoredImMessage[]`).
+    pub async fn list_messages(thread_id: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = thread_id;
+            return Ok("[]".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let msgs = rt
+                    .im()
+                    .list_cached_messages(&thread_id)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&msgs).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Pulls newer messages after `after_seq` for `thread_id` from Relay and merges deduplicated into SQLite.
+    pub async fn pull_messages(
+        thread_id: String,
+        after_seq: Option<f64>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (thread_id, after_seq);
+            return Ok("[]".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            let after = after_seq.map(|n| n.max(0.0) as i64);
+            bridge::run_on_tokio(async move {
+                let msgs = rt
+                    .im()
+                    .pull_messages(&thread_id, after)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&msgs).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Sends a user-confirmed direct IM message with idempotent `client_msg_id` and offline outbox fallback.
+    pub async fn send_message(
+        thread_id: String,
+        body: String,
+        reply_to_id: Option<String>,
+        client_msg_id: Option<String>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (thread_id, body, reply_to_id, client_msg_id);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let result = rt
+                    .im()
+                    .send_direct_message(&thread_id, &body, reply_to_id, client_msg_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&result).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Retries any queued offline direct messages idempotently using their original `client_msg_id`.
+    pub async fn flush_outbox() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok(r#"{"delivered":0,"remaining":0}"#.to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let res = rt.im().flush_outbox().await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&res).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Advances the server & local read cursor for `thread_id`.
+    pub async fn mark_read(thread_id: String, read_seq: f64) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (thread_id, read_seq);
+            return Ok(());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            let seq = read_seq.max(0.0) as i64;
+            bridge::run_on_tokio(async move {
+                rt.im()
+                    .mark_read(&thread_id, seq)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+}
+
+/// One-time notifications scheduled on this phone.
+#[module]
+pub struct Reminders;
+
+#[module]
+impl Reminders {
+    /// Reads pending Bifang reminders from the system notification center.
+    pub async fn pending() -> Result<String, String> {
+        #[cfg(target_os = "ios")]
+        {
+            let items = reminders::pending().await.map_err(|err| err.to_string())?;
+            return serde_json::to_string(&items).map_err(|err| err.to_string());
+        }
+        #[cfg(not(target_os = "ios"))]
+        Err("当前设备暂不支持本机提醒".into())
+    }
+
+    /// Removes one pending Bifang reminder by its system request identifier.
+    pub fn cancel(id: String) -> Result<(), String> {
+        #[cfg(target_os = "ios")]
+        { reminders::cancel(&id).map_err(|err| err.to_string()) }
+        #[cfg(not(target_os = "ios"))]
+        { let _ = id; Err("当前设备暂不支持本机提醒".into()) }
+    }
+}

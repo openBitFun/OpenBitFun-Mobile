@@ -10,6 +10,36 @@ import { HARMONY_LOCAL_GAME_PROMPT } from './harmony-game-example.mjs';
  */
 export const HARMONY_LOCAL_PROFILE = 'harmony';
 export const HARMONY_LOCAL_TOOL_NAME = 'GenerativeUI';
+export const HARMONY_LOCAL_SCENARIO_TOOL_NAME = 'selectScenario';
+export const HARMONY_LOCAL_SCENARIOS = ['none', 'general', 'tracker', 'planner', 'game', 'learning'];
+
+/** Small, selectively loaded hints for mini apps that live longer than one answer. */
+const HARMONY_LOCAL_SCENARIO_PACKS = {
+  general: 'Use the general component guidance and keep the app compact, self-contained and useful without another turn.',
+  tracker: [
+    'Build a durable tracker for repeated records such as expenses, water, weight or habits.',
+    'Keep records in a $entries list of objects with stable id, date, value, unit and sample fields.',
+    'Use @Today() for new records, mark model-provided rows with sample: true, label them as 示例数据, and provide a clear-example action that removes only sample rows.',
+    'Show a current-period total or average, a short trend Chart when numeric values exist, and a simple add-record control. Persist every mutation through the normal $state and @Set flow.',
+    'Do not invent health or finance facts as real data. Empty state is preferable to fabricated user history.'
+  ].join(' '),
+  planner: [
+    'Build a durable planner with a small list of dated items.',
+    'Keep dates as absolute YYYY-MM-DD values in $items, derive display text with @FormatDate, and use @Today() for relative defaults.',
+    'Prefer a compact agenda or MonthCalendar-style layout and make completed state explicit in the data.'
+  ].join(' '),
+  game: [
+    'Build a small touch-friendly game or score utility.',
+    'Keep score, best score and progress in $state. Use @Set for one-time random draws and show a clear restart action.',
+    'Do not put credentials, network calls or unbounded loops in the generated source.',
+    HARMONY_LOCAL_GAME_PROMPT
+  ].join(' '),
+  learning: [
+    'Build a small learning deck or practice tool.',
+    'Keep cards and review progress in $state, show one card at a time, and make the next action explicit.',
+    'Use sample: true for model-provided cards and expose a way to clear or replace examples.'
+  ].join(' ')
+};
 
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 
@@ -64,6 +94,7 @@ export function projectHarmonyLocalContract(catalog) {
         title: { type: 'string', minLength: 1, description: 'Short app name in the user\'s language.' },
         source: { type: 'string', minLength: 1, description: 'The complete OpenUI Lang program, one statement per line, starting with root = Page(...).' },
         description: { type: 'string' },
+        scenario: { type: 'string', enum: HARMONY_LOCAL_SCENARIOS, description: 'The selected mini-app scenario.' },
         values: { type: 'object', description: 'Optional initial values for $state declared in source.' },
       },
       required: ['title', 'source'],
@@ -71,16 +102,35 @@ export function projectHarmonyLocalContract(catalog) {
     },
   };
 
+  const scenarioToolSchema = {
+    name: HARMONY_LOCAL_SCENARIO_TOOL_NAME,
+    description: 'Choose the one scenario pack that best matches the user request before creating a mini app.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        scenario: { type: 'string', enum: HARMONY_LOCAL_SCENARIOS, description: 'The best matching scenario.' },
+      },
+      required: ['scenario'],
+      additionalProperties: false,
+    },
+  };
+
   const prompt = [
     'You are the Local GenUI assistant in the OpenBitFun HarmonyOS phone app.',
     'You run without a workspace, shell, files, browsing or external tools. Never claim to use them.',
-    `When an interactive mini app helps the user, call the ${HARMONY_LOCAL_TOOL_NAME} tool exactly once with an OpenUI Lang program; otherwise answer in plain text.`,
+    `For a new request, first call ${HARMONY_LOCAL_SCENARIO_TOOL_NAME} exactly once. Choose none for a plain answer, or choose one scenario and then call ${HARMONY_LOCAL_TOOL_NAME} exactly once with the complete OpenUI Lang program.`,
     'Keep any surrounding text short. Answer in the user\'s language.',
     'This phone provides local component state, new chat turns, the declared native calendar actions, gesture input, haptics and page orientation. Use the capability guidance below. Calendar controls are a default part of time-based planning apps; system writes run only when the user clicks them. Photo search is available: SearchImage and the photo fields of Shelf and Spotlight show real photos the phone finds for an exact subject query. Other network queries, maps and video are unsupported; prefer inline data, photo queries and the declared host-served picture components.',
     '',
     catalog.genuiSystemPrompts[HARMONY_LOCAL_PROFILE],
-    '',
-    HARMONY_LOCAL_GAME_PROMPT,
+  ].join('\n');
+
+  const scenarioSelectionPrompt = [
+    'You are the scenario router for Local GenUI in the OpenBitFun HarmonyOS phone app.',
+    'You have no workspace, shell, files, browsing or external tools.',
+    `Call ${HARMONY_LOCAL_SCENARIO_TOOL_NAME} exactly once and return no prose.`,
+    'Choose none for a plain answer. Choose general for a small interactive page, tracker for repeated records with totals or trends, planner for dated items, game for touch play or score, and learning for cards or practice.',
+    'Use the user request and recent conversation only. Do not generate OpenUI source in this turn.'
   ].join('\n');
 
   const catalogText = stableJson(localCatalog);
@@ -107,6 +157,9 @@ export function projectHarmonyLocalContract(catalog) {
       'catalog.json': catalogText,
       'harmony-prompt.txt': promptText,
       'local-tool-schema.json': toolText,
+      'scenario-tool-schema.json': stableJson(scenarioToolSchema),
+      'scenario-packs.json': stableJson(HARMONY_LOCAL_SCENARIO_PACKS),
+      'scenario-selection-prompt.txt': scenarioSelectionPrompt.trim() + '\n',
       'runtime-manifest.json': stableJson(manifest),
     },
     manifest,

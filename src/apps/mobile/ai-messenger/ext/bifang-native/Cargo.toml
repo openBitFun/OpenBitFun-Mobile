@@ -1,0 +1,46 @@
+[package]
+name = "bifang-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.8.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aes-gcm = "0.10"
+anyhow = "1"
+async-trait = "0.1"
+base64 = "0.22"
+futures = "0.3"
+hkdf = "0.12"
+openbitfun-link = { git = "https://github.com/openBitFun/OpenBitFun", rev = "9b80ef8c7d8d6a2f8cfb6593a0e309fa00f64b5a" }
+openbitfun-obp = { git = "https://github.com/openBitFun/OpenBitFun", rev = "9b80ef8c7d8d6a2f8cfb6593a0e309fa00f64b5a", features = ["client"] }
+obf-agent-core = { git = "https://github.com/OpenBitFun-AI/OpenBitFun-SDK", rev = "1929d6a089a18044793c55a4f224f212c871d3da", features = ["host", "stream-assembly"] }
+obf-agent-providers = { git = "https://github.com/OpenBitFun-AI/OpenBitFun-SDK", rev = "1929d6a089a18044793c55a4f224f212c871d3da", default-features = false }
+obf-agent-runtime = { git = "https://github.com/OpenBitFun-AI/OpenBitFun-SDK", rev = "1929d6a089a18044793c55a4f224f212c871d3da", default-features = false, features = ["providers"] }
+rand = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "query", "rustls-no-provider"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+schemars = "1"
+sha2 = "0.10"
+sioc = { version = "0.5.0", default-features = false }
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+urlencoding = "2"
+uuid = { version = "1", features = ["v4"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDate", "NSDictionary", "NSError", "NSString", "NSEnumerator", "NSValue"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNNotificationSound"] }
