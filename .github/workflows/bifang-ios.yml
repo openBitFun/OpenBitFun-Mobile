@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 jobs:
-  simulator:
+  ios:
     runs-on: macos-26
     timeout-minutes: 25
     env:
