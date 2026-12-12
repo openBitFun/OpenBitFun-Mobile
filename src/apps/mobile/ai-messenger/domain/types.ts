@@ -119,6 +119,8 @@ export interface Message {
   sessionId?: string;
   turnId?: string;
   streaming?: boolean;
+  replyFailure?: "start" | "failed" | "unknown";
+  requestModel?: string;
   toolNote?: string;
   error?: string;
   deliveryStatus?: "delivered" | "queued_offline" | "failed";

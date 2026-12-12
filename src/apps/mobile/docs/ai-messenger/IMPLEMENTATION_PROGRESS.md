@@ -44,7 +44,7 @@ Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-mess
 
 ## Next iteration
 
-Improve recovery from provider failures and continue the visual pass on chat and 此刻. Live hosted access and connected desktop approvals remain unverified.
+Surface genuine published results on 此刻, clarify their origin in chat and refine document reading and continuation. Verify with an isolated event fixture before a connected provider is available. Live hosted access and connected desktop approvals remain unverified.
 
 ## Production onboarding and model selection · 2026-12-12
 
@@ -108,3 +108,10 @@ Improve recovery from provider failures and continue the visual pass on chat and
 
 - Reproduced an initial History timeout with the latest control visible before the first gesture. Guard automatic list measurements during the first two frames of opening a conversation without a saved anchor. A drag immediately takes precedence. Saved reading lines use the existing restoration path.
 - History passed three consecutive runs on the dedicated iPhone 16e iOS 26.3 simulator after the final change. The test now checks that neither the 60-message nor the 500-message thread initially shows the latest control. It also checks updates during reading, a task round trip, streaming, scrolling to latest, and persisted anchor reload within two points. The [initial view](review-v2/implementation-2026-12-12/history-start.jpg) contains test controls. NSH check and build passed. Other refresh rates and assistive scrolling remain unverified.
+
+## Recovering a failed model reply · 2026-12-12
+
+- A rejected local connection exposed an English transport exception and the full request URL in the conversation. Failed replies now retain partial text, name the model and offer settings or editing. Re-editing restores the original request or explicitly appends it to the current draft. It never submits. Unknown execution results ask for verification without a resend control.
+- Associate the native send receipt with the exact user message. A receipt arriving after completion can fill in the reference without reviving the stream. A failed start annotates the user's message. Late text and tool updates cannot restart settled replies. Raw native exceptions are no longer copied into new chat records. The provider SDK still emits diagnostic logs with the endpoint.
+- Formal App.tsx, dedicated iOS 26.3 simulator. Configure an unreachable loopback endpoint and a test-only value, send a Chinese request, append to a newer draft, test the saved connection in settings, return, clear and re-edit. [Before](review-v2/implementation-2026-12-12/model-failure-before.jpg), [after](review-v2/implementation-2026-12-12/model-failure.jpg), [restored](review-v2/implementation-2026-12-12/model-failure-edit.jpg), [dark accessibility-large](review-v2/implementation-2026-12-12/model-failure-dark.jpg) and [dark restored](review-v2/implementation-2026-12-12/model-failure-edit-dark.jpg). The input and actions remain visible. NSH screenshots omit the system keyboard.
+- Final serial simulator run passed ModelFailure 1, Welcome 2, App 5, Composer 1, History 1 and TaskDetail 4. Root checks passed 20 UI, 49 domain, 3 theme and contract tests and the color audit. NSH check and build passed. Start failure, late receipt, partial reply and unknown outcome were tested in domain code. No external provider, hosted account, desktop execution or physical device was involved.

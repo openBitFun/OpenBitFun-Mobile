@@ -86,7 +86,6 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   function send() {
     const text = draft().trim();
     if (!text) return;
-    const now = Date.now();
     const id = conversation().id;
     if (!direct() && !modelConfig().ready) {
       jumpToLatest();
@@ -102,16 +101,40 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       return;
     }
 
-    dispatch({ type: "send_message", conversationId: id, authorId: "user", text, now });
-    void sendToBifang(id, text).catch(error => {
-      dispatch({
-        type: "send_message",
-        conversationId: id,
-        authorId: "bifang",
-        text: `端侧模型暂时无法响应：${String(error)}`,
-        now: Date.now(),
-      });
-    });
+    void sendToBifang(id, text);
+  }
+
+  function replyRecovery(message: Message) {
+    const uncertain = message.replyFailure === "unknown";
+    const source = message.replyFailure === "start" ? message : p.state.messages.find(item =>
+      item.id === message.sourceMessageId && item.conversationId === message.conversationId && item.authorId === "user");
+    const prompt = source?.text;
+    const included = () => draft() === prompt || draft().endsWith("\n\n" + prompt);
+    return <View class="max-w-[92%] gap-1 py-1">
+      <Copy size={14} bold>{uncertain ? "操作结果待核对" : message.replyFailure === "start"
+        ? "未能确认发送状态" : message.text ? "回复中断" : "暂时没有收到回复"}</Copy>
+      <Copy size={13} muted lines={3}>{uncertain
+        ? "请先核对操作是否已完成，避免重复执行。"
+        : "请检查网络和模型设置" + (message.requestModel ? " · " + message.requestModel : "")}</Copy>
+      {!uncertain ? <View class="flex-row flex-wrap gap-4">
+        {prompt ? <Button testID="reply-edit" disabled={included()} class="min-h-11 justify-center active:opacity-60"
+          onPress={() => {
+            if (included() || message.conversationId !== threadId()) return;
+            hapticSelection();
+            editDraft(draft() ? draft() + "\n\n" + prompt : prompt);
+          }}>
+          <Copy size={14} bold muted={included()} class={included() ? "" : "text-obf-link"}>
+            {included() ? "已放入草稿" : draft() ? "追加到草稿" : "重新编辑"}
+          </Copy>
+        </Button> : null}
+        <Button testID="reply-model-settings" onPress={() => {
+          Keyboard.dismiss();
+          navigation.push({ name: "settings_model" });
+        }} class="min-h-11 justify-center active:opacity-60">
+          <Copy size={14} bold class="text-obf-link">模型设置</Copy>
+        </Button>
+      </View> : null}
+    </View>;
   }
 
   function renderMessage(message: Message) {
@@ -207,7 +230,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     const memoSaved = () => p.state.memories.some(m => m.id === "memo-" + message.id);
     const proposal = () => p.state.proposals.find(t => t.id === "proposal-from-" + message.id);
     return <View class={mine ? "items-end gap-1" : "items-start gap-1"}>
-      <View role={hasActions ? "button" : undefined} focusable={hasActions}
+      {!message.replyFailure || message.text ? <View role={hasActions ? "button" : undefined} focusable={hasActions}
         testID={hasActions ? "message-actions-" + message.id : undefined}
         onPress={hasActions ? () => toggleMessage(message.id) : undefined}
         onLongPress={hasActions ? () => selectedMessageId.set(message.id) : undefined}
@@ -216,8 +239,9 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         {message.text ? <Copy class={mine ? "text-accent-foreground" : ""}>{message.text}</Copy>
           : message.streaming && !message.toolNote ? <Copy muted>正在回复…</Copy> : null}
         {message.deliveryStatus === "queued_offline" ? <Copy size={10} class={mine ? "text-accent-foreground" : "text-obf-warning-ink"}>离线发件箱排队中</Copy> : null}
-        {message.error ? <Copy size={12} class="text-obf-warning-ink">{message.error}</Copy> : null}
-      </View>
+        {message.error ? <Copy size={12} class="text-obf-warning-ink">{message.turnId ? "上次回复已中断" : message.error}</Copy> : null}
+      </View> : null}
+      {!direct() && message.replyFailure ? replyRecovery(message) : null}
       {liveImQuotable && selectedMessageId() === message.id ? <View role="button" focusable
         class="min-h-9 justify-center rounded-full border border-border bg-card px-3"
         onPress={() => {
@@ -229,16 +253,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
             blockedDraft.set("primary");
             return;
           }
-          dispatch({ type: "send_message", conversationId: "primary", authorId: "user", text: quoted, now: Date.now() });
-          void sendToBifang("primary", quoted).catch(error => {
-            dispatch({
-              type: "send_message",
-              conversationId: "primary",
-              authorId: "bifang",
-              text: `端侧模型暂时无法响应：${String(error)}`,
-              now: Date.now(),
-            });
-          });
+          void sendToBifang("primary", quoted);
         }}>
         <Copy size={12} bold class="text-obf-link">引用这条来信，私下问毕方 ›</Copy>
       </View> : null}

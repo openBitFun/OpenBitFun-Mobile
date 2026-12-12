@@ -272,7 +272,6 @@ function handleNativeEvent(ev: NativeEvent) {
         messageId: ev.message_id,
         status: ev.status,
         text: ev.text,
-        error: ev.error ?? undefined,
       });
       return;
     case "auth_updated":
@@ -359,7 +358,23 @@ export function dispatch(action: Action) {
 }
 
 export async function sendToBifang(conversationId: string, text: string): Promise<void> {
-  const result = await sendAgentMessage(conversationId, text);
+  const cfg = modelConfig();
+  const model = cfg.mode === "managed" ? "托管模型" : cfg.model;
+  const previous = appState();
+  dispatch({ type: "send_message", conversationId, authorId: "user", text, now: Date.now() });
+  const request = appState().messages.at(-1);
+  if (!request || previous === appState() || request.conversationId !== conversationId || request.authorId !== "user") return;
+  let result;
+  try {
+    result = await sendAgentMessage(conversationId, text);
+  } catch {
+    dispatch({ type: "request_start_failed", conversationId, requestId: request.id, model });
+    return;
+  }
+  if (!appState().messages.includes(request)) return;
+  dispatch({ type: "stream_start", conversationId, turnId: result.turnId, messageId: result.messageId,
+    requestId: request.id, model, now: Date.now() });
+  if (!appState().messages.some(item => item.id === result.messageId && item.streaming)) return;
   turnMessages.set(result.turnId, result.messageId);
   activeTurnId.set(result.turnId);
   activeTurnConversationId.set(conversationId);

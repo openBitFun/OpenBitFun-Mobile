@@ -393,3 +393,39 @@ test("draft recipients require a unique live contact and a complete name or logi
   assert.equal(resolveDraftRecipient([legacy], "lin.team")?.id, "dm-a");
   assert.equal(resolveDraftRecipient([{ ...legacy, isLiveIm: false }], "lin.team"), undefined);
 });
+
+test("a late send receipt links only the original request and never revives a failed stream", () => {
+  const start = { type: "stream_start", conversationId: "primary", messageId: "reply", turnId: "turn", now: 2 } as const;
+  const send = { type: "send_message", conversationId: "primary", authorId: "user", text: "first", now: 1 } as const;
+  let state = reduce(initialState(), send);
+  const requestId = state.messages.at(-1)!.id;
+  state = reduce(state, start);
+  state = reduce(state, { type: "stream_text_delta", messageId: "reply", delta: "partial" });
+  state = reduce(state, { type: "stream_finish", messageId: "reply", status: "failed", text: "" });
+  state = reduce(state, { ...send, text: "second", now: 3 });
+  state = reduce(state, { ...start, requestId, model: "test-model" });
+  const reply = state.messages.find(m => m.id === "reply")!;
+  assert.equal(reply.sourceMessageId, requestId);
+  assert.equal(reply.requestModel, "test-model");
+  assert.equal(reply.text, "partial");
+  assert.equal(reply.replyFailure, "failed");
+  assert.equal(reply.streaming, false);
+  assert.equal(reduce(state, { type: "stream_text_delta", messageId: "reply", delta: "late" }), state);
+  assert.equal(reduce(state, start), state);
+  assert.equal(reduce(state, { ...start, requestId: state.messages.at(-1)!.id }), state);
+});
+
+test("unknown outcomes remain distinct from start failures and cannot borrow another topic's request", () => {
+  let state = reduce(initialState(), { type: "send_message", conversationId: "primary", authorId: "user", text: "check", now: 1 });
+  const requestId = state.messages.at(-1)!.id;
+  const failure = { type: "request_start_failed", conversationId: "primary", requestId, model: "example" } as const;
+  state = reduce(state, { type: "create_topic", id: "another", title: "another", now: 2 });
+  assert.equal(reduce(state, { ...failure, conversationId: "another" }), state);
+  const failed = reduce(state, failure);
+  assert.equal(failed.messages.at(-1)?.replyFailure, "start");
+  assert.equal(failed.messages.length, state.messages.length);
+  state = reduce(state, { type: "stream_start", conversationId: "another", messageId: "reply", turnId: "turn", requestId, now: 3 });
+  state = reduce(state, { type: "stream_finish", messageId: "reply", status: "unknown", text: "" });
+  assert.equal(state.messages.at(-1)?.sourceMessageId, undefined);
+  assert.equal(state.messages.at(-1)?.replyFailure, "unknown");
+});

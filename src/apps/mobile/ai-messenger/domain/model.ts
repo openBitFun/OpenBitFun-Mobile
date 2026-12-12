@@ -46,10 +46,11 @@ export type Action =
   | { type: "add_memory"; conversationId: string | null; id: string; scope: MemoryItem["scope"]; text: string; source: string }
   | { type: "complete"; taskId: string; artifactId: string; title: string; body: string; messageId: string; now: number }
   | { type: "mark_read"; conversationId: string }
-  | { type: "stream_start"; conversationId: string; turnId: string; messageId: string; now: number }
+  | { type: "stream_start"; conversationId: string; turnId: string; messageId: string; now: number; requestId?: string; model?: string }
+  | { type: "request_start_failed"; conversationId: string; requestId: string; model: string }
   | { type: "stream_text_delta"; messageId: string; delta: string }
   | { type: "stream_tool_note"; messageId: string; note?: string }
-  | { type: "stream_finish"; messageId: string; status: "completed" | "cancelled" | "failed" | "unknown"; text: string; error?: string }
+  | { type: "stream_finish"; messageId: string; status: "completed" | "cancelled" | "failed" | "unknown"; text: string }
   | { type: "propose_memory"; conversationId: string; proposalId: string; scope: MemoryItem["scope"]; text: string; source: string; now: number }
   | { type: "decide_memory_proposal"; messageId: string; decision: "accept" | "dismiss" }
   | { type: "sync_memories"; memories: MemoryItem[] }
@@ -652,11 +653,29 @@ export function reduce(state: State, action: Action): State {
         { taskId: task.id, artifactId: artifact.id }, true, action.messageId);
       return recordActivity(next, updated, "artifact_ready", `交付物已返回「${findConversation(next, task.conversationId)?.title}」`, action.now);
     }
+    case "request_start_failed": {
+      const target = state.messages.find(item => item.id === action.requestId);
+      if (!target || target.conversationId !== action.conversationId || target.authorId !== "user" ||
+          findConversation(state, action.conversationId)?.kind === "direct") return state;
+      return { ...state, messages: state.messages.map(item => item === target
+        ? { ...item, replyFailure: "start", requestModel: action.model } : item) };
+    }
     case "stream_start": {
       const conversation = findConversation(state, action.conversationId);
       if (!conversation || conversation.kind === "direct") return state;
-      if (state.messages.some(item => item.id === action.messageId)) return state;
+      // The event and the send receipt may arrive in either order. Only the receipt
+      // identifies the original request. Never restart a settled reply.
+      const source = action.requestId && state.messages.find(item => item.id === action.requestId &&
+        item.conversationId === action.conversationId && item.authorId === "user" && item.kind === "text");
+      const link = source ? { sourceMessageId: source.id, requestModel: action.model } : {};
+      const existing = state.messages.find(item => item.id === action.messageId);
+      if (existing) {
+        if (!source || existing.sourceMessageId || existing.turnId !== action.turnId ||
+            existing.conversationId !== action.conversationId || existing.authorId !== "bifang") return state;
+        return { ...state, messages: state.messages.map(item => item === existing ? { ...item, ...link } : item) };
+      }
       const message: Message = {
+        ...link,
         id: action.messageId,
         conversationId: action.conversationId,
         authorId: "bifang",
@@ -680,7 +699,7 @@ export function reduce(state: State, action: Action): State {
     case "stream_text_delta": {
       if (!action.delta) return state;
       const target = state.messages.find(item => item.id === action.messageId);
-      if (!target) return state;
+      if (!target?.streaming) return state;
       return {
         ...state,
         messages: state.messages.map(item =>
@@ -692,7 +711,7 @@ export function reduce(state: State, action: Action): State {
     }
     case "stream_tool_note": {
       const target = state.messages.find(item => item.id === action.messageId);
-      if (!target) return state;
+      if (!target?.streaming) return state;
       return {
         ...state,
         messages: state.messages.map(item =>
@@ -702,7 +721,7 @@ export function reduce(state: State, action: Action): State {
     }
     case "stream_finish": {
       const target = state.messages.find(item => item.id === action.messageId);
-      if (!target) return state;
+      if (!target?.streaming) return state;
       const finalText = action.text || target.text || (action.status === "cancelled" ? "（已停止生成）" : "");
       return {
         ...state,
@@ -713,7 +732,8 @@ export function reduce(state: State, action: Action): State {
                 text: finalText,
                 streaming: false,
                 toolNote: undefined,
-                error: action.error,
+                replyFailure: action.status === "failed" || action.status === "unknown" ? action.status : undefined,
+                error: undefined,
               }
             : item
         ),
