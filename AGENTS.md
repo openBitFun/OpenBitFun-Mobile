@@ -1,187 +1,46 @@
 # AGENTS.md
 
-Native mobile applications are product entrypoints under `src/apps/mobile`.
+## User preferences
 
-## Boundaries
+- Use the `wgq/` prefix for branches created for this user.
 
-- Keep Android, iOS, and HarmonyOS lifecycle and platform API usage inside the
-  corresponding platform directory.
-- Keep reusable product logic platform-agnostic and expose it through stable
-  contracts or adapters.
-- Do not import implementation details from `src/apps/desktop` or
-  `src/web-ui`.
-- Treat remote workspace support as part of feature design. Gate unsupported
-  behavior with a clear user-facing state.
-- Keep credentials, signing files, provisioning profiles, device identifiers,
-  and local SDK paths out of the repository.
-- Add platform-specific build and verification commands here when a native
-  toolchain is selected.
+## Repository scope
 
-## Directory Ownership
+`main` contains the standalone NSH Personal Agent product and the browser-based
+design system. The former Android, iOS, HarmonyOS and Kotlin Multiplatform
+controller project is preserved on `1.0.0-backup`.
 
-| Directory | Ownership |
-|---|---|
-| `android/` | Android app, resources, lifecycle, and adapters |
-| `ios/` | iOS app, resources, lifecycle, and adapters |
-| `harmonyos/` | HarmonyOS app, resources, lifecycle, and adapters |
-| `shared/` | Kotlin Multiplatform core: protocol, crypto, transport, persistence, domain, feature stores |
-| `miniapps/` | Build-time packaging and isolated document bridge for product-owned offline tools; native storage and WebView lifecycle stay in each app |
-| `design-system/` | HarmonyOS-derived mobile tokens, component contracts, deterministic preview scenarios, and the desktop comparison surface |
+## Source ownership
 
-## Native UI Contract
+- `src/apps/mobile/ai-messenger/` owns the NSH product entrypoint.
+- `design-system/` owns browser design tokens, reusable UI packages and the
+  Mobile Design Lab.
+- `src/apps/mobile/docs/ai-messenger/` owns product and runtime specifications.
+- `src/shared/` contains product-neutral contracts and fixtures that remain
+  useful to the NSH prototype.
 
-HarmonyOS is the visual reference implementation. Stable colors, typography,
-geometry, breakpoints, motion durations, component anatomy, and comparison
-scenarios are recorded under `design-system/`; Android and iOS consume generated
-native constants but continue to render with Compose and SwiftUI respectively.
-Do not introduce a shared cross-platform renderer or make generated files the
-source of truth.
+Keep UI components in `src/apps/mobile/ai-messenger/ui/`, business compositions
+in `components/`, page state in `screens/`, and domain rules in `domain/`.
+Keep credentials, signing files, device identifiers and generated build output
+out of the repository.
 
-- Change the HarmonyOS implementation and the source contract together when a
-  stable visual fact changes.
-- Run `pnpm run mobile:ui:generate` after contract changes and commit the
-  generated native files.
-- Run `pnpm run mobile:ui:check` before pushing to reject generated drift.
-- Use `pnpm run mobile:ui:preview` for the local three-column HarmonyOS / Android
-  / iOS comparison surface. Native captures belong under the documented
-  `design-system/preview/snapshots/` convention and are local evidence unless a
-  fixture is intentionally reviewed into the repository.
-- Keep safe areas, keyboard behavior, accessibility, navigation gestures, and
-  platform presentation primitives in each native app.
+## Verification
 
-## Mobile UI & Copy Craft
+Run from the repository root:
 
-Design mobile screens as a mature native product rather than a mobile-sized web
-landing page. Every visible element must justify itself by the user's actual
-decision on that screen—never by template inertia.
-
-- **Layout & Grouping**: Avoid mechanically stretching unrelated blocks across
-  the viewport with `justify-between` or empty spacers. Group related content
-  naturally (for example, keep mascot, brand name, and concise positioning
-  together as one cohesive unit rather than floating the mascot alone at the
-  top).
-- **Semantic Corner Radius**: Do not apply full-pill (`rounded-full`) styling
-  indiscriminately. Match radius to component semantics (native `12–14pt`
-  rounded rectangles for primary buttons, inputs, and grouped controls; reserve
-  full pills for avatars, circular icon buttons, and compact status badges).
-- **Typography & Chinese Line Breaks**: Avoid Web Hero oversized marketing
-  slogans paired with long gray descriptions. Keep copy tight and natural in
-  Chinese, verify line breaks on device screenshots, and prevent awkward
-  mid-word splits or single-character orphan lines.
-- **Component Restraint**: Eliminate web-form boilerplate—no `— 或 —` horizontal
-  dividers between non-parallel paths (such as sign-in vs. local use), no
-  outlined secondary boxes where a quiet borderless text action fits better, no
-  default-blue web hyperlinks mixed into muted footnotes, and no decorative
-  cards/borders/tags without functional purpose.
-- **User-Centric Copy**: Speak in terms of what the user can do, never how the
-  app is built. Do not leak technical terms (`SDK`, `Runtime`, `Relay`, `BYO`,
-  `E2EE`, `进程内运行时`) onto primary screens or welcome copy.
-- **Progressive Disclosure**: Keep advanced settings (such as custom server
-  endpoints) tucked behind an unobtrusive secondary entry or disclosure rather
-  than exposing them on first-level surfaces.
-- **Token Fidelity & Native Ergonomics**: Reuse existing OpenBitFun semantic
-  tokens without inventing extra colors, shadows, or decorative chrome. Prefer
-  native navigation, segmented controls, touch targets, and haptics over
-  shrunk-down web patterns.
-
-## Shared Core
-
-`shared/` holds the Kotlin Multiplatform modules that `android/` and `ios/`
-build on. `core-feature` is the platform seam: everything the apps see is a
-UiState or an Intent declared there, and no module above it is visible to them.
-
-- `android/` and `ios/` may depend on `shared/`. `shared/` must not depend on
-  any platform directory, and `harmonyos/` and `shared/` do not depend on each
-  other.
-- `android/` is its own build root and pulls `shared/` in with
-  `includeBuild("../shared")`, so the arrow points one way only: the app knows
-  the shared build, never the reverse. That makes app dependencies read as
-  coordinates — `implementation("com.openbitfun.mobile:core-feature")` — rather than
-  `project(":core-feature")`. Both spellings are subject to the seam rule below.
-- `core-feature` is the only shared module the apps may reference. Everything
-  crossing that seam is a UiState or an Intent, never a repository or a DTO.
-- `core-domain` is pure logic. Transport and persistence are adapters behind
-  ports it declares, wired by `core-feature`.
-- Shared code returns typed states, never localized display strings; the apps
-  own all user-facing text.
-- Remote session content is read on demand from the online desktop
-  (`core-transport/.../HostStream.kt`, `read_stream` device RPC plus encrypted
-  `host-stream-changed` hints). The relay stores none of it and the apps keep
-  no relay stream replica: a `STREAM_EVENT_GAP` means the desktop restarted the
-  stream and derived state must be dropped, and a host without `host_stream_v1`
-  is surfaced as `RemoteSessionFailureReason.HOST_STREAM_UNSUPPORTED`, never
-  probed with unknown commands. Do not reintroduce `relay_stream_*` tables.
-- Run `pnpm run mobile:architecture` before pushing. It enforces the rules
-  above, mirroring `pnpm run harmony:architecture`.
-- Build and test from `shared/`: `./gradlew jvmTest` for host logic,
-  `./gradlew assembleAndroidMain testAndroidHostTest` for Android, and
-  `./gradlew compileKotlinIosSimulatorArm64` for iOS. Run iOS pure Swift
-  infrastructure checks from the repository root with
-  `(cd src/apps/mobile/ios && ./Testing/run-pure-swift-tests.sh)`.
-  The isolated native streaming fixture (no remote requests) is covered by
-  `xcodebuild -project src/apps/mobile/ios/OpenBitFun.xcodeproj -scheme OpenBitFun -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 16 Plus' -parallel-testing-enabled NO -only-testing:OpenBitFunUITests/StreamingPresentationUITests test`.
-  Run it on one phone and one iPad destination when changing timeline layout,
-  streaming reveal, keyboard dismissal, or history anchoring. The Debug-only
-  launch argument `--streaming-regression` opens the same deterministic fixture.
-  `local.properties` holds
-  the local SDK path and is not committed.
-- The Android app builds from `android/`: `./gradlew :app:assembleDebug` and
-  `:app:installDebug`; release verification is `./gradlew :app:assembleRelease`.
-  Release builds use the standard local Android debug keystore when formal
-  signing credentials are absent; all four `OPENBITFUN_ANDROID_KEYSTORE`,
-  `OPENBITFUN_ANDROID_KEYSTORE_PASSWORD`, `OPENBITFUN_ANDROID_KEY_ALIAS`, and
-  `OPENBITFUN_ANDROID_KEY_PASSWORD` environment variables override it. Signing
-  files and values must never be committed. AGP 9 compiles Kotlin itself — applying
-  `org.jetbrains.kotlin.android` is an error, not a no-op, and
-  `kotlin { jvmToolchain(...) }` is no longer available in an app module.
-- Crypto and transport also run on a device: `./gradlew
-  :core-crypto:connectedAndroidDeviceTest :core-transport:connectedAndroidDeviceTest`
-  from `shared/`, with an emulator or handset attached. Those suites compile the
-  same `commonTest` sources onto ART; they are not in CI, so run them by hand
-  when touching either module.
-
-## Chat Markdown verification
-
-For chat Markdown ranges, double-tilde strikethrough, escapes and streaming
-prefixes, run from `shared/` with the Android guide's Java runtime:
-`./gradlew :core-feature:jvmTest --tests '*MarkdownParserTest*'`.
-Android and iOS share this parser; their native inline renderers own styles.
-
-## Remote capability ownership
-
-For next-input suggestion replay, stale-turn retirement, host restart and session
-isolation, run from `shared/` with the Android guide's Java runtime:
-`./gradlew :core-feature:jvmTest --tests '*promptSuggestion*' --tests '*SessionRecordReplicaTest*'`.
-These are simulated host streams, not evidence of a live remote connection.
-
-Native mobile remote surfaces are controllers. Desktop and CLI own remote execution, files, terminals and SSH credentials. Mobile workspace selection may use only connections already saved on the controlled runtime; it must not create an SSH connection or instantiate another runtime. Carry the selected connection identity through every operation, and report missing identity instead of falling back to local files.
-
-## Offline Mini Apps
-
-Android preBuild and the iOS resource phase run `miniapps/generate.cjs` (Node.js
-must be on PATH). Generated native HTML is ignored; update product-owned built-in
-sources or the packaging owner, never the generated resources. Harmony retains
-its existing native host and invokes the same generator without native wrappers.
-Run `node --test src/apps/mobile/miniapps/*.test.cjs src/apps/mobile/harmonyos/miniapps/*.test.cjs`
-from the repository root after bundle/bridge changes. Storage keys remain scoped
-to an allowlisted app; retain unreadable records and surface the error.
-
-For host-queue negotiation, stale replies, disconnect retention and mutation
-conflicts, run from `shared/`:
-
-```bash
-./gradlew :core-feature:jvmTest --tests '*MessageQueueStoreTest*'
+```sh
+pnpm install
+pnpm run check
 ```
 
-These simulated-host tests do not establish live Relay, SSH, Peer Device or
-Detached Dispatch behavior. Queue ordering belongs to the execution host;
-native views submit intents and never optimistically replace its order.
+Run the focused NSH checks from `src/apps/mobile/ai-messenger`:
 
-## Standalone repository
+```sh
+nsh check .
+node --experimental-strip-types --test domain/*.test.ts
+node --test theme/tokens.test.mjs
+nsh build
+```
 
-Keep branches under `wgq/`. Run `pnpm install`, `pnpm run prepare:assets`, and
-`pnpm run check` from the root. Platform guides own native builds.
-`src/shared/argon2` and `src/shared/terminal/webview` are owned here. The pinned
-host fixtures and contracts are compatibility inputs, not a local host runtime.
-Keep package IDs, persisted records, wire formats and signing identities stable.
-Never commit local credentials, device IDs, build output or SDK paths.
+The legacy native project is intentionally absent from `main`. Use the
+`1.0.0-backup` branch when inspecting or recovering it.

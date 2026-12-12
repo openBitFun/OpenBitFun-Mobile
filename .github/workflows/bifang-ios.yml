@@ -12,58 +12,15 @@ on:
 permissions:
   contents: read
 jobs:
-  simulator:
-    runs-on: macos-26
-    timeout-minutes: 25
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-    defaults:
-      run:
-        working-directory: src/apps/mobile/ai-messenger
+  ios:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Install NSH 0.8.1
-        run: |
-          curl -fsSL https://nsh.dev/install.sh | NSH_VERSION=v0.8.1 sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Boot iPhone 17 Pro Max
-        id: boot_simulator
-        run: |
-          sim_id=$(xcrun simctl create 'Bifang review' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max com.apple.CoreSimulator.SimRuntime.iOS-26-5)
-          echo "BIFANG_SIM_ID=$sim_id" >> "$GITHUB_ENV"
-          xcrun simctl boot "$sim_id"
-          xcrun simctl bootstatus "$sim_id" -b
-          mkdir -p .nsh/review
-      - name: Exercise the chat on UIKit
-        run: |
-          set -o pipefail
-          nsh test App.ios.test.tsx --target ios --device "$BIFANG_SIM_ID" 2>&1 | tee .nsh/review/ui-test.log
-      - uses: actions/upload-artifact@v6
-        if: failure()
+      - uses: actions/setup-node@v4
         with:
-          name: bifang-ui-diagnostics
-          path: src/apps/mobile/ai-messenger/.nsh/review/
-          include-hidden-files: true
-          if-no-files-found: warn
-      - name: Install and launch the standalone app
-        id: install_app
-        if: ${{ !cancelled() && steps.boot_simulator.outcome == 'success' }}
-        run: |
-          nsh package App.tsx --target ios-simulator --device "$BIFANG_SIM_ID" --run
-          bundle=$(xcrun simctl get_app_container "$BIFANG_SIM_ID" com.openbitfun.messenger.prototype app)
-          ditto -c -k --keepParent "$bundle" .nsh/review/OpenBitFun-Mobile-simulator.zip
-      - name: Check the saved outing and wardrobe after a process restart
-        if: ${{ !cancelled() && steps.install_app.outcome == 'success' }}
-        run: |
-          url=https://github.com/mobile-dev-inc/Maestro/releases/download/cli-2.3.0/maestro.zip
-          curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/maestro.zip"
-          echo "aaf524c6bcd456013855b1337464f964d9a65e2fb88861affea9b4c014644e50  $RUNNER_TEMP/maestro.zip" | shasum -a 256 -c -
-          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$RUNNER_TEMP/bifang-maestro"
-          "$RUNNER_TEMP/bifang-maestro/maestro/bin/maestro" --device "$BIFANG_SIM_ID" test testing/ios-relaunch.yaml
-      - uses: actions/upload-artifact@v6
-        if: always()
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
         with:
-          name: bifang-ios-review
-          path: src/apps/mobile/ai-messenger/.nsh/review/
-          include-hidden-files: true
-          if-no-files-found: warn
+          version: 10.15.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check

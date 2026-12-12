@@ -16,5 +16,5 @@ component tests.
 The mobile scenes, React kit, and [icon guidelines](../../docs/ICON_SYSTEM.md)
 come from Cindy's [OpenBitFun PR #3937](https://github.com/openBitFun/OpenBitFun/pull/3937),
 snapshot [bd83b39](https://github.com/openBitFun/OpenBitFun/commit/bd83b396f3af7010d0e937e749aeb6a0243d68f5).
-The browser reference uses demo data. For native tokens and Android, iOS, and
-HarmonyOS comparison, use the [native design system](../../../src/apps/mobile/design-system/README.md).
+The browser reference uses demo data and the shared design tokens under
+`design-system/packages`.
