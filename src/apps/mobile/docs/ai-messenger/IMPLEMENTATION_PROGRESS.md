@@ -46,6 +46,15 @@ Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-mess
 
 Continue visual refinement and validate native approval outcomes with a connected desktop service.
 
+## Managed and BYO first-use setup · 2026-12-12
+
+- Reworked the formal Welcome screen around the Personal Agent relationship. The primary choice starts OpenBitFun sign-in and checks account managed-service availability. The second choice opens the real model setup flow for a user's own provider. Browsing the workspace remains available without implying that chat works before a model is ready. The self-hosted Relay address remains under account settings.
+- Added an onboarding presentation to the existing model screen. It starts with provider selection and the API key. Endpoint and model overrides stay behind an explicit advanced disclosure. Saving a ready BYO config returns to the workspace. Model setup entry points from an unconfigured chat use the same simplified flow and preserve the unsent draft.
+- An authenticated account without a managed token sees an explicit unavailable-service message and a path to model setup. The managed provider still needs a real account-issued token. This work does not provision hosted access or claim a successful hosted response.
+- iOS Simulator 26.3, dedicated clean iPhone 16e. Welcome → BYO → advanced settings returned successfully, with no endpoint/model fields visible until expanded. Captures are in [the onboarding evidence folder](review-v2/implementation-2026-12-12/managed-byo-onboarding/). The formal App suite passed 5/5, Composer 1/1, History 1/1 after one initial-position flake on the first run, TaskDetail 4/4, and Welcome 1/1. History's retry passed unchanged.
+- Root `pnpm run check`, NSH `nsh check .`, and `nsh build` passed. The model-save E2E confirms the BYO key is not echoed and the chat draft remains available after setup. No real hosted login or provider response was exercised.
+- The BYO screen still offers several provider presets at once. A later visual pass should assess narrow screens and larger text. Hosted plan availability and privacy language require a service contract before they can be made more specific.
+
 ## Chat continuity and checklist verification · 2026-12-12
 
 - The iPhone 16e simulator passed App (6) and Composer (1). The keyboard area is excluded from NSH screenshots. Chinese text insertion does not prove marked-text composition.

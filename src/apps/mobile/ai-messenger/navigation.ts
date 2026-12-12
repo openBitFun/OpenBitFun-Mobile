@@ -16,6 +16,7 @@ export type Route =
   | { name: "home" }
   | { name: "settings_account" }
   | { name: "settings_model" }
+  | { name: "model_setup" }
   | { name: "settings_memory" }
   | { name: "settings_wardrobe" }
   | { name: "settings_notifications" }

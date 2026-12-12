@@ -181,7 +181,8 @@ export function SettingsAccountScreen() {
 
 // ── 2. 模型 ──────────────────────────────────────────────────────────────────
 
-export function SettingsModelScreen() {
+export function SettingsModelScreen(p: { onboarding?: boolean } = {}) {
+  const onboarding = p.onboarding === true;
   const cfg = () => modelConfig();
   const modeDraft = signal<ModelMode>(cfg().mode);
   const providerDraft = signal<ProviderFormat>(cfg().providerFormat);
@@ -193,6 +194,7 @@ export function SettingsModelScreen() {
   const managedTokenDraft = signal("");
   const feedback = signal<{ ok: boolean; text: string } | null>(null);
   const busy = signal(false);
+  const showAdvanced = signal(false);
 
   function selectPreset(preset: typeof PROVIDER_PRESETS[number]) {
     hapticSelection();
@@ -220,6 +222,7 @@ export function SettingsModelScreen() {
       managedTokenDraft.set("");
       hapticSuccess();
       feedback.set({ ok: updated.ready, text: updated.ready ? "模型配置已保存" : updated.readinessHint });
+      if (onboarding && updated.ready) navigation.popToRoot();
     } catch (error) {
       feedback.set({ ok: false, text: "保存失败：" + String(error) });
     } finally {
@@ -256,7 +259,7 @@ export function SettingsModelScreen() {
   }
 
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
-    <PageHeader title="模型" back={() => navigation.pop()}/>
+    <PageHeader title={onboarding ? "连接模型" : "模型"} back={() => navigation.pop()}/>
     <View class="flex-row border-b border-border">
       {([
         { key: "byo" as const, label: "自有密钥" },
@@ -274,6 +277,10 @@ export function SettingsModelScreen() {
     </View>
 
     <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="px-4 py-4 gap-4 pb-10">
+      {onboarding && modeDraft() === "byo" ? <View class="gap-1 pb-1">
+        <Copy size={15} bold>选择你正在使用的模型服务</Copy>
+        <Copy size={12} muted>密钥保存在这台设备上。你可以稍后调整连接细节。</Copy>
+      </View> : null}
       <View class="flex-row items-center justify-between pb-1">
         <Copy bold size={15}>{cfg().mode === "managed" ? (cfg().managedModel || "官方托管") : cfg().model}</Copy>
         <Copy size={12} muted={!cfg().ready} bold={cfg().ready}>
@@ -292,13 +299,20 @@ export function SettingsModelScreen() {
           })}
         </View>
 
-        <FormField label="接口地址" testID="model-base-url" value={baseUrlDraft()} onChange={value => baseUrlDraft.set(value)}
-          placeholder="https://api.openai.com/v1"/>
-        <FormField label="模型名称" testID="model-name" value={modelDraft()} onChange={value => modelDraft.set(value)}
-          placeholder="gpt-4.1-mini"/>
+        {!onboarding || showAdvanced() ? <>
+          <FormField label="接口地址" testID="model-base-url" value={baseUrlDraft()} onChange={value => baseUrlDraft.set(value)}
+            placeholder="https://api.openai.com/v1"/>
+          <FormField label="模型名称" testID="model-name" value={modelDraft()} onChange={value => modelDraft.set(value)}
+            placeholder="gpt-4.1-mini"/>
+        </> : null}
         <FormField label="API Key" testID="model-api-key" value={apiKeyDraft()} onChange={value => apiKeyDraft.set(value)}
           placeholder={cfg().maskedApiKey ? `已保存 ${cfg().maskedApiKey}（留空不变）` : "输入 API Key"}
           action={cfg().hasApiKey ? <Action title="清除密钥" variant="quiet" onPress={() => void clearKey()}/> : null}/>
+        {onboarding ? <View role="button" focusable testID="model-advanced-toggle"
+          accessibilityState={{ expanded: showAdvanced() }} onPress={() => { hapticSelection(); showAdvanced.set(!showAdvanced()); }}
+          class="min-h-11 justify-center active:opacity-60">
+          <Copy size={13} muted>{showAdvanced() ? "收起高级设置" : "自定义接口地址或模型名称"}</Copy>
+        </View> : null}
       </View> : <View class="gap-4">
         <Copy size={13} muted>登录账号后会自动使用托管服务，也可按需调整地址与模型。</Copy>
         <FormField label="服务地址" value={managedEndpointDraft()} onChange={value => managedEndpointDraft.set(value)}

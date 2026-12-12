@@ -336,10 +336,12 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         header={() => <View>
           {!messages().length ? <View class="items-start gap-1 rounded-2xl bg-secondary px-4 py-3 self-start max-w-[88%]">
             <Copy>{direct() ? "和" + conversation().title + "的私聊" : modelConfig().ready
-              ? "今天想聊点什么？" : "选好模型，我们就可以开始聊天了。"}</Copy>
+              ? "今天想聊点什么？" : authState().signedIn
+                ? "账号已连接，当前没有可用的托管模型服务。"
+                : "连接模型后，就可以开始和毕方对话了。"}</Copy>
             {!direct() && !modelConfig().ready ? <View role="button" focusable testID="empty-configure-model"
-              onPress={() => navigation.push({ name: "settings_model" })} class="min-h-11 justify-center active:opacity-60">
-              <Copy size={14} bold class="text-obf-link">选择模型 ›</Copy>
+              onPress={() => navigation.push({ name: "model_setup" })} class="min-h-11 justify-center active:opacity-60">
+              <Copy size={14} bold class="text-obf-link">连接模型 ›</Copy>
             </View> : null}
           </View> : null}
         </View>}
@@ -367,7 +369,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           {showSetup() || runtimeNotice() ? <View class="rounded-2xl bg-obf-warning px-3.5 py-2.5 flex-row items-center justify-between gap-2">
             <Copy size={12} class="text-obf-warning-ink flex-1">{showSetup() ? "尚未配置模型。草稿已保留，设置后可继续发送。" : runtimeNotice()}</Copy>
             {showSetup() ? <View role="button" focusable testID="configure-model-from-chat"
-              onPress={() => navigation.push({ name: "settings_model" })} class="min-h-10 justify-center px-1">
+              onPress={() => navigation.push({ name: "model_setup" })} class="min-h-10 justify-center px-1">
               <Copy size={12} bold class="text-obf-link">去设置</Copy>
             </View> : null}
             <View role="button" focusable onPress={() => showSetup() ? blockedDraft.set(null) : runtimeNotice.set(null)}>

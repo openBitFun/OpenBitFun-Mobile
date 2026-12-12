@@ -36,20 +36,6 @@ async function selectMainTab(app: PreviewApp, name: "对话" | "此刻" | "我�
   await app.press("id:main-tab-bar", { position: { x, y } });
 }
 
-test("first launch opens the clean Welcome login screen with custom Relay toggle", async () => {
-  await runWithScreen("welcome", async app => {
-    await app.waitFor("id:welcome-sign-in");
-    await app.waitFor("id:welcome-skip-login");
-    expect(app.texts()).not.toContain("小林");
-    expect(app.texts()).not.toContain("陈工");
-    expect(app.texts()).not.toContain("公司 MacBook Pro");
-    await app.screenshot(".nsh/review/01-welcome.png");
-
-    await app.press("id:welcome-relay-toggle");
-    await app.waitFor("id:welcome-relay-url");
-  });
-}, 90_000);
-
 test("skipping login enters a zero-mock 3-tab X-style workspace (对话 / 此刻 / 我的)", async () => {
   await runWithScreen("tabs-clean", async app => {
     await app.waitFor("id:welcome-skip-login");
@@ -150,10 +136,11 @@ test("model setup preserves the unsent chat draft and clears the setup warning",
     expect(app.shows("id:empty-configure-model")).toBe(true);
     await app.press("id:configure-model-from-chat");
     await app.waitFor("id:model-api-key");
+    expect(app.shows("id:model-base-url")).toBe(false);
+    await app.press("id:model-advanced-toggle");
+    await app.waitFor("id:model-base-url");
     await app.type("id:model-api-key", "sk-test-local-draft");
     await app.press("id:model-save-button");
-    await app.waitFor("text:已就绪");
-    await app.press("label:返回");
     await app.waitFor("text:今天想聊点什么？");
     expect(app.value("id:chat-message-input")).toBe(draft);
     expect(app.texts().some(text => text.includes("尚未配置模型"))).toBe(false);

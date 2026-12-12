@@ -22,6 +22,7 @@ function Page(p: { route: Route }) {
   switch (p.route.name) {
     case "settings_account": return <SettingsAccountScreen/>;
     case "settings_model": return <SettingsModelScreen/>;
+    case "model_setup": return <SettingsModelScreen onboarding/>;
     case "settings_memory": return <SettingsMemoryScreen/>;
     case "settings_wardrobe": return <SettingsWardrobeScreen/>;
     case "settings_notifications": return <SettingsNotificationsScreen/>;
