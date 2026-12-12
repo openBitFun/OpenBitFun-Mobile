@@ -134,3 +134,26 @@ test("the task form enables submission only while both fields have content", asy
     await app.waitUntil(() => !app.enabled("id:task-create"));
   });
 }, 90_000);
+
+test("model setup preserves the unsent chat draft and clears the setup warning", async () => {
+  await runWithScreen("model-draft", async app => {
+    const draft = "Keep this draft";
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
+    await app.waitFor("id:chat-message-input");
+    await app.type("id:chat-message-input", draft);
+    await app.press("label:发给毕方");
+    await app.waitFor("id:configure-model-from-chat");
+    expect(app.value("id:chat-message-input")).toBe(draft);
+    expect(app.shows("id:empty-configure-model")).toBe(true);
+    await app.press("id:configure-model-from-chat");
+    await app.waitFor("id:model-api-key");
+    await app.type("id:model-api-key", "sk-test-local-draft");
+    await app.press("id:model-save-button");
+    await app.waitFor("text:已就绪");
+    await app.press("label:返回");
+    await app.waitFor("text:今天想聊点什么？");
+    expect(app.value("id:chat-message-input")).toBe(draft);
+    expect(app.texts().some(text => text.includes("尚未配置模型"))).toBe(false);
+  });
+}, 120_000);
