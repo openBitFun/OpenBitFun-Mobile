@@ -91,3 +91,54 @@ test("a proposal from a message stays in its topic and creates one local draft",
   expect(app.value("id:chat-message-input")).toBe("第 499 条 · 进度已记录");
   expect(app.shows("label:存为草稿")).toBe(false);
 }, 120_000);
+
+async function approvalInNow() {
+  const app = await open("./testing/HistoryApp.tsx");
+  async function showNow() {
+    const rect = app.layout("id:main-tab-bar");
+    if (!rect) throw new Error("Main tab bar is missing");
+    const pillWidth = rect.width * 0.6;
+    await app.press("id:main-tab-bar", { position: {
+      x: Math.round(pillWidth * 0.5), y: Math.round(rect.height * 0.35),
+    } });
+  }
+  await app.waitFor("id:welcome-skip-login");
+  await app.press("id:welcome-skip-login");
+  await app.press("id:request-approval");
+  await showNow();
+  await app.waitFor("text:需要你决定");
+  await app.waitFor("text:工作电脑 · 项目目录");
+  expect(app.texts()).toContain("向电脑发送指令");
+  expect(app.texts()).not.toContain("write");
+  const bar = app.layout("id:main-tab-bar")!;
+  for (const action of ["allow", "deny"]) {
+    const button = app.layout("id:now-approval-" + action + "-review-expiring")!;
+    expect(button.height).toBeGreaterThanOrEqual(44);
+    expect(button.y + button.height).toBeLessThanOrEqual(bar.y);
+  }
+  return app;
+}
+
+test("approval expiry clears 此刻 while it is visible", async () => {
+  const app = await approvalInNow();
+  await app.screenshot(".nsh/review/16-approval-now.png");
+  await app.waitFor("id:now-approval-allow-review-expiring", { state: "gone", timeout: 10_000 });
+  expect(app.shows("id:now-approval-deny-review-expiring")).toBe(false);
+  await app.waitFor("text:暂时没有待处理的事");
+  await app.screenshot(".nsh/review/16-approval-cleared.png");
+}, 120_000);
+
+test("approval failure stays visible in the original chat until the deadline", async () => {
+  const app = await approvalInNow();
+  // The request is injected only into the test UI. The native host has no such request.
+  await app.press("id:now-approval-deny-review-expiring");
+  await app.waitFor("text:未能确认处理结果，请核对原对话。");
+  expect(app.texts()).not.toContain("已拒绝");
+  await app.press("id:approval-source-review-expiring");
+  await app.waitFor("id:live-approve-review-expiring");
+  await app.waitFor("text:未能确认处理结果，请核对原对话。");
+  await app.waitFor("text:请求已过期", { timeout: 10_000 });
+  expect(app.shows("id:live-approve-review-expiring")).toBe(false);
+  expect(app.shows("id:live-deny-review-expiring")).toBe(false);
+  await app.screenshot(".nsh/review/17-approval-expired.png");
+}, 120_000);

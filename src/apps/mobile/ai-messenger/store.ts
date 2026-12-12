@@ -1,5 +1,6 @@
 import { signal, Storage } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
+import { actionable } from "./domain/attention";
 import { createCleanState, reduce, type Action } from "./domain/model.ts";
 import type { State } from "./domain/types.ts";
 import { defaultWardrobe, type BifangColor, type BifangFinish } from "./domain/appearance";
@@ -59,6 +60,7 @@ export const chatReadingPositions = new Map<string, { firstId: string; offset: n
 function clearChatSession() {
   chatDrafts.set({});
   chatReadingPositions.clear();
+  approvalFeedback.set({});
 }
 
 export const appState = signal<State>(createCleanState());
@@ -248,6 +250,7 @@ function handleNativeEvent(ev: NativeEvent) {
       });
       return;
     case "approval_resolved":
+      clearApprovalFeedback(ev.approval_id);
       dispatch({
         type: "live_approval_resolved",
         approvalId: ev.approval_id,
@@ -365,11 +368,25 @@ export async function cancelBifangTurn(): Promise<void> {
   await cancelAgentTurn(turnId).catch(() => {});
 }
 
+// Shared by the chat and 此刻. Only a native resolution changes the outcome.
+export const approvalFeedback = signal<Record<string, "submitting" | "failed">>({});
+
+function clearApprovalFeedback(id: string) {
+  const next = { ...approvalFeedback() };
+  delete next[id];
+  approvalFeedback.set(next);
+}
+
 export async function decideLiveApproval(approvalId: string, decision: "approve" | "deny"): Promise<void> {
+  const request = appState().messages.find(item => item.liveApproval?.approvalId === approvalId)?.liveApproval;
+  if (!actionable(request, Date.now()) || approvalFeedback()[approvalId] === "submitting") return;
+  approvalFeedback.set({ ...approvalFeedback(), [approvalId]: "submitting" });
   try {
     await decideAgentApproval(approvalId, decision);
-  } catch (error) {
-    runtimeNotice.set(String(error));
+  } catch {
+    if (approvalFeedback()[approvalId] === "submitting") {
+      approvalFeedback.set({ ...approvalFeedback(), [approvalId]: "failed" });
+    }
   }
 }
 

@@ -47,14 +47,30 @@ function HistoryApp() {
     }
     appState.set(state);
   }
+  const requested = signal(false);
+  function requestApproval() {
+    requested.set(true);
+    appState.update(state => reduce(state, {
+      type: "live_approval_requested", conversationId: "primary", approvalId: "review-expiring",
+      turnId: "review-turn", toolName: "remote_send_session_input", deviceId: "test-mac",
+      deviceName: "工作电脑", resource: "工作电脑 · 项目目录", operation: "write",
+      purpose: "更新项目文件", argumentsPreview: "发送指令：修复主题并运行检查", expiresAt: Date.now() + 8_000,
+      now: Date.now(),
+    }));
+  }
   return <View class="flex-1">
     {ready() ? <AppShell/> : null}
-    <Button testID="stream" class="absolute right-20 top-20 h-11 px-2 bg-secondary" onPress={stream}>
-      <Copy>流式</Copy>
-    </Button>
-    <Button testID="receive" class="absolute right-4 top-20 h-11 px-3 bg-secondary" onPress={receive}>
-      <Copy>接收</Copy>
-    </Button>
+    {!requested() ? <>
+      <Button testID="stream" class="absolute right-20 top-20 h-11 px-2 bg-secondary" onPress={stream}>
+        <Copy>流式</Copy>
+      </Button>
+      <Button testID="receive" class="absolute right-4 top-20 h-11 px-3 bg-secondary" onPress={receive}>
+        <Copy>接收</Copy>
+      </Button>
+      <Button testID="request-approval" class="absolute right-4 top-36 h-11 px-3 bg-secondary" onPress={requestApproval}>
+        <Copy>授权</Copy>
+      </Button>
+    </> : null}
   </View>;
 }
 

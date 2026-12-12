@@ -141,7 +141,9 @@ test("model setup preserves the unsent chat draft and clears the setup warning",
     await app.waitFor("id:welcome-skip-login");
     await app.press("id:welcome-skip-login");
     await app.waitFor("id:chat-message-input");
-    await app.type("id:chat-message-input", draft);
+    // A typed final word can still be marked by the simulator keyboard.
+    await app.paste("id:chat-message-input", { text: draft });
+    expect(app.enabled("label:发给毕方")).toBe(true);
     await app.press("label:发给毕方");
     await app.waitFor("id:configure-model-from-chat");
     expect(app.value("id:chat-message-input")).toBe(draft);

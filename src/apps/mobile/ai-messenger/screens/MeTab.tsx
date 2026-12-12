@@ -14,9 +14,6 @@ export function MeTab(p: { state: State }) {
   const onlineCount = () => p.state.devices.filter(d => d.online).length;
 
   return <View class="flex-1 bg-background">
-    <View class="px-4 pt-3 pb-2">
-      <Copy bold size={22}>我的</Copy>
-    </View>
     <Scroll class="flex-1" contentClass={isAvailable ? "pb-24" : "pb-10"}>
       <View class="px-4 py-5 border-b border-border flex-row items-center justify-between gap-3">
         <View class="flex-row items-center gap-3 min-w-0 flex-1">

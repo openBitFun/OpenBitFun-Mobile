@@ -3,7 +3,9 @@ import { LocalReminders } from "../components/LocalReminders";
 import { Scroll, signal, View } from "nsh";
 import { isAvailable } from "nsh/mobile";
 import { authState, deviceListStatus, dispatch, hapticSelection, refreshAccountDevices } from "../store";
-import { navigation } from "../navigation";
+import { ApprovalCard } from "../components/ApprovalCard";
+import type { pendingApprovals } from "../domain/attention";
+import { navigation, openChat } from "../navigation";
 import { conversationById } from "../domain/model";
 import { Copy, SegmentedControl } from "../ui";
 import { TaskCard } from "../components/TaskCard";
@@ -17,7 +19,7 @@ const TASK_PRIORITY: Record<TaskStatus, number> = {
 type NowSegment = "待处理" | "设备" | "交付";
 const NOW_SEGMENTS: readonly NowSegment[] = ["待处理", "设备", "交付"];
 
-export function NowTab(p: { state: State }) {
+export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingApprovals> }) {
   const segment = signal<NowSegment>("待处理");
   const refreshing = signal(false);
 
@@ -41,21 +43,19 @@ export function NowTab(p: { state: State }) {
   }
 
   return <View class="flex-1 bg-background">
-    <View class="bg-background">
-      <View class="px-4 pt-3 pb-2 flex-row items-center justify-between">
-        <Copy bold size={22}>此刻</Copy>
-        {segment() === "设备" && authState().signedIn ? <View role="button" focusable disabled={refreshing()}
-          onPress={() => void refreshDevices()} class="rounded-full bg-secondary px-3 py-1.5 disabled:opacity-45">
-          <Copy size={12} bold>{refreshing() ? "刷新中…" : "刷新"}</Copy>
-        </View> : null}
-      </View>
-      <View class="mx-4 mb-2">
-        <SegmentedControl options={NOW_SEGMENTS} value={segment()} onChange={next => { hapticSelection(); segment.set(next); }}/>
-      </View>
+    <View class="mx-4 mt-3 mb-2">
+      <SegmentedControl options={NOW_SEGMENTS} value={segment()} onChange={next => { hapticSelection(); segment.set(next); }}/>
     </View>
 
     <Scroll class="flex-1" contentClass={isAvailable ? "pb-24" : "pb-10"}>
       {segment() === "待处理" ? <View>
+        {p.approvals.length ? <View class="px-4 py-3 gap-3">
+          {p.approvals.map(message =>
+            <ApprovalCard request={message.liveApproval} clock={Date.now()}
+              source={conversationById(p.state, message.conversationId)?.title ?? "毕方"}
+              onSource={() => openChat(message.conversationId)}/>
+          )}
+        </View> : null}
         {activeTasks().length ? <View class="p-4 gap-3 border-b border-border">
           <Copy size={13} bold muted>任务草稿与记录</Copy>
           {activeTasks().map(task =>
@@ -63,9 +63,9 @@ export function NowTab(p: { state: State }) {
           )}
         </View> : null}
 
-        {!memos().length && !activeTasks().length ? <View class="px-6 py-20 items-center gap-1.5">
+        {!memos().length && !activeTasks().length && !p.approvals.length ? <View class="px-6 py-20 items-center gap-1.5">
           <Copy bold size={16}>暂时没有待处理的事</Copy>
-          <Copy size={13} muted class="text-center">任务草稿和备忘会留在这里，方便你接着聊。</Copy>
+          <Copy size={13} muted class="text-center">有操作需要你确认时，我会在这里等你。</Copy>
         </View> : memos().length ? <View class="pt-4">
           <View class="px-4 pb-2 flex-row items-center justify-between">
             <Copy size={13} bold muted>我的备忘</Copy>
@@ -86,6 +86,13 @@ export function NowTab(p: { state: State }) {
       </View> : null}
 
       {segment() === "设备" ? <View>
+        {authState().signedIn ? <View class="px-4 flex-row items-center justify-between">
+          <Copy size={14} bold>关联电脑</Copy>
+          <View role="button" focusable disabled={refreshing()} onPress={() => void refreshDevices()}
+            class="min-w-11 min-h-11 items-center justify-center active:opacity-60">
+            <Copy size={14} bold class="text-obf-link">{refreshing() ? "刷新中…" : "刷新"}</Copy>
+          </View>
+        </View> : null}
         {authState().signedIn && p.state.devices.length > 0 && deviceListStatus() === "failed"
           ? <View class="px-4 py-2"><Copy size={13} muted>刷新失败，以下是上次同步的电脑。</Copy></View> : null}
         {(!authState().signedIn || authState().requiresDeviceAuthorization) ? <View class="px-6 py-20 items-center gap-3">

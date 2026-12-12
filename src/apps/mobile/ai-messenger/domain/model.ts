@@ -4,6 +4,7 @@ import type {
   Run, SpaceItem, State, Task, TaskInstruction, TaskProposal, TaskStatus
 } from "./types.ts";
 
+import { actionable } from "./attention.ts";
 import { outingContact, reduceOuting, type OutingAction } from "./outings.ts";
 
 import {
@@ -844,14 +845,18 @@ export function reduce(state: State, action: Action): State {
       };
     }
     case "clear_stale_streaming": {
-      if (!state.messages.some(item => item.streaming)) return state;
+      // A restored snapshot has no handle to the original native permission request.
+      if (!state.messages.some(item => item.streaming || item.liveApproval?.status === "pending")) return state;
       return {
         ...state,
-        messages: state.messages.map(item =>
-          item.streaming
+        messages: state.messages.map(item => {
+          if (item.liveApproval?.status === "pending") {
+            return { ...item, liveApproval: { ...item.liveApproval, status: "cancelled", reason: "应用已重启，请重新发起请求。" } };
+          }
+          return item.streaming
             ? { ...item, streaming: false, toolNote: undefined, error: item.error ?? "上次回复因应用重启中断" }
-            : item
-        ),
+            : item;
+        }),
       };
     }
     case "sync_remote_devices": {
@@ -1221,8 +1226,8 @@ export function conversationById(state: State, id: string) { return findConversa
 export function deviceById(state: State, id?: string) { return findDevice(state, id); }
 export function sessionById(state: State, id?: string) { return findSession(state, id); }
 export function proposalById(state: State, id: string) { return findProposal(state, id); }
-export function attentionCount(state: State): number {
-  return state.tasks.filter(task => ["needs_input", "waiting_resource"].includes(task.status)).length;
+export function attentionCount(state: State, now = Date.now()): number {
+  return state.messages.filter(message => actionable(message.liveApproval, now)).length;
 }
 export function latestMessages(state: State, conversationId: string) {
   const conversation = findConversation(state, conversationId);

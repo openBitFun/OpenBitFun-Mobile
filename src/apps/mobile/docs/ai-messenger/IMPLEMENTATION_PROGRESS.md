@@ -25,8 +25,7 @@ Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-mess
 
 1. Check candidate selection with the system keyboard, safe-area changes, narrow screens and larger text. NSH can simulate marked text and cancellation.
 2. Persist reading positions across app restarts without archiving private draft text. Add restoration and stale-message handling to the reading-position model.
-3. Establish a shared visual baseline in the actual NSH screens. Reconcile mobile semantic roles with existing OpenBitFun design tokens while preserving native navigation and system behavior. Review light and dark screenshots at regular and narrow widths.
-4. Improve assistant response typography and structured-message density, then bring 此刻 and task detail into the same visual and state language.
+3. Establish a shared visual baseline across real NSH screens and refine response typography and structured-message density. Review narrow screens alongside light, dark, and larger text.
 5. Validate real cross-device evidence and authorization outcomes when the connected desktop service is available. Do not show fixture data as a live result.
 
 ## Design decisions and tradeoffs
@@ -52,6 +51,15 @@ Prioritize actionable native permission requests in 此刻, prevent expired acti
 - The iPhone 16e simulator passed App (6) and Composer (1). The keyboard area is excluded from NSH screenshots. Chinese text insertion does not prove marked-text composition.
 - History uses the real app shell with a test-only history and incoming events. Scroll above the latest message, receive two updates, switch to the 500-message topic, toggle the checklist, switch away and back, then uncheck it. Return to the reading line, visit New Task and finally jump to the streamed reply. See [earlier history](review-v2/implementation-2026-12-12/07-before.jpg), [reading](review-v2/implementation-2026-12-12/07-reading.jpg), [return](review-v2/implementation-2026-12-12/08-return.jpg) and [checklist](review-v2/implementation-2026-12-12/11-checklist.jpg).
 - The extended History test timed out once on initial positioning on iPhone 16e. Two subsequent 16e runs and one 17 Pro Max run passed. Track launch positioning separately. The v3 live archive round trip is covered with in-memory storage and a renderable checklist. Native process restart remains unverified.
+
+## Live permission requests in 对话 and 此刻 · 2026-12-12
+
+- Added one approval card used in both surfaces. It names the concrete action, computer or local resource, purpose, supplied action summary, expiry, and source conversation. This replaces the raw `write` label as the main action description. Requests sort by the soonest expiry. The 此刻 badge counts active native requests and an available reply, not dormant local tasks.
+- Approval controls call the native runtime once and show a pending confirmation state. A native error leaves the request open and explains that the outcome is unknown. The user can inspect the source conversation. A request past its expiry loses its controls in both places. Restart reconciliation closes archived permission messages as interrupted because native request handles are process-local.
+- The review harness uses a short-lived, explicitly test-only approval, then removes its controls. It cannot approve a native operation. Native tests for explicit approval or denial and offline-target rejection passed.
+- Approval E2E passed in light and dark appearance at accessibility-large text on iPhone 16e. The buttons remain above the tab bar. The iOS 26 header already carries the active page name, so 此刻 and 我的 no longer repeat that title inside the page. See [此刻 before removing the duplicate title](review-v2/implementation-2026-12-12/03-now-tab-before.jpg), [approval before the header change](review-v2/implementation-2026-12-12/16-approval-before-header-dark.jpg), [approval in 此刻](review-v2/implementation-2026-12-12/16-approval-now.jpg), [dark approval](review-v2/implementation-2026-12-12/16-approval-now-dark.jpg), [expired request](review-v2/implementation-2026-12-12/17-approval-expired.jpg), and [dark expired request](review-v2/implementation-2026-12-12/17-approval-expired-dark.jpg).
+- Approval outcome confirmation still depends on the native event bridge. If the decision call fails before a resolution event arrives, the card stays pending until another event or expiry. Automatic reconciliation against a restarted native process is not available.
+- The complete iPhone 16e suite passed serially: App 6, Composer 1, History 1, TaskDetail 4. Root checks passed UI 20, domain 42, theme and contract 3 plus color audit. `nsh check .`, `nsh build`, and native approval tests passed. No physical device was used.
 
 ## Task drafts and conversation handoff · 2026-12-12
 

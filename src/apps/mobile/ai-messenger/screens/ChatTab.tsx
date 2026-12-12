@@ -1,9 +1,9 @@
 import { computed, effect, Image, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { Button } from "nsh/base";
-import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, decideLiveApproval, dispatch, hapticImpact, hapticSelection, markLiveImRead, modelConfig, recoverInterruptedTurn, recoveryItems, runtimeNotice, sendDirectImMessage, sendToBifang } from "../store";
+import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, dispatch, hapticSelection, markLiveImRead, modelConfig, recoverInterruptedTurn, recoveryItems, runtimeNotice, sendDirectImMessage, sendToBifang } from "../store";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
-import { companionPresence } from "../domain/attention";
+import { ApprovalCard } from "../components/ApprovalCard";
 import { ART } from "../assets";
 import { ControlIcon, Copy, MessageComposer } from "../ui";
 import { ProposalCard } from "../components/ProposalCard";
@@ -11,11 +11,10 @@ import { TaskCard } from "../components/TaskCard";
 import { GenUICard } from "../components/GenUICard";
 import type { Message, State } from "../domain/types";
 
-export function ChatTab(p: { headerHeight: number; tabBarHeight: number; state: State }) {
+export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: number; state: State }) {
 
   const selectedMessageId = signal<string | null>(null);
   const menuThread = signal(activeConversationId());
-  const decisionClock = signal(Date.now());
   let jumpToLatest = () => {};
 
   const conversation = () => p.state.conversations.find(c => c.id === activeConversationId()) ?? p.state.conversations[0];
@@ -26,15 +25,7 @@ export function ChatTab(p: { headerHeight: number; tabBarHeight: number; state: 
   const blockedDraft = signal<string | null>(null);
   const showSetup = () => !direct() && !modelConfig().ready && blockedDraft() === conversation().id && !!draft().trim();
 
-  const presence = () => companionPresence(p.state, conversation(), Math.max(decisionClock(), Date.now()));
   const isStreamingHere = () => activeTurnId() !== null && activeTurnConversationId() === conversation().id;
-
-  effect(() => {
-    const expires = presence().decision?.expiresAt;
-    if (!expires) return;
-    const timer = setTimeout(() => decisionClock.set(Date.now()), Math.max(1, expires - Date.now()));
-    return () => clearTimeout(timer);
-  });
 
   effect(() => {
     const id = activeConversationId();
@@ -195,38 +186,7 @@ export function ChatTab(p: { headerHeight: number; tabBarHeight: number; state: 
     }
 
     if (message.kind === "live_approval" && message.liveApproval) {
-      const appr = message.liveApproval;
-      const pending = appr.status === "pending";
-      return <View class="items-start w-full">
-        <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card p-4 gap-2.5">
-          <View class="flex-row items-center justify-between gap-2">
-            <View class={`rounded-full px-2.5 py-0.5 ${pending ? "bg-obf-warning" : "bg-secondary"}`}>
-              <Copy size={10} bold class={pending ? "text-obf-warning-ink" : "text-muted-foreground"}>
-                {pending ? (appr.toolName === "schedule_reminder" ? "待确认提醒" : "一次性设备授权 · 待确认") : appr.status === "approved" ? "已允许" : appr.status === "denied" ? "已拒绝" : "已过期 / 中断"}
-              </Copy>
-            </View>
-            <Copy size={11} muted>{appr.operation}</Copy>
-          </View>
-          <Copy bold size={15}>{appr.resource}</Copy>
-          <Copy size={13}>用途：{appr.purpose}</Copy>
-          {appr.argumentsPreview ? <View class="rounded-xl bg-secondary px-3 py-2">
-            <Copy size={12} muted>{appr.argumentsPreview}</Copy>
-          </View> : null}
-          {appr.reason ? <Copy size={12} class="text-obf-warning-ink">{appr.reason}</Copy> : null}
-          {pending ? <View class="flex-row gap-2 pt-1">
-            <View role="button" focusable testID={"live-approve-" + appr.approvalId}
-              onPress={() => { hapticImpact(); void decideLiveApproval(appr.approvalId, "approve"); }}
-              class="flex-1 h-10 items-center justify-center rounded-full bg-primary px-3">
-              <Copy size={13} bold class="text-primary-foreground">允许本次操作</Copy>
-            </View>
-            <View role="button" focusable testID={"live-deny-" + appr.approvalId}
-              onPress={() => { hapticSelection(); void decideLiveApproval(appr.approvalId, "deny"); }}
-              class="flex-1 h-10 items-center justify-center rounded-full border border-border px-3">
-              <Copy size={13} bold>拒绝</Copy>
-            </View>
-          </View> : null}
-        </View>
-      </View>;
+      return <ApprovalCard request={message.liveApproval} clock={p.clock}/>;
     }
 
     if (message.kind === "genui" && message.genUiCard) {
@@ -366,15 +326,6 @@ export function ChatTab(p: { headerHeight: number; tabBarHeight: number; state: 
         }}
         onScroll={remember}
         header={() => <View>
-          {!direct() && presence().decision ? <View role="button" focusable testID="pending-task-decision"
-            onPress={() => {
-              const decision = presence().decision;
-              if (decision) navigation.push({ name: "task", id: decision.taskId });
-            }}
-            class="px-4 py-2 border-t border-border bg-obf-warning flex-row items-center justify-between">
-            <Copy size={12} bold class="text-obf-warning-ink">{presence().decision?.label}</Copy>
-            <Copy size={12} bold class="text-obf-warning-ink">查看 ›</Copy>
-          </View> : null}
           {!messages().length ? <View class="items-start gap-1 rounded-2xl bg-secondary px-4 py-3 self-start max-w-[88%]">
             <Copy>{direct() ? "和" + conversation().title + "的私聊" : modelConfig().ready
               ? "今天想聊点什么？" : "选好模型，我们就可以开始聊天了。"}</Copy>
