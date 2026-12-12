@@ -20,17 +20,19 @@ Payload includes:
 
 The host validates the full payload and every action against the task's permission scope. Actions call typed host intents; they cannot invoke arbitrary native APIs, local files, shell, network or filesystem access.
 
-### Free-form content — existing MiniApp/WebView
-Games, complex animation, free-form canvas and rich web documents remain isolated MiniApps/WebView. Reuse the existing document bridge and per-app storage allowlist. Never expose relay credentials, local paths or unrestricted native bridges to generated content.
+### Free-form content — isolated documents
+Games, complex animation, free-form canvas and rich web documents remain
+isolated documents. Keep generated content behind an explicit allowlist and
+never expose relay credentials, local paths or unrestricted host bridges.
 
 ## 2. Existing repository assets
 
-- Canonical design tokens: `src/apps/mobile/design-system/tokens/mobile-tokens.json`.
-- Component anatomy/state contract: `src/apps/mobile/design-system/components/mobile-components.json`.
-- Existing local GenUI and MiniApp implementations are documented in `src/apps/mobile/README.md` and `src/apps/mobile/docs/native-parity-audit.md`.
-- Existing MiniApp bridge and packaging remain owned by `src/apps/mobile/miniapps/`.
+- Canonical product tokens: `src/apps/mobile/ai-messenger/theme/openbitfun.json`.
+- Reusable NSH UI components: `src/apps/mobile/ai-messenger/ui/`.
+- Product compositions: `src/apps/mobile/ai-messenger/components/`.
 
-The NSH prototype should map semantic colors and geometry to the existing token contract. Do not introduce a second palette. Do not modify generated native token files by hand.
+The NSH prototype should map semantic colors and geometry to the existing theme.
+Do not introduce a second palette.
 
 ## 3. Message timeline rendering
 

@@ -1,7 +1,6 @@
 //! Typed OpenBitFun remote execution commands (write / control / workspace inspection).
 //!
-//! Wire-compatible with `src/apps/mobile/shared/core-protocol/.../RemoteCommand.kt`
-//! and `openBitFun/OpenBitFun`.
+//! Wire-compatible with the OpenBitFun desktop and relay command contract.
 //!
 //! Boundary guardrails:
 //! - Every mutating command carries a deterministic `_request_id` (`tool_call_id`) for
