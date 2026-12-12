@@ -337,7 +337,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           {!messages().length ? <View class="items-start gap-1 rounded-2xl bg-secondary px-4 py-3 self-start max-w-[88%]">
             <Copy>{direct() ? "和" + conversation().title + "的私聊" : modelConfig().ready
               ? "今天想聊点什么？" : authState().signedIn
-                ? "账号已连接，当前没有可用的托管模型服务。"
+                ? "账号已登录，选择模型后就可以开始对话了。"
                 : "连接模型后，就可以开始和毕方对话了。"}</Copy>
             {!direct() && !modelConfig().ready ? <View role="button" focusable testID="empty-configure-model"
               onPress={() => navigation.push({ name: "model_setup" })} class="min-h-11 justify-center active:opacity-60">

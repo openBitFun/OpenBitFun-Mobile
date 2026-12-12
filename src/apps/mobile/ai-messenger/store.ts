@@ -150,10 +150,6 @@ export function skipWelcomeLogin() {
   skippedLogin.set(true);
 }
 
-export function returnToWelcomeLogin() {
-  skippedLogin.set(false);
-}
-
 function handleNativeEvent(ev: NativeEvent) {
   const now = Date.now();
   switch (ev.type) {
@@ -287,8 +283,8 @@ function handleNativeEvent(ev: NativeEvent) {
         login: ev.login ?? null,
         connectionState: ev.connection_state,
       });
+      void refreshModelConfig();
       if (ev.signed_in) {
-        void loadModelConfig().then(cfg => modelConfig.set(cfg)).catch(() => {});
         if (ev.connection_state === "connected") {
           void flushImOutbox().catch(() => {});
           void syncLiveImState();
@@ -433,6 +429,19 @@ export async function flushChatReadingPositions(): Promise<void> {
   await readingArchive.flush();
 }
 
+async function refreshModelConfig() {
+  const before = modelConfig();
+  const account = authState();
+  try {
+    const updated = await loadModelConfig();
+    if (modelConfig() === before && authState() === account) modelConfig.set(updated);
+  } catch {
+    if (!account.signedIn && authState() === account && modelConfig() === before && before.mode === "managed") {
+      modelConfig.set({ ...before, ready: false, hasManagedToken: false });
+    }
+  }
+}
+
 export async function saveModelSettings(input: SaveModelSettingsInput): Promise<PublicModelConfig> {
   const updated = await saveModelConfig(input);
   modelConfig.set(updated);
@@ -477,8 +486,7 @@ async function finishLoginPoll(current: AuthStartResponse): Promise<AuthPollResp
     pendingLogin.set(null);
     const refreshedAuth = await restoreAuth().catch(() => authState());
     authState.set(refreshedAuth);
-    const refreshedModel = await loadModelConfig().catch(() => modelConfig());
-    modelConfig.set(refreshedModel);
+    await refreshModelConfig();
   } else if (polled.status !== "pending") {
     pendingLogin.set(null);
   }
@@ -502,6 +510,7 @@ export async function signOutAccount(): Promise<PublicAuthState> {
   deviceListStatus.set("loading");
   authState.set(updated);
   dispatch({ type: "sync_remote_devices", devices: [], sessions: [], now: Date.now() });
+  await refreshModelConfig();
   if (!modelConfig().ready) {
     skippedLogin.set(false);
   }

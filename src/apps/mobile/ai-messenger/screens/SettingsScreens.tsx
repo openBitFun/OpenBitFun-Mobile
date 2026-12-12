@@ -1,7 +1,7 @@
 import { PendingLoginPanel } from "../components/PendingLoginPanel";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { accountSignIn } from "./accountSignIn";
-import { keyboardFrame, Scroll, signal, View } from "nsh";
+import { fontScale, keyboardFrame, Scroll, signal, View, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import {
   appState, authState, deviceListStatus, bifangColor, bifangFinish,
@@ -14,6 +14,8 @@ import { navigation } from "../navigation";
 import { BIFANG_COLORS, type BifangMood } from "../assets";
 import { BifangSprite } from "../components/BifangCompanion";
 import { Action, Copy, Feedback, FormField, PageHeader, SegmentedControl } from "../ui";
+import { activeModelSettings, modelSetupState } from "../domain/modelSetup";
+import { defaultPublicModelConfig } from "../runtime/bridge";
 import type { ModelMode, ProviderFormat } from "../runtime/bridge";
 import type { MemoryItem } from "../domain/types";
 
@@ -181,10 +183,11 @@ export function SettingsAccountScreen() {
 
 // ── 2. 模型 ──────────────────────────────────────────────────────────────────
 
-export function SettingsModelScreen(p: { onboarding?: boolean } = {}) {
+export function SettingsModelScreen(p: { onboarding?: boolean; initialMode?: ModelMode } = {}) {
   const onboarding = p.onboarding === true;
   const cfg = () => modelConfig();
-  const modeDraft = signal<ModelMode>(cfg().mode);
+  const modeDraft = signal<ModelMode>(p.initialMode ?? (onboarding && authState().signedIn && !cfg().ready ? "managed" : cfg().mode));
+  const managedLogin = accountSignIn(() => authState().relayUrl, () => onboarding && modeDraft() === "managed");
   const providerDraft = signal<ProviderFormat>(cfg().providerFormat);
   const baseUrlDraft = signal(cfg().baseUrl);
   const modelDraft = signal(cfg().model);
@@ -196,63 +199,85 @@ export function SettingsModelScreen(p: { onboarding?: boolean } = {}) {
   const busy = signal(false);
   const showAdvanced = signal(false);
 
+  const testing = signal(false);
+  const presetWidth = () => {
+    const available = windowSize().width - 40;
+    const minimum = 68 * fontScale() + 8;
+    if (available >= 4 * minimum + 12) return (available - 12) / 4;
+    return available >= 2 * minimum + 4 ? (available - 4) / 2 : available;
+  };
+  const draft = () => ({
+    mode: modeDraft(), providerFormat: providerDraft(), baseUrl: baseUrlDraft(), model: modelDraft(),
+    apiKey: apiKeyDraft(), managedEndpoint: managedEndpointDraft(), managedModel: managedModelDraft(),
+    managedToken: managedTokenDraft(),
+  });
+  const state = () => modelSetupState(cfg(), draft());
+  const managedSetup = () => onboarding && modeDraft() === "managed";
+  const customManaged = () => cfg().managedEndpoint !== defaultPublicModelConfig.managedEndpoint;
+  const blocked = () => busy() || testing();
+  let revision = 0;
+  function edited() {
+    revision++;
+    feedback.set(null);
+  }
+
   function selectPreset(preset: typeof PROVIDER_PRESETS[number]) {
+    if (blocked() || providerDraft() === preset.key) return;
     hapticSelection();
+    edited();
+    if (baseUrlDraft() !== preset.baseUrl) apiKeyDraft.set("");
     providerDraft.set(preset.key);
     baseUrlDraft.set(preset.baseUrl);
     modelDraft.set(preset.model);
   }
 
   async function save() {
-    if (busy()) return;
+    if (blocked() || !state().canSave) return;
+    const current = revision;
     busy.set(true);
     feedback.set(null);
     try {
-      const updated = await saveModelSettings({
-        mode: modeDraft(),
-        providerFormat: providerDraft(),
-        baseUrl: baseUrlDraft().trim(),
-        model: modelDraft().trim(),
-        apiKey: apiKeyDraft().trim() || undefined,
-        managedEndpoint: managedEndpointDraft().trim() || undefined,
-        managedModel: managedModelDraft().trim() || undefined,
-        managedToken: managedTokenDraft().trim() || undefined,
-      });
-      apiKeyDraft.set("");
-      managedTokenDraft.set("");
-      hapticSuccess();
-      feedback.set({ ok: updated.ready, text: updated.ready ? "模型配置已保存" : updated.readinessHint });
-      if (onboarding && updated.ready) navigation.popToRoot();
-    } catch (error) {
-      feedback.set({ ok: false, text: "保存失败：" + String(error) });
+      const updated = await saveModelSettings(activeModelSettings(cfg(), draft()));
+      if (revision !== current) return;
+      if (modeDraft() === "byo") apiKeyDraft.set("");
+      else managedTokenDraft.set("");
+      if (updated.ready) hapticSuccess();
+      feedback.set({ ok: updated.ready, text: updated.ready ? "已保存，可测试连接。" : "配置不完整，请检查后重试。" });
+      if (onboarding && updated.ready && navigation.routes().at(-1)?.name === "model_setup") navigation.pop();
+    } catch {
+      feedback.set({ ok: false, text: "无法保存模型配置，请检查后重试。" });
     } finally {
       busy.set(false);
     }
   }
 
   async function testConn() {
-    if (busy()) return;
-    busy.set(true);
+    if (blocked() || !state().configured) return;
+    const current = revision;
+    testing.set(true);
     feedback.set(null);
     try {
       const res = await checkModelConnection();
+      if (current !== revision || !state().configured) return;
       if (res.ok) hapticSuccess();
-      feedback.set({ ok: res.ok, text: `${res.message}${res.latencyMs ? `（${res.latencyMs}ms）` : ""}` });
-    } catch (error) {
-      feedback.set({ ok: false, text: String(error) });
+      feedback.set({ ok: res.ok, text: res.ok ? "连接成功" : modeDraft() === "managed"
+        ? "未能连接托管服务，请检查网络和账号服务权限。" : "连接失败，请检查网络、接口地址、模型名称和密钥。" });
+    } catch {
+      if (current === revision) feedback.set({ ok: false, text: "暂时无法测试连接，请稍后重试。" });
     } finally {
-      busy.set(false);
+      testing.set(false);
     }
   }
 
   async function clearKey() {
-    if (busy()) return;
+    if (blocked()) return;
     busy.set(true);
     try {
       await clearModelApiKey();
-      feedback.set({ ok: false, text: "已清除本地密钥" });
-    } catch (error) {
-      feedback.set({ ok: false, text: String(error) });
+      apiKeyDraft.set("");
+      feedback.set({ ok: true, text: "已清除本地密钥" });
+    } catch {
+      feedback.set({ ok: false, text: "清除失败，请稍后重试。" });
     } finally {
       busy.set(false);
     }
@@ -268,7 +293,12 @@ export function SettingsModelScreen(p: { onboarding?: boolean } = {}) {
         const active = () => modeDraft() === opt.key;
         return <View role="radio" focusable testID={"model-mode-" + opt.key}
           accessibilityState={{ checked: active() }}
-          onPress={() => { hapticSelection(); modeDraft.set(opt.key); }}
+          onPress={() => {
+            if (blocked() || active()) return;
+            hapticSelection();
+            edited();
+            modeDraft.set(opt.key);
+          }}
           class="flex-1 items-center pt-3">
           <Copy size={14} bold={active()} muted={!active()}>{opt.label}</Copy>
           <View class={`mt-2.5 h-[3px] w-14 rounded-full ${active() ? "bg-primary" : "bg-transparent"}`}/>
@@ -281,31 +311,32 @@ export function SettingsModelScreen(p: { onboarding?: boolean } = {}) {
         <Copy size={15} bold>选择你正在使用的模型服务</Copy>
         <Copy size={12} muted>密钥保存在这台设备上。你可以稍后调整连接细节。</Copy>
       </View> : null}
-      <View class="flex-row items-center justify-between pb-1">
-        <Copy bold size={15}>{cfg().mode === "managed" ? (cfg().managedModel || "官方托管") : cfg().model}</Copy>
-        <Copy size={12} muted={!cfg().ready} bold={cfg().ready}>
-          {cfg().ready ? "已就绪" : "未配置"}
-        </Copy>
+      <View class="flex-row items-center justify-between gap-3">
+        <Copy bold size={15} class="flex-1" lines={2}>{modeDraft() === "managed"
+          ? (customManaged() ? "自定义托管服务" : "OpenBitFun 托管")
+          : modelDraft().trim() || "填写模型名称"}</Copy>
+        <Copy size={13} muted={!state().configured} bold={state().configured}>{state().status}</Copy>
       </View>
 
       {modeDraft() === "byo" ? <View class="gap-4">
-        <View class="flex-row rounded-xl bg-secondary p-1 gap-1">
+        <View class="flex-row flex-wrap rounded-xl bg-secondary p-1 gap-1">
           {PROVIDER_PRESETS.map(preset => {
-            const active = providerDraft() === preset.key;
-            return <View role="button" focusable onPress={() => selectPreset(preset)}
-              class={`flex-1 h-9 items-center justify-center rounded-lg ${active ? "bg-background" : ""}`}>
-              <Copy size={12} bold={active} muted={!active}>{preset.label}</Copy>
+            const active = () => providerDraft() === preset.key;
+            return <View role="radio" focusable testID={"provider-" + preset.key} accessibilityState={{ checked: active() }} onPress={() => selectPreset(preset)}
+              style={{ width: Math.floor(presetWidth()) }}
+              class={`min-h-11 items-center justify-center rounded-lg ${active() ? "bg-background" : ""}`}>
+              <Copy size={12} bold={active()} muted={!active()}>{preset.label}</Copy>
             </View>;
           })}
         </View>
 
         {!onboarding || showAdvanced() ? <>
-          <FormField label="接口地址" testID="model-base-url" value={baseUrlDraft()} onChange={value => baseUrlDraft.set(value)}
+          <FormField label="接口地址" testID="model-base-url" value={baseUrlDraft()} onChange={value => { edited(); baseUrlDraft.set(value); }}
             placeholder="https://api.openai.com/v1"/>
-          <FormField label="模型名称" testID="model-name" value={modelDraft()} onChange={value => modelDraft.set(value)}
+          <FormField label="模型名称" testID="model-name" value={modelDraft()} onChange={value => { edited(); modelDraft.set(value); }}
             placeholder="gpt-4.1-mini"/>
         </> : null}
-        <FormField label="API Key" testID="model-api-key" value={apiKeyDraft()} onChange={value => apiKeyDraft.set(value)}
+        <FormField masked label="API Key" testID="model-api-key" value={apiKeyDraft()} onChange={value => { edited(); apiKeyDraft.set(value); }}
           placeholder={cfg().maskedApiKey ? `已保存 ${cfg().maskedApiKey}（留空不变）` : "输入 API Key"}
           action={cfg().hasApiKey ? <Action title="清除密钥" variant="quiet" onPress={() => void clearKey()}/> : null}/>
         {onboarding ? <View role="button" focusable testID="model-advanced-toggle"
@@ -313,24 +344,45 @@ export function SettingsModelScreen(p: { onboarding?: boolean } = {}) {
           class="min-h-11 justify-center active:opacity-60">
           <Copy size={13} muted>{showAdvanced() ? "收起高级设置" : "自定义接口地址或模型名称"}</Copy>
         </View> : null}
+      </View> : onboarding ? <View class="gap-4">
+        {customManaged() ? <>
+          <Copy muted size={14}>此设备使用自定义服务地址，请先在模型设置中确认地址和令牌。</Copy>
+          <Action title="查看模型设置" onPress={() => navigation.replace({ name: "settings_model" })}/>
+        </> : pendingLogin() ? <PendingLoginPanel code={pendingLogin()?.userCode}
+          onOpen={managedLogin.openPage} onCheck={managedLogin.check} onCancel={managedLogin.cancel}/>
+          : cfg().hasManagedToken ? <>
+            <Copy muted size={14}>启用后，对话将使用托管服务。服务权限和额度取决于你的账号。</Copy>
+            <Action variant="primary" testID="model-managed-enable" busy={busy()} disabled={!state().canSave}
+              title="使用托管模型" onPress={() => void save()}/>
+          </> : <>
+            <Copy muted size={14}>{authState().signedIn
+              ? "已登录，尚未获取托管配置。可以重新登录，或改用自有密钥。"
+              : "登录后可选择托管模型。服务权限和额度取决于你的账号。"}</Copy>
+            <Action variant="primary" testID="model-managed-signin" busy={managedLogin.busy()}
+              title={authState().signedIn ? "重新登录" : "登录 OpenBitFun"} onPress={() => void managedLogin.startSignIn()}/>
+          </>}
+        {managedLogin.feedback() && !managedLogin.feedback()!.ok
+          ? <Feedback message={managedLogin.feedback()!.text} tone="warning"/> : null}
       </View> : <View class="gap-4">
-        <Copy size={13} muted>登录账号后会自动使用托管服务，也可按需调整地址与模型。</Copy>
-        <FormField label="服务地址" value={managedEndpointDraft()} onChange={value => managedEndpointDraft.set(value)}
+        <Copy size={13} muted>登录账号获取托管配置，或填写自己的服务地址和令牌。</Copy>
+        {!cfg().hasManagedToken ? <Action title="前往账号与电脑" onPress={() => navigation.push({ name: "settings_account" })}/> : null}
+        <FormField label="服务地址" testID="model-managed-endpoint" value={managedEndpointDraft()} onChange={value => { edited(); managedEndpointDraft.set(value); }}
           placeholder="https://api.openbitfun.com/v1"/>
-        <FormField label="模型名称" value={managedModelDraft()} onChange={value => managedModelDraft.set(value)}
+        <FormField label="模型名称" testID="model-managed-name" value={managedModelDraft()} onChange={value => { edited(); managedModelDraft.set(value); }}
           placeholder="bifang-default"/>
-        <FormField label="访问令牌（可选）" value={managedTokenDraft()} onChange={value => managedTokenDraft.set(value)}
+        <FormField masked label="访问令牌（可选）" testID="model-managed-token" value={managedTokenDraft()} onChange={value => { edited(); managedTokenDraft.set(value); }}
           placeholder={cfg().hasManagedToken ? "已保存（留空不变）" : "登录后自动填入"}/>
       </View>}
 
       {feedback() ? <Feedback message={feedback()!.text} tone={feedback()!.ok ? "neutral" : "warning"}/> : null}
 
-      <View class="flex-row gap-2.5 pt-1">
-        <Action grow variant="primary" title={busy() ? "保存中…" : "保存"} testID="model-save-button"
+      {state().requireNewSecret ? <Feedback message="服务地址已变更，请为新地址重新填写密钥或令牌。" tone="warning"/> : null}
+      {managedSetup() ? null : <View class="flex-row gap-2.5 pt-1">
+        <Action grow variant="primary" title={busy() ? "保存中…" : onboarding ? "保存并继续" : "保存"} testID="model-save-button" disabled={testing() || !state().canSave}
           busy={busy()} onPress={() => void save()}/>
-        <Action grow title="测试连接" testID="model-test-button" disabled={busy() || !cfg().ready}
-          onPress={() => void testConn()}/>
-      </View>
+        {!onboarding ? <Action grow title={testing() ? "测试中…" : "测试连接"} testID="model-test-button"
+          busy={testing()} disabled={busy() || !state().configured} onPress={() => void testConn()}/> : null}
+      </View>}
     </Scroll>
   </View>;
 }
@@ -417,7 +469,7 @@ export function SettingsWardrobeScreen() {
 
       <View class="gap-2">
         <Copy size={12} muted>材质</Copy>
-        <View class="flex-row rounded-xl bg-secondary p-1 gap-1">
+        <View class="flex-row flex-wrap rounded-xl bg-secondary p-1 gap-1">
           {(["plush", "smooth"] as const).map(item => {
             const active = bifangFinish() === item;
             return <View role="radio" focusable testID={"wardrobe-finish-" + item} accessibilityState={{ checked: active }}

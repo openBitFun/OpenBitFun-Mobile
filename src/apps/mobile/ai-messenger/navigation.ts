@@ -1,3 +1,4 @@
+import type { ModelMode } from "./runtime/bridge";
 import { createNavStack } from "nsh/base";
 import { activeConversationId, activeTab, dispatch } from "./store";
 
@@ -16,7 +17,7 @@ export type Route =
   | { name: "home" }
   | { name: "settings_account" }
   | { name: "settings_model" }
-  | { name: "model_setup" }
+  | { name: "model_setup"; initialMode?: ModelMode }
   | { name: "settings_memory" }
   | { name: "settings_wardrobe" }
   | { name: "settings_notifications" }

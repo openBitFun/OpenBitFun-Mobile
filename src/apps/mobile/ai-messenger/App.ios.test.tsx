@@ -80,12 +80,24 @@ test("model settings screen saves BYO key via bifang-native without echoing plai
     await app.waitFor("id:model-api-key");
     await app.type("id:model-api-key", "sk-test-secret-9876");
     await app.press("id:model-save-button");
-    await app.waitFor("text:已就绪");
+    await app.waitFor("text:已配置");
     expect(app.texts()).not.toContain("sk-test-secret-9876");
     await app.screenshot(".nsh/review/05-settings-model.png");
 
     await app.press("id:model-mode-managed");
-    await app.waitFor("text:官方托管");
+    await app.waitFor("id:model-managed-endpoint");
+    expect(app.enabled("id:model-test-button")).toBe(false);
+    await app.press("id:model-mode-byo");
+    await app.waitFor("id:model-api-key");
+    expect(app.enabled("id:model-test-button")).toBe(true);
+    await app.press("id:provider-anthropic");
+    await app.waitFor("text:claude-sonnet-4-5");
+    expect(app.enabled("id:model-test-button")).toBe(false);
+    expect(app.enabled("id:model-save-button")).toBe(false);
+    await app.press("label:返回");
+    await app.waitFor("id:me-open-login");
+    await app.press("id:me-open-login");
+    await app.waitFor("id:relay-sign-in");
   });
 }, 120_000);
 

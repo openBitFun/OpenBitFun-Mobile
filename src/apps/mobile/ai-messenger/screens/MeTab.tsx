@@ -1,6 +1,6 @@
 import { Scroll, View } from "nsh";
 import { isAvailable } from "nsh/mobile";
-import { authState, bifangColor, bifangFinish, deviceListStatus, hapticSelection, modelConfig, notificationPrefs, returnToWelcomeLogin } from "../store";
+import { authState, bifangColor, bifangFinish, deviceListStatus, hapticSelection, modelConfig, notificationPrefs } from "../store";
 import { navigation } from "../navigation";
 import { BIFANG_COLORS } from "../assets";
 import { BifangAvatar } from "../components/BifangCompanion";
@@ -28,7 +28,7 @@ export function MeTab(p: { state: State }) {
           </View>
         </View>
         {!auth().signedIn ? <View role="button" focusable testID="me-open-login"
-          onPress={() => { hapticSelection(); returnToWelcomeLogin(); }}
+          onPress={() => { hapticSelection(); navigation.push({ name: "settings_account" }); }}
           class="h-9 items-center justify-center rounded-xl bg-primary px-4 active:opacity-85">
           <Copy size={13} bold class="text-primary-foreground">登录</Copy>
         </View> : null}
@@ -45,8 +45,8 @@ export function MeTab(p: { state: State }) {
       <ListRow
         testID="me-row-model"
         title="模型"
-        subtitle={cfg().ready ? (cfg().mode === "managed" ? (cfg().managedModel || "官方托管") : cfg().model) : "选择对话使用的模型"}
-        value={cfg().ready ? "已就绪" : "未配置"}
+        subtitle={cfg().ready ? (cfg().mode === "managed" ? "OpenBitFun 托管" : cfg().model) : "选择对话使用的模型"}
+        value={cfg().ready ? "已配置" : "未配置"}
         onPress={() => { hapticSelection(); navigation.push({ name: "settings_model" }); }}
       />
       <ListRow
