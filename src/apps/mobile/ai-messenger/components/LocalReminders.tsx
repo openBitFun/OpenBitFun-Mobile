@@ -1,6 +1,6 @@
 import { Reminders } from "bifang-native";
 import { effect, lifecycle, platform, signal, View } from "nsh";
-import { Copy } from "./Primitives";
+import { Copy } from "../ui";
 
 interface PendingReminder {
   id: string;

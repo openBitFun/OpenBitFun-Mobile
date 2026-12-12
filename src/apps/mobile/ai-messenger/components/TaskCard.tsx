@@ -2,7 +2,8 @@ import { View } from "nsh";
 import { deviceById } from "../domain/model";
 import type { State, Task } from "../domain/types";
 import { moodFromTaskStatus, orbColorForMood } from "../assets";
-import { Copy, Status } from "./Primitives";
+import { TaskStatusBadge } from "./TaskStatusBadge";
+import { Copy } from "../ui";
 
 export function TaskCard(p: { state: State; task: Task; onPress: () => void }) {
   const device = p.task.effectiveTarget === "connected" ? deviceById(p.state, p.task.deviceId) : undefined;
@@ -23,7 +24,7 @@ export function TaskCard(p: { state: State; task: Task; onPress: () => void }) {
     }}>
     <View class="flex-row items-center justify-between gap-2">
       <Copy size={12} muted>毕方 · {targetLabel}</Copy>
-      <Status value={p.task.status}/>
+      <TaskStatusBadge value={p.task.status}/>
     </View>
     <Copy bold size={16}>{p.task.title}</Copy>
     <Copy muted size={13}>{p.task.objective}</Copy>

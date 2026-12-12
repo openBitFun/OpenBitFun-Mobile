@@ -1,6 +1,6 @@
 import { keyboardFrame, signal, View } from "nsh";
 import { Input } from "nsh/base";
-import { Copy } from "../components/Primitives";
+import { Copy } from "../ui";
 import { navigation, openChat, type OutboundDraft } from "../navigation";
 import { resolveDraftRecipient } from "../domain/model";
 import { appState, authState, sendDirectImMessage } from "../store";

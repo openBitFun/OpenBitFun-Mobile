@@ -8,6 +8,27 @@
 2. 在私人对话中让毕方记住一条偏好，确认后去「我的」查看记忆。打开左上角会话列表可切换专题。
 3. 已登录且有兼容在线主机时，可询问电脑会话进度并核对来源。站内单聊的跨账号收发需准备两个真实账号。
 
+## 在新页面复用 UI
+
+NSH 页面从 `../ui` 导入通用组件。页面持有状态并处理回调。例如，新建任务页把表单校验结果传给提交按钮。
+
+```tsx
+import { Action, FormField } from "../ui";
+
+<>
+  <FormField label="任务名称" value={title()} onChange={value => title.set(value)}/>
+  <Action variant="primary" title="交给毕方" disabled={!canCreate()} onPress={create}/>
+</>
+```
+
+| 位置 | 职责 |
+| --- | --- |
+| `ui/` | `Copy`、`ControlIcon` 提供文字和图标。`Action`、`FormField`、`ListRow`、`SegmentedControl`、`PageHeader`、`Feedback` 提供操作、输入、导航和反馈。助理对话和站内单聊共用 `MessageComposer`；页面传入收件人、草稿和可用操作。组件使用 NSH 控件和主题语义色，通过属性接收内容、状态和事件。 |
+| `components/` | 用通用组件组合业务界面。比如欢迎页和账号页共用 `PendingLoginPanel`，任务卡和详情共用 `TaskStatusBadge`。 |
+| `screens/` | 页面读取业务状态、调用导航、处理键盘和触觉反馈。`Home` 管理主导航、侧栏和会话草稿，三个标签页各自负责内容。 |
+
+表单的 `testID` 会传给实际输入框，按钮的 `testID` 会传给可点按的控件。新增页面可以直接用这些标识编写模拟器交互用例。浅色和深色使用同一组语义色名称，映射见 [NSH 主题](theme/openbitfun.json)。
+
 ## 运行与检查
 
 使用 NSH 0.8.1。从仓库根目录进入原型：

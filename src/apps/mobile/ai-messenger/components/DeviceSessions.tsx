@@ -2,7 +2,7 @@ import { signal, View } from "nsh";
 import { authState } from "../store";
 import { listComputerSessions } from "../runtime/bridge";
 import type { RemoteSession } from "../domain/types";
-import { Copy } from "./Primitives";
+import { Copy } from "../ui";
 
 export function DeviceSessions(p: { deviceId: string }) {
   const selection = signal<{ account: string; device: string; rows?: RemoteSession[]; error?: string } | null>(null);

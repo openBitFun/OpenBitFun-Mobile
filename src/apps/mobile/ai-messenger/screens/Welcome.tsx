@@ -1,8 +1,9 @@
+import { PendingLoginPanel } from "../components/PendingLoginPanel";
 import { accountSignIn } from "./accountSignIn";
 import { keyboardFrame, signal, View } from "nsh";
 import { Input } from "nsh/base";
 import { BifangSprite } from "../components/BifangCompanion";
-import { Copy } from "../components/Primitives";
+import { Action, Copy, Feedback } from "../ui";
 import {
   authState, hapticSelection, hapticSuccess,
   pendingLogin, skipWelcomeLogin, updateRelayUrl
@@ -71,46 +72,14 @@ export function WelcomeScreen() {
 
     {/* Bottom decision group — only the user's real choices, zero web boilerplate */}
     <View class="px-6 pb-5 gap-2">
-      {feedback() ? <View class={`mb-1 rounded-xl px-3.5 py-2.5 ${feedback()!.ok ? "bg-secondary" : "bg-obf-warning"}`}>
-        <Copy size={12} class={feedback()!.ok ? "text-foreground" : "text-obf-warning-ink"}>
-          {feedback()!.text}
-        </Copy>
-      </View> : null}
+      {feedback() ? <Feedback message={feedback()!.text} tone={feedback()!.ok ? "neutral" : "warning"}/> : null}
 
-      {pendingLogin() ? <View class="rounded-2xl bg-secondary p-4 gap-3">
-        <View class="gap-1">
-          <Copy size={14} bold>等待完成登录</Copy>
-          <Copy size={12} muted>支持 GitHub 账号或邮箱验证码</Copy>
-        </View>
-        {pendingLogin()!.userCode ? <Copy size={22} bold>{pendingLogin()!.userCode}</Copy> : null}
-        <View role="button" focusable
-          onPress={() => void openPage()}
-          class="self-start py-1 active:opacity-60">
-          <Copy size={13} bold>重新打开登录页 ›</Copy>
-        </View>
-        <View class="flex-row gap-2 pt-1">
-          <View role="button" focusable onPress={() => void check()}
-            class="flex-1 h-12 items-center justify-center rounded-[14px] bg-primary px-4 active:opacity-85">
-            <Copy size={14} bold class="text-primary-foreground">已完成登录</Copy>
-          </View>
-          <View role="button" focusable onPress={cancel}
-            class="h-12 items-center justify-center rounded-[14px] bg-background px-4 active:opacity-70">
-            <Copy size={14}>取消</Copy>
-          </View>
-        </View>
-      </View> : <>
-        <View role="button" focusable testID="welcome-sign-in" disabled={busy()} onPress={() => void startSignIn()}
-          class="h-[50px] items-center justify-center rounded-[14px] bg-primary px-5 disabled:opacity-45 active:opacity-85">
-          <Copy size={16} bold class="text-primary-foreground">
-            {busy() ? "正在前往登录…" : "登录 OpenBitFun"}
-          </Copy>
-        </View>
-
-        <View role="button" focusable testID="welcome-skip-login"
-          onPress={() => { hapticSelection(); skipWelcomeLogin(); }}
-          class="h-11 items-center justify-center active:opacity-55">
-          <Copy size={14} muted>先在本地使用</Copy>
-        </View>
+      {pendingLogin() ? <PendingLoginPanel showMethods code={pendingLogin()?.userCode}
+          onOpen={openPage} onCheck={check} onCancel={cancel}/> : <>
+        <Action variant="primary" testID="welcome-sign-in" busy={busy()}
+          title={busy() ? "正在前往登录…" : "登录 OpenBitFun"} onPress={() => void startSignIn()}/>
+        <Action variant="quiet" testID="welcome-skip-login" title="先在本地使用"
+          onPress={() => { hapticSelection(); skipWelcomeLogin(); }}/>
       </>}
     </View>
   </View>;

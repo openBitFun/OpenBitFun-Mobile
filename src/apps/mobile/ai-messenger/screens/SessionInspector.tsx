@@ -4,7 +4,7 @@ import { navigation, openChat } from "../navigation";
 import { conversationById, deviceById, sessionById } from "../domain/model";
 import { ART, orbColorForMood, type BifangMood } from "../assets";
 import { BifangSprite } from "../components/BifangCompanion";
-import { Action, Copy, PageHeader } from "../components/Primitives";
+import { Action, Copy, PageHeader } from "../ui";
 
 function moodOf(status: string): BifangMood {
   if (status === "awaiting_approval") return "awaiting";
@@ -83,11 +83,11 @@ export function SessionInspector(p: { id: string }) {
 
       {current.linkedTaskId ? <Action
         title="查看关联委托 ›"
-        primary
+        variant="primary"
         onPress={() => navigation.push({ name: "task", id: current.linkedTaskId! })}
       /> : pendingProposal ? <Action
         title={`去「${proposalThread?.title ?? "专题"}」确认毕方提案 ›`}
-        primary
+        variant="primary"
         onPress={() => openChat(pendingProposal.conversationId)}
       /> : null}
 

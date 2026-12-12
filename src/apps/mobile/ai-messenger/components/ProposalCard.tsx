@@ -3,7 +3,8 @@ import { deviceById, taskById } from "../domain/model";
 import type { ExecutionTarget, State, TaskProposal } from "../domain/types";
 import { dispatch, hapticSelection, hapticSuccess } from "../store";
 import { navigation } from "../navigation";
-import { Action, Copy, Status } from "./Primitives";
+import { TaskStatusBadge } from "./TaskStatusBadge";
+import { Action, Copy } from "../ui";
 
 export function ProposalCard(p: { state: State; proposal: TaskProposal }) {
   const chosenTarget = signal<ExecutionTarget>(p.proposal.suggestedTarget);
@@ -52,7 +53,7 @@ export function ProposalCard(p: { state: State; proposal: TaskProposal }) {
       class="w-full max-w-[360px] rounded-3xl border border-border bg-card p-4 gap-2 active:bg-muted">
       <View class="flex-row items-center justify-between gap-2">
         <Copy size={12} class="text-obf-assistant-ink" bold>已确认转为任务</Copy>
-        {task ? <Status value={task.status}/> : null}
+        {task ? <TaskStatusBadge value={task.status}/> : null}
       </View>
       <Copy bold size={15}>{p.proposal.title}</Copy>
       <View class="flex-row items-center justify-end">
@@ -91,7 +92,7 @@ export function ProposalCard(p: { state: State; proposal: TaskProposal }) {
       <Copy size={12} class="text-obf-warning-ink">范围：{p.proposal.approval?.resource ?? device()?.name ?? "目标设备"}</Copy>
     </View> : null}
     <View class="flex-row gap-2 pt-0.5">
-      <View class="flex-1"><Action title="确认并开始" primary disabled={!canConfirm()} onPress={confirm}/></View>
+      <View class="flex-1"><Action title="确认并开始" variant="primary" disabled={!canConfirm()} onPress={confirm}/></View>
       <View class="flex-1"><Action title="先聊聊" onPress={dismiss}/></View>
     </View>
   </View>;
