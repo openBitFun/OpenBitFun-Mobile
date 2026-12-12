@@ -26,6 +26,14 @@ export function GenUICard(p: {
   const handledActions = signal<Record<string, boolean>>({});
 
   const validated = () => validateGenUIPayload(p.payloadJson, p.fallbackText);
+  const checklistProgress = () => {
+    const payload = validated();
+    if (!payload.ok) return null;
+    const items = payload.payload.blocks.flatMap(block => block.type === "checklist" ? block.items : []);
+    if (!items.length) return null;
+    const checked = items.filter(item => p.checklistState?.[item.id] ?? item.checked).length;
+    return { checked, total: items.length };
+  };
 
   function toggleChecklist(itemId: string, initial: boolean) {
     hapticSelection();
@@ -90,10 +98,12 @@ export function GenUICard(p: {
             const isChecked = () => p.checklistState?.[item.id] ?? item.checked;
             return <View role="checkbox" testID={"check-" + p.cardId + "-" + item.id} focusable accessibilityState={{ checked: isChecked() }}
               onPress={() => toggleChecklist(item.id, item.checked)}
-              class="min-h-11 flex-row items-center gap-2.5 rounded-xl bg-secondary px-3 py-2.5 active:opacity-75">
-              <Copy size={14} bold class={isChecked() ? "text-obf-link" : "text-muted-foreground"}>
-                {isChecked() ? "☑" : "☐"}
-              </Copy>
+              class="min-h-12 flex-row items-center gap-2 rounded-xl px-2 active:bg-secondary">
+              <View class="h-12 w-12 shrink-0 items-center justify-center">
+                <View class={`h-6 w-6 items-center justify-center rounded-md border ${isChecked() ? "border-primary bg-primary" : "border-muted-foreground bg-background"}`}>
+                  {isChecked() ? <Copy size={17} bold class="text-primary-foreground">✓</Copy> : null}
+                </View>
+              </View>
               <View class="min-w-0 flex-1 gap-0.5">
                 <Copy size={13} bold={!isChecked()} muted={isChecked()}>{item.label}</Copy>
                 {item.detail ? <Copy size={11} muted>{item.detail}</Copy> : null}
@@ -137,7 +147,10 @@ export function GenUICard(p: {
 
   return <View class="w-full max-w-[356px] rounded-3xl border border-border bg-card p-4 gap-3"
     style={{ boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(23, 23, 23, 0.06)" }] }}>
-    <Copy bold size={16}>{res.payload.title}</Copy>
+    <View class="flex-row items-start justify-between gap-3">
+      <Copy bold size={16} class="min-w-0 flex-1">{res.payload.title}</Copy>
+      {checklistProgress() ? <Copy size={12} bold muted>{checklistProgress()!.checked}/{checklistProgress()!.total} 已核对</Copy> : null}
+    </View>
     <View class="gap-2.5">{res.payload.blocks.map(renderBlock)}</View>
   </View>;
 }

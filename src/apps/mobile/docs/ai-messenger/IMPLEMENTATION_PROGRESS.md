@@ -69,6 +69,11 @@ Continue visual refinement and validate native approval outcomes with a connecte
 - Domain tests verify a new archive instance restores positions, drafts do not enter the stored record, malformed positions are rejected, logout removes a thread position, and the 40-thread bound is enforced. The full iPhone 16e suite passed serially: App 6, Composer 1, History 1, TaskDetail 4. Root checks passed UI 20, domain 44, theme and contract 3 plus color audit. `nsh check .` and `nsh build` passed.
 - NSH's test runner isolates separate test cases' local storage, so the simulator scenario reloads a newly created archive within the same app test. The app loads the persistent NSH storage during startup. A forced process termination and relaunch was not exercised in this simulator run.
 
+## Structured checklist readability · 2026-12-12
+
+- GenUI checklist cards summarize completion next to the title. Each item now uses a 24-point checkbox with a full-width row at least 48 points high, replacing the 14-point text glyph as the only control affordance.
+- History passed on the iPhone 16e simulator. It checks row height and width, the 0/1 to 1/1 progress change, preservation across conversation switches, and the return to 0/1 after unchecking. The [simulator capture](review-v2/implementation-2026-12-12/11-checklist-final.jpg) includes the test harness controls.
+
 ## Task drafts and conversation handoff · 2026-12-12
 
 - The form and proposal previously entered a local running or approval state without submitting to the native agent. They now create a local draft. Only explicit saves enter the v3 archive. The ordinary chat input remains in memory. Users can add requirements, hide or restore a draft in 此刻 and carry it to the original private thread for review. An existing chat draft is preserved. A repeated handoff of the same trailing text adds no duplicate.
