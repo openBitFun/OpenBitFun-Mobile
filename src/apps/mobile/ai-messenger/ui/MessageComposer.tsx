@@ -14,24 +14,41 @@ type MessageComposerProps = {
 
 export function MessageComposer(p: MessageComposerProps) {
   const inputContentHeight = signal(40);
+  const composing = signal(false);
+  // UIKit delivers the final edit before ending composition. Keep marked
+  // text out of the conversation draft until that last edit has arrived.
+  let pendingEdit: string | undefined;
   const inputHeight = () => Math.min(116, Math.max(40, inputContentHeight()));
 
   function submit() {
-    if (!p.onStop && p.value.trim()) p.onSend();
+    if (!composing() && !p.onStop && p.value.trim()) p.onSend();
   }
 
   return <View class="min-h-12 max-h-[124px] flex-row items-end rounded-[24px] border border-border bg-background px-0.5 py-1"
     style={{ glassEffect: "regular", overflow: "hidden" }}>
     {p.leadingAction ?? <View class="w-4"/>}
-    <Input testID={p.inputID} value={p.value} onChange={({ value }) => p.onChange(value)}
-      multiline submitBehavior="newline" onSubmit={submit} onContentSizeChange={({ size }) => inputContentHeight.set(size.height)}
+    <Input testID={p.inputID} value={p.value}
+      multiline submitBehavior="newline" onSubmit={submit}
+      onChange={({ value }) => {
+        if (composing()) pendingEdit = value;
+        else p.onChange(value);
+      }}
+      onCompositionChange={({ composing: active }) => {
+        if (!active && pendingEdit !== undefined) {
+          p.onChange(pendingEdit);
+          pendingEdit = undefined;
+        }
+        composing.set(active);
+      }}
+      onContentSizeChange={({ size }) => inputContentHeight.set(size.height)}
       accessibilityLabel={"发消息给" + p.recipient}
       placeholder="发消息" class="min-w-0 flex-1 text-foreground"
       style={{ fontSize: 16, lineHeight: 22, height: inputHeight(), maxHeight: 116, textAlignVertical: "top", paddingTop: 9 }}/>
     {p.onStop || p.value.trim() ? <Button
       accessibilityLabel={p.onStop ? "停止生成" : "发给" + p.recipient}
+      disabled={!p.onStop && composing()}
       onPress={() => { if (p.onStop) p.onStop(); else submit(); }}
-      class="w-11 h-11 items-center justify-center active:opacity-60">
+      class="w-11 h-11 items-center justify-center active:opacity-60 disabled:opacity-40">
       <View class="w-8 h-8 rounded-full bg-primary items-center justify-center">
         <ControlIcon name={p.onStop ? "stop" : "send"} size={20} inverted/>
       </View>

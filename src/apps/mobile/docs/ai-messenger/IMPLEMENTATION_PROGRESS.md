@@ -23,7 +23,7 @@ Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-mess
 
 ## Current priorities
 
-1. Verify multiline input with Chinese input-method composition, keyboard movement, safe-area changes, narrow screens, and larger text. Only newline and content-height behavior have been verified on the current simulator.
+1. Check candidate selection with the system keyboard, safe-area changes, narrow screens and larger text. NSH can simulate marked text and cancellation.
 2. Persist reading positions across app restarts without archiving private draft text. Add restoration and stale-message handling to the reading-position model.
 3. Establish a shared visual baseline in the actual NSH screens. Reconcile mobile semantic roles with existing OpenBitFun design tokens while preserving native navigation and system behavior. Review light and dark screenshots at regular and narrow widths.
 4. Improve assistant response typography and structured-message density, then bring 此刻 and task detail into the same visual and state language.
@@ -59,3 +59,9 @@ Prioritize actionable native permission requests in 此刻, prevent expired acti
 - Retired the template completion action and local-only execution controls from the official detail screen. Older records remain readable. A selected computer contributes a visible name to the editable request. No permission or execution is inferred from it. Native approval decisions and native published documents remain independent. Sending an edited request does not update the saved draft or establish task progress. Linking turns and deliveries to tasks needs an explicit native identity contract.
 - Simulator path on iPhone 16e with iOS 26.3, using NSH 0.9.0. Start with an unsent message, press +, save, add a requirement, hide, reopen from chat, restore, visit 此刻, append to the original message and try to send before model setup. A separate test converts a topic message into a draft using the test-only history. Both passed in light and dark with the latter using accessibility-large. The simulator settings were restored. Footer visibility is asserted during entry and review. App passed 6/6. Root checks passed 20 UI, 41 domain, 3 theme and contract tests, and the color audit. NSH check and build passed.
 - Evidence includes the [intermediate local-only status](review-v2/implementation-2026-12-12/task-intermediate.jpg), [form](review-v2/implementation-2026-12-12/12-task-form.jpg), [detail](review-v2/implementation-2026-12-12/13-task-detail.jpg), [handoff](review-v2/implementation-2026-12-12/14-task-chat.jpg), [此刻](review-v2/implementation-2026-12-12/15-task-now.jpg) and [large-text detail](review-v2/implementation-2026-12-12/13-task-detail-dark.jpg). The first capture was taken after removing the demo button. Device replacement and offline conditions were tested in domain code only.
+
+## Multiline Chinese input · 2026-12-12
+
+- The send button dims and rejects submission while text is marked. Stop generation remains available. The composer buffers edits until composition ends because UIKit delivers the final edit before the end event.
+- Composer passed on iPhone 16e and 17 Pro Max. Starting without a model, insert a newline, paste two lines, [compose pinyin](review-v2/implementation-2026-12-12/18-ime-composition.jpg), cancel, check the exact draft, paste committed Chinese, visit New Task and [return](review-v2/implementation-2026-12-12/19-ime-restored.jpg). The original height and clearing checks still run. TaskDetail passed serially on 16e. NSH check passed.
+- NSH typing can leave the last character marked. The test establishes a committed suffix via paste before composing. System candidate selection and keyboard graphics remain unverified.
