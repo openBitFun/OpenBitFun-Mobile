@@ -1,4 +1,4 @@
-import { View, type JSX } from "nsh";
+import { signal, View, type JSX } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ControlIcon } from "./ControlIcon";
 
@@ -13,16 +13,21 @@ type MessageComposerProps = {
 };
 
 export function MessageComposer(p: MessageComposerProps) {
+  const inputContentHeight = signal(40);
+  const inputHeight = () => Math.min(116, Math.max(40, inputContentHeight()));
+
   function submit() {
     if (!p.onStop && p.value.trim()) p.onSend();
   }
 
-  return <View class="h-12 flex-row items-center rounded-[24px] border border-border bg-background px-0.5"
+  return <View class="min-h-12 max-h-[124px] flex-row items-end rounded-[24px] border border-border bg-background px-0.5 py-1"
     style={{ glassEffect: "regular", overflow: "hidden" }}>
     {p.leadingAction ?? <View class="w-4"/>}
     <Input testID={p.inputID} value={p.value} onChange={({ value }) => p.onChange(value)}
-      returnKeyType="send" onSubmit={submit} accessibilityLabel={"发消息给" + p.recipient}
-      placeholder="发消息" class="min-w-0 flex-1 h-11 text-foreground" style={{ fontSize: 16 }}/>
+      multiline submitBehavior="newline" onSubmit={submit} onContentSizeChange={({ size }) => inputContentHeight.set(size.height)}
+      accessibilityLabel={"发消息给" + p.recipient}
+      placeholder="发消息" class="min-w-0 flex-1 text-foreground"
+      style={{ fontSize: 16, lineHeight: 22, height: inputHeight(), maxHeight: 116, textAlignVertical: "top", paddingTop: 9 }}/>
     {p.onStop || p.value.trim() ? <Button
       accessibilityLabel={p.onStop ? "停止生成" : "发给" + p.recipient}
       onPress={() => { if (p.onStop) p.onStop(); else submit(); }}

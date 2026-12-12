@@ -1,0 +1,48 @@
+# OpenBitFun Mobile implementation progress
+
+Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-messenger`. UI claims in this log distinguish simulator results from code that has not been verified in a running app.
+
+## Product baseline
+
+- Keep the primary tabs **对话 / 此刻 / 我的**. Chat is the user's expression and delegation surface. 此刻 presents useful changes, decisions, and delivered work. 我的 manages identity, the assistant, memory, connections, and permissions.
+- Treat conversation, proactive updates, long-term attention, memory, and task execution as connected capabilities of one Personal Agent.
+- Carry desktop context into relevant conversations, updates, evidence, authorization, and task continuation. Keep the underlying agent runtime terminology out of routine user flows.
+- Do not make notes the main first-use path. Support managed setup and BYO setup, and keep useful local capabilities available while the model is unconfigured.
+- Express Bifang's personality through remembered preferences, consistent behavior, considered initiative, and a continuing relationship.
+
+## Completed and verified
+
+- Prevented an unconfigured chat from appearing sent. Preserve its draft and offer a path to model settings.
+- Made task detail read the current task state and persisted structured-message checklist choices.
+- Kept chat drafts when navigating to model settings. Clear local drafts and reading anchors when the account signs out.
+- Replaced the chat's unbounded scrolling view with a native list. Keep its viewport below the page header and above the composer. Restore a conversation's visible message and offset, count new messages while reading, and offer a return-to-latest control.
+- Made the chat composer multiline. Return inserts a newline. The explicit send button sends. It grows with content to 116 points, then retains an editable scrollable text area. The simulator verifies the draft stays unsent across Return, reaches the height cap, and shrinks when cleared.
+- Captured before-and-after simulator screenshots in [the implementation evidence folder](review-v2/implementation-2026-12-12/), including the focused multiline composer state. `App.ios.test.tsx` passes 6 tests, `Composer.ios.test.tsx` passes 1, and `History.ios.test.tsx` passes 1. The history test covers the 60-message and 500-message reading, incoming-message, conversation-switch, task-navigation, and streaming checks.
+- Verified this iteration on iOS Simulator 26.3, iPhone 17 Pro Max. The composer test confirms Return inserts newlines without sending, the field expands up to its cap, and clearing the draft shrinks it. The captured image shows a multiline draft in the unconfigured-model state, with the composer above the tab bar.
+- Re-ran `pnpm run check` successfully with UI 20, domain 38, theme and NSH contracts 3, plus the color audit. `nsh check .` and `nsh build` also pass.
+
+## Current priorities
+
+1. Verify multiline input with Chinese input-method composition, keyboard movement, safe-area changes, narrow screens, and larger text. Only newline and content-height behavior have been verified on the current simulator.
+2. Persist reading positions across app restarts without archiving private draft text. Add restoration and stale-message handling to the reading-position model.
+3. Establish a shared visual baseline in the actual NSH screens. Reconcile mobile semantic roles with existing OpenBitFun design tokens while preserving native navigation and system behavior. Review light and dark screenshots at regular and narrow widths.
+4. Improve assistant response typography and structured-message density, then bring 此刻 and task detail into the same visual and state language.
+5. Validate real cross-device evidence and authorization outcomes when the connected desktop service is available. Do not show fixture data as a live result.
+
+## Design decisions and tradeoffs
+
+- Conversation history is virtualized with the NSH native `List`. Message identity is the list key. Reading position is keyed by conversation ID and the first visible message. This improves long histories while preserving viewport stability.
+- Reading position and unsent drafts currently stay in process memory. Logout clears them. Restart restoration and cursor restoration remain open.
+- The composer uses a single-row presentation until content needs more room, then grows in place. At its cap, the native multiline input keeps its own scrolling. A dedicated explicit send control avoids confusing Return with Send on iOS.
+- Simulator checks are the current acceptance surface. No result in this iteration claims physical-device behavior.
+
+## Validation and environment
+
+- iOS Simulator 26.3, iPhone 17 Pro Max. Formal entry run with `nsh test App.ios.test.tsx --target ios` and `nsh test History.ios.test.tsx --target ios`.
+- Xcode is installed outside the active command-line-tools selection. Simulator commands must set `DEVELOPER_DIR="$HOME/Applications/Xcode-26.3/Xcode.app/Contents/Developer"`. No repository build configuration was changed to compensate.
+- A history test run overlapped with the full chat suite and timed out while both used the same simulator. Rerunning the history test sequentially passed in 13.7 seconds.
+- No current implementation blocker. Physical-device verification is deferred because the user asked to use the simulator.
+
+## Next iteration
+
+First run the full root and focused NSH checks for the composer. Then use the simulator to inspect and refine keyboard-safe chat layout at narrow width and with larger text. Continue the visual baseline work in formal NSH screens, save before-and-after screenshots, update this record, and commit the scoped change.
