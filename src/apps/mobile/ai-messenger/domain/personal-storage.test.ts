@@ -5,7 +5,7 @@ import { createDemoState } from "../fixtures/demo.ts";
 import { outingConversationId, outingMemoryId } from "./outings.ts";
 import { workConversationId, workQuestionId } from "./work-reply.ts";
 import { defaultWardrobe } from "./appearance.ts";
-import { liveArchive, personalArchive } from "./personal-storage.ts";
+import { chatReadingArchive, liveArchive, personalArchive } from "./personal-storage.ts";
 
 function memoryDisk(initial: string | null = null) {
   let value = initial;
@@ -58,6 +58,40 @@ test("reopen preserves a GenUI checklist selection with its message archive", as
   await archive.save(state, defaultWardrobe);
   const restored = (await liveArchive(disk, () => {}).load())?.state;
   assert.deepEqual(restored?.messages.find(message => message.genUiCard?.cardId === "archive-card")?.genUiCard?.checklistState, { first: true });
+});
+
+test("chat reading positions survive restart without persisting message or draft text", async () => {
+  const disk = memoryDisk();
+  const firstLaunch = chatReadingArchive(disk, () => {});
+  assert.deepEqual([...await firstLaunch.load()], []);
+  firstLaunch.save("primary", { firstId: "message-12", offset: 18.5, lastId: "message-20" });
+  firstLaunch.save("topic:planning", { firstId: "message-3", offset: 0, lastId: "message-9" });
+  await firstLaunch.flush();
+  const saved = await disk.getItem("bifang.chat.reading.v1");
+  assert.ok(saved);
+  assert.equal(saved.includes("private draft text"), false);
+
+  const nextLaunch = chatReadingArchive(disk, () => {});
+  assert.deepEqual([...await nextLaunch.load()], [
+    ["primary", { firstId: "message-12", offset: 18.5, lastId: "message-20" }],
+    ["topic:planning", { firstId: "message-3", offset: 0, lastId: "message-9" }],
+  ]);
+  nextLaunch.remove("primary");
+  await nextLaunch.flush();
+  assert.deepEqual([...(await chatReadingArchive(disk, () => {}).load())], [
+    ["topic:planning", { firstId: "message-3", offset: 0, lastId: "message-9" }],
+  ]);
+});
+
+test("chat reading positions reject damaged entries and bound stored thread history", async () => {
+  const disk = memoryDisk(JSON.stringify({ version: 1, positions: { primary: { firstId: "secret", offset: Infinity, lastId: "x" } } }));
+  const reports: (string | null)[] = [];
+  const archive = chatReadingArchive(disk, message => reports.push(message));
+  assert.deepEqual([...(await archive.load())], []);
+  assert.match(reports[0] ?? "", /阅读位置/);
+  for (let i = 0; i < 45; i++) archive.save("thread-" + i, { firstId: "first", offset: 0, lastId: "last" });
+  await archive.flush();
+  assert.equal((await chatReadingArchive(disk, () => {}).load()).size, 40);
 });
 
 test("unknown, malformed or incomplete records are preserved until explicit reset", async () => {

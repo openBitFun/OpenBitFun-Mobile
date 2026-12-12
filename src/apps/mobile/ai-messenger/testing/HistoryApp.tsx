@@ -1,12 +1,15 @@
-import { effect, mount, signal, View } from "nsh";
+import { effect, mount, signal, Storage, View } from "nsh";
 import { Button } from "nsh/base";
 import { createCleanState, reduce } from "../domain/model";
-import { appState, nativeBootReady } from "../store";
+import { chatReadingArchive } from "../domain/personal-storage";
+import { appState, chatReadingPositions, flushChatReadingPositions, nativeBootReady } from "../store";
 import AppShell from "../AppShell";
 import { Copy } from "../ui";
 
 function HistoryApp() {
   const ready = signal(false);
+  const savedAnchor = signal("");
+  const restoredAnchor = signal("");
   effect(() => {
     if (!nativeBootReady()) return;
     const state = reduce(createCleanState(), { type: "create_topic", id: "long", title: "项目进度", now: 0 });
@@ -58,6 +61,16 @@ function HistoryApp() {
       now: Date.now(),
     }));
   }
+  async function flushReadingPosition() {
+    await flushChatReadingPositions();
+    savedAnchor.set(chatReadingPositions.get("primary")?.firstId ?? "none");
+  }
+  async function reloadReadingPosition() {
+    const restored = await chatReadingArchive(Storage, () => {}).load();
+    chatReadingPositions.clear();
+    for (const [threadId, position] of restored) chatReadingPositions.set(threadId, position);
+    restoredAnchor.set(chatReadingPositions.get("primary")?.firstId ?? "none");
+  }
   return <View class="flex-1">
     {ready() ? <AppShell/> : null}
     {!requested() ? <>
@@ -70,6 +83,14 @@ function HistoryApp() {
       <Button testID="request-approval" class="absolute right-4 top-36 h-11 px-3 bg-secondary" onPress={requestApproval}>
         <Copy>授权</Copy>
       </Button>
+      <Button testID="flush-reading-position" class="absolute right-4 top-48 h-11 px-3 bg-secondary" onPress={() => void flushReadingPosition()}>
+        <Copy>保存阅读位置</Copy>
+      </Button>
+      {savedAnchor() ? <Copy>已保存阅读位置：{savedAnchor()}</Copy> : null}
+      {savedAnchor() ? <Button testID="reload-reading-position" class="absolute right-4 top-60 h-11 px-3 bg-secondary" onPress={() => void reloadReadingPosition()}>
+        <Copy>重新读取阅读位置</Copy>
+      </Button> : null}
+      {restoredAnchor() ? <Copy>已恢复阅读位置：{restoredAnchor()}</Copy> : null}
     </> : null}
   </View>;
 }

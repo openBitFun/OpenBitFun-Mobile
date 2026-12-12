@@ -4,7 +4,7 @@ import { actionable } from "./domain/attention";
 import { createCleanState, reduce, type Action } from "./domain/model.ts";
 import type { State } from "./domain/types.ts";
 import { defaultWardrobe, type BifangColor, type BifangFinish } from "./domain/appearance";
-import { liveArchive } from "./domain/personal-storage";
+import { chatReadingArchive, liveArchive, type ChatReadingPosition } from "./domain/personal-storage";
 import {
   cancelAgentTurn,
   clearByoApiKey,
@@ -55,11 +55,17 @@ export const activeTab = signal<Tab>("对话");
 export const activeConversationId = signal<string>("primary");
 // Keep drafts in memory across navigation without writing unsent text to the archive.
 export const chatDrafts = signal<Record<string, string>>({});
-export const chatReadingPositions = new Map<string, { firstId: string; offset: number; lastId: string }>();
+export const chatReadingPositions = new Map<string, ChatReadingPosition>();
+const readingArchive = chatReadingArchive(Storage, message => {
+  if (message) archiveNotice.set(message);
+  else if (archiveNotice() === "阅读位置未能恢复，将从最新消息打开。" ||
+      archiveNotice() === "阅读位置尚未保存到本机。") archiveNotice.set(null);
+});
 
 function clearChatSession() {
   chatDrafts.set({});
   chatReadingPositions.clear();
+  readingArchive.clear();
   approvalFeedback.set({});
 }
 
@@ -96,7 +102,8 @@ const turnMessages = new Map<string, string>();
 let eventLoopStarted = false;
 
 const archive = liveArchive(Storage, message => archiveNotice.set(message));
-void archive.load().then(saved => {
+void Promise.all([archive.load(), readingArchive.load()]).then(([saved, readingPositions]) => {
+  for (const [threadId, position] of readingPositions) chatReadingPositions.set(threadId, position);
   if (saved) {
     wardrobe.set(saved.appearance);
     appState.set(reduce(saved.state, { type: "clear_stale_streaming" }));
@@ -407,7 +414,23 @@ export async function recoverInterruptedTurn(
 }
 
 export async function handleAppBackgrounded(): Promise<void> {
+  await flushChatReadingPositions();
   await notifyAgentBackground().catch(() => {});
+}
+
+export function saveChatReadingPosition(threadId: string, position: ChatReadingPosition): void {
+  chatReadingPositions.delete(threadId);
+  chatReadingPositions.set(threadId, position);
+  readingArchive.save(threadId, position);
+}
+
+export function removeChatReadingPosition(threadId: string): void {
+  chatReadingPositions.delete(threadId);
+  readingArchive.remove(threadId);
+}
+
+export async function flushChatReadingPositions(): Promise<void> {
+  await readingArchive.flush();
 }
 
 export async function saveModelSettings(input: SaveModelSettingsInput): Promise<PublicModelConfig> {

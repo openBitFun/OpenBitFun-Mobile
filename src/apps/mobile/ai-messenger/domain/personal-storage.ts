@@ -58,6 +58,107 @@ interface LocalStorage {
   setItem(key: string, value: string): Promise<void>;
 }
 
+export type ChatReadingPosition = { firstId: string; offset: number; lastId: string };
+
+const readingPositionStorageKey = "bifang.chat.reading.v1";
+const maxReadingThreads = 40;
+
+function readReadingPositions(raw: string): Map<string, ChatReadingPosition> {
+  const record: unknown = JSON.parse(raw);
+  if (!record || typeof record !== "object" || Array.isArray(record) ||
+      (record as { version?: unknown }).version !== 1 ||
+      !(record as { positions?: unknown }).positions ||
+      typeof (record as { positions?: unknown }).positions !== "object" ||
+      Array.isArray((record as { positions?: unknown }).positions)) {
+    throw new Error("Damaged chat reading positions");
+  }
+  const entries = Object.entries((record as { positions: Record<string, unknown> }).positions);
+  if (entries.length > maxReadingThreads) throw new Error("Too many chat reading positions");
+  const positions = new Map<string, ChatReadingPosition>();
+  for (const [threadId, value] of entries) {
+    if (!threadId || threadId.length > 160 || !value || typeof value !== "object") {
+      throw new Error("Damaged chat reading position");
+    }
+    const item = value as Partial<ChatReadingPosition>;
+    if (typeof item.firstId !== "string" || !item.firstId || item.firstId.length > 256 ||
+        typeof item.lastId !== "string" || !item.lastId || item.lastId.length > 256 ||
+        typeof item.offset !== "number" || !Number.isFinite(item.offset) || Math.abs(item.offset) > 100_000) {
+      throw new Error("Damaged chat reading position");
+    }
+    positions.set(threadId, { firstId: item.firstId, offset: item.offset, lastId: item.lastId });
+  }
+  return positions;
+}
+
+/** Persist only conversation and message identities plus a pixel offset. Draft text is never included. */
+export function chatReadingArchive(storage: LocalStorage, report: (message: string | null) => void) {
+  let writable = false;
+  let positions = new Map<string, ChatReadingPosition>();
+  let pending: Map<string, ChatReadingPosition> | undefined;
+  let writing: Promise<void> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  async function load() {
+    writable = false;
+    try {
+      const raw = await storage.getItem(readingPositionStorageKey);
+      positions = raw === null ? new Map() : readReadingPositions(raw);
+    } catch {
+      positions = new Map();
+      report("阅读位置未能恢复，将从最新消息打开。");
+    }
+    writable = true;
+    return new Map(positions);
+  }
+
+  async function flush() {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    if (writing) return writing;
+    writing = (async () => {
+      while (pending) {
+        const current = pending;
+        pending = undefined;
+        try {
+          await storage.setItem(readingPositionStorageKey, JSON.stringify({
+            version: 1,
+            positions: Object.fromEntries([...current].slice(-maxReadingThreads)),
+          }));
+          report(null);
+        } catch {
+          report("阅读位置尚未保存到本机。");
+        }
+      }
+    })().finally(() => { writing = undefined; });
+    return writing;
+  }
+
+  function update(next: Map<string, ChatReadingPosition>) {
+    positions = next;
+    if (!writable) return;
+    pending = new Map([...positions].slice(-maxReadingThreads));
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { void flush(); }, 250);
+  }
+
+  return {
+    load,
+    save(threadId: string, position: ChatReadingPosition) {
+      const next = new Map(positions);
+      next.delete(threadId);
+      next.set(threadId, position);
+      update(next);
+    },
+    remove(threadId: string) {
+      const next = new Map(positions);
+      next.delete(threadId);
+      update(next);
+    },
+    clear() { update(new Map()); },
+    flush,
+  };
+}
+
 export function personalArchive(storage: LocalStorage, report: (message: string | null) => void) {
   let writable = false;
   let pending: { state: State; appearance: Wardrobe } | undefined;

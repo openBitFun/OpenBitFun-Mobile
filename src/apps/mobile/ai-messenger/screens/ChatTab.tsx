@@ -1,6 +1,6 @@
 import { computed, effect, Image, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { Button } from "nsh/base";
-import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, dispatch, hapticSelection, markLiveImRead, modelConfig, recoverInterruptedTurn, recoveryItems, runtimeNotice, sendDirectImMessage, sendToBifang } from "../store";
+import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, dispatch, hapticSelection, markLiveImRead, modelConfig, recoverInterruptedTurn, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, sendDirectImMessage, sendToBifang } from "../store";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -268,7 +268,9 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   // A new list per thread gives each conversation its own initial scroll position.
   function historyForThread(id: string) {
     const saved = chatReadingPositions.get(id);
-    const initialIndex = saved ? untracked(messages).findIndex(message => message.id === saved.firstId) : -1;
+    const savedFirstIndex = saved ? untracked(messages).findIndex(message => message.id === saved.firstId) : -1;
+    const savedLastIndex = saved ? untracked(messages).findIndex(message => message.id === saved.lastId) : -1;
+    const initialIndex = savedFirstIndex >= 0 ? savedFirstIndex : savedLastIndex;
     const readingAfter = signal(initialIndex >= 0 && saved ? saved.lastId : null);
     const updates = computed(() => {
       const last = readingAfter();
@@ -283,7 +285,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     function followLatest() {
       sequence++;
       readingAfter.set(null);
-      chatReadingPositions.delete(id);
+      removeChatReadingPosition(id);
     }
 
     jumpToLatest = () => {
@@ -305,7 +307,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       void list.measureScrollPosition().then(position => {
         if (request !== sequence || !position) return;
         const first = items[position.index];
-        if (first) chatReadingPositions.set(id, { firstId: first.id, offset: position.offset, lastId });
+        if (first) saveChatReadingPosition(id, { firstId: first.id, offset: position.offset, lastId });
       });
     }
 
@@ -321,8 +323,14 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           if (restored || !list) return;
           restored = true;
           if (saved && initialIndex >= 0) {
-            list.scrollToIndex({ index: initialIndex, viewOffset: -saved.offset, animated: false });
-          }
+            const restoredMessage = untracked(messages)[initialIndex];
+            list.scrollToIndex({ index: initialIndex, viewOffset: restoredMessage.id === saved.firstId ? -saved.offset : 0, animated: false });
+            if (savedFirstIndex < 0 || savedLastIndex < 0) saveChatReadingPosition(id, {
+              firstId: restoredMessage.id,
+              offset: savedFirstIndex < 0 ? 0 : saved.offset,
+              lastId: savedLastIndex < 0 ? restoredMessage.id : saved.lastId,
+            });
+          } else if (saved) removeChatReadingPosition(id);
         }}
         onScroll={remember}
         header={() => <View>

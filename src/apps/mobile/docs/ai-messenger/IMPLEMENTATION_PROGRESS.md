@@ -23,15 +23,15 @@ Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-mess
 
 ## Current priorities
 
-1. Check candidate selection with the system keyboard, safe-area changes, narrow screens and larger text. NSH can simulate marked text and cancellation.
-2. Persist reading positions across app restarts without archiving private draft text. Add restoration and stale-message handling to the reading-position model.
-3. Establish a shared visual baseline across real NSH screens and refine response typography and structured-message density. Review narrow screens alongside light, dark, and larger text.
-5. Validate real cross-device evidence and authorization outcomes when the connected desktop service is available. Do not show fixture data as a live result.
+1. Check Chinese candidate selection with the system keyboard, keyboard movement, safe areas, narrow screens and larger text. NSH can verify marked text and cancellation, while real candidate selection remains open.
+2. Validate approval resolution and expiry against a connected desktop service. The current E2E uses an explicitly test-only request.
+3. Establish a shared visual baseline in the actual NSH screens and refine response typography and structured-message density across light, dark, narrow and larger-text layouts.
+4. Restore the composer cursor only if it can be done without persisting private draft contents. Draft text remains in process memory.
 
 ## Design decisions and tradeoffs
 
 - Conversation history is virtualized with the NSH native `List`. Message identity is the list key. Reading position is keyed by conversation ID and the first visible message. This improves long histories while preserving viewport stability.
-- Reading position and unsent drafts currently stay in process memory. Logout clears them. Restart restoration and cursor restoration remain open.
+- Reading anchors persist conversation and message IDs plus a bounded pixel offset in a separate NSH storage entry. Unsent draft text stays in process memory. Logout clears the anchors and drafts. The composer cursor remains unpersisted.
 - The composer uses a single-row presentation until content needs more room, then grows in place. At its cap, the native multiline input keeps its own scrolling. A dedicated explicit send control avoids confusing Return with Send on iOS.
 - Simulator checks are the current acceptance surface. No result in this iteration claims physical-device behavior.
 
@@ -44,13 +44,13 @@ Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-mess
 
 ## Next iteration
 
-Prioritize actionable native permission requests in 此刻, prevent expired actions, then continue composing and launch-position checks.
+Continue visual refinement and validate native approval outcomes with a connected desktop service.
 
 ## Chat continuity and checklist verification · 2026-12-12
 
 - The iPhone 16e simulator passed App (6) and Composer (1). The keyboard area is excluded from NSH screenshots. Chinese text insertion does not prove marked-text composition.
 - History uses the real app shell with a test-only history and incoming events. Scroll above the latest message, receive two updates, switch to the 500-message topic, toggle the checklist, switch away and back, then uncheck it. Return to the reading line, visit New Task and finally jump to the streamed reply. See [earlier history](review-v2/implementation-2026-12-12/07-before.jpg), [reading](review-v2/implementation-2026-12-12/07-reading.jpg), [return](review-v2/implementation-2026-12-12/08-return.jpg) and [checklist](review-v2/implementation-2026-12-12/11-checklist.jpg).
-- The extended History test timed out once on initial positioning on iPhone 16e. Two subsequent 16e runs and one 17 Pro Max run passed. Track launch positioning separately. The v3 live archive round trip is covered with in-memory storage and a renderable checklist. Native process restart remains unverified.
+- The extended History test timed out once on initial positioning on iPhone 16e. Two subsequent 16e runs and one 17 Pro Max run passed. The v3 live archive round trip is covered with in-memory storage and a renderable checklist. A forced native process termination and relaunch was not exercised.
 
 ## Live permission requests in 对话 and 此刻 · 2026-12-12
 
@@ -60,6 +60,14 @@ Prioritize actionable native permission requests in 此刻, prevent expired acti
 - Approval E2E passed in light and dark appearance at accessibility-large text on iPhone 16e. The buttons remain above the tab bar. The iOS 26 header already carries the active page name, so 此刻 and 我的 no longer repeat that title inside the page. See [此刻 before removing the duplicate title](review-v2/implementation-2026-12-12/03-now-tab-before.jpg), [approval before the header change](review-v2/implementation-2026-12-12/16-approval-before-header-dark.jpg), [approval in 此刻](review-v2/implementation-2026-12-12/16-approval-now.jpg), [dark approval](review-v2/implementation-2026-12-12/16-approval-now-dark.jpg), [expired request](review-v2/implementation-2026-12-12/17-approval-expired.jpg), and [dark expired request](review-v2/implementation-2026-12-12/17-approval-expired-dark.jpg).
 - Approval outcome confirmation still depends on the native event bridge. If the decision call fails before a resolution event arrives, the card stays pending until another event or expiry. Automatic reconciliation against a restarted native process is not available.
 - The complete iPhone 16e suite passed serially: App 6, Composer 1, History 1, TaskDetail 4. Root checks passed UI 20, domain 42, theme and contract 3 plus color audit. `nsh check .`, `nsh build`, and native approval tests passed. No physical device was used.
+
+## Reading position archive · 2026-12-12
+
+- Store only conversation ID, first visible message ID, last-read message ID and pixel offset in `bifang.chat.reading.v1`. The chat archive never receives composer drafts. The archive caps saved threads at 40, validates loaded IDs and offsets, and reports local read or write failures.
+- Flush the coalesced write on backgrounding. Load reading anchors before the home screen becomes available. Returning to latest and signing out remove saved anchors. When an anchor message was removed, fall back to the last-read message if it still exists, then return to latest if both IDs are gone.
+- The iPhone 16e History E2E scrolls the 60-message thread, flushes to the real NSH Storage, creates a fresh archive instance, reloads the position, and checks that the same message returns within 2 screen points of its saved vertical position. The larger History flow also verifies reading through incoming messages, switching topics, and opening and closing task details. The screenshot [records the archive reload step](review-v2/implementation-2026-12-12/20-reading-restored-test.jpg). It includes controls from the test fixture and is not a product screenshot.
+- Domain tests verify a new archive instance restores positions, drafts do not enter the stored record, malformed positions are rejected, logout removes a thread position, and the 40-thread bound is enforced. The full iPhone 16e suite passed serially: App 6, Composer 1, History 1, TaskDetail 4. Root checks passed UI 20, domain 44, theme and contract 3 plus color audit. `nsh check .` and `nsh build` passed.
+- NSH's test runner isolates separate test cases' local storage, so the simulator scenario reloads a newly created archive within the same app test. The app loads the persistent NSH storage during startup. A forced process termination and relaunch was not exercised in this simulator run.
 
 ## Task drafts and conversation handoff · 2026-12-12
 

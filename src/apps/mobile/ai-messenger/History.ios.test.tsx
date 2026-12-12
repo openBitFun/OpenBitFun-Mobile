@@ -1,5 +1,13 @@
 import { expect, open, test } from "nsh/test";
 
+function messageSelector(messageId: string) {
+  const n = Number(messageId.slice(messageId.lastIndexOf("-") + 1));
+  const text = n % 3
+    ? `第 ${n} 条 · 进度已记录`
+    : `第 ${n} 条 · 今天讨论了三个问题，明天继续核对细节和交付时间。`;
+  return "text:" + text;
+}
+
 test("chat history keeps the reading line across incoming messages, threads and navigation", async () => {
   const app = await open("./testing/HistoryApp.tsx");
   const history = "id:chat-history";
@@ -86,4 +94,21 @@ test("chat history keeps the reading line across incoming messages, threads and 
   await app.press("id:stream");
   await app.waitUntil(() => inside("text:" + "流式回复".repeat(60) + "结束"));
   expect(app.shows(latest)).toBe(false);
+  await app.scroll(history, -735);
+  await app.waitFor(latest);
+  await app.press("id:flush-reading-position");
+  await app.waitUntil(() => app.texts().some(text => text.startsWith("已保存阅读位置：primary-")));
+  const savedAnchor = app.texts().find(text => text.startsWith("已保存阅读位置："))!.slice("已保存阅读位置：".length);
+  const selector = messageSelector(savedAnchor);
+  const savedY = app.layout(selector)!.y;
+  expect(inside(selector)).toBe(true);
+  await app.press("id:reload-reading-position");
+  await app.waitFor("text:已恢复阅读位置：" + savedAnchor);
+  await app.waitUntil(() => {
+    const message = app.layout(selector);
+    const viewport = app.layout("id:chat-history");
+    return !!message && !!viewport && message.y >= viewport.y - 1 && message.y + message.height <= viewport.y + viewport.height + 1;
+  });
+  expect(Math.abs(app.layout(selector)!.y - savedY)).toBeLessThan(2);
+  await app.screenshot(".nsh/review/20-reading-restored.png");
 }, 90_000);

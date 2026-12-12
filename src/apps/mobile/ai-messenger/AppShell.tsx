@@ -1,4 +1,4 @@
-import { View } from "nsh";
+import { effect, lifecycle, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
 import { navigation, type Route } from "./navigation";
 import { Home } from "./screens/Home";
@@ -15,7 +15,7 @@ import { TaskDetail } from "./screens/TaskDetail";
 import { OutboundPreview } from "./screens/OutboundPreview";
 import { ArtifactScreen } from "./screens/Artifact";
 import { WelcomeScreen } from "./screens/Welcome";
-import { archiveNotice, archiveReady, authState, modelConfig, nativeBootReady, skippedLogin } from "./store";
+import { archiveNotice, archiveReady, authState, handleAppBackgrounded, modelConfig, nativeBootReady, skippedLogin } from "./store";
 import { Copy } from "./ui";
 
 function Page(p: { route: Route }) {
@@ -34,6 +34,9 @@ function Page(p: { route: Route }) {
 }
 
 export default function AppShell() {
+  effect(() => {
+    if (lifecycle() === "background") void handleAppBackgrounded();
+  });
   const ready = () => archiveReady() && nativeBootReady();
   const needsWelcome = () => !authState().signedIn && !modelConfig().ready && !skippedLogin();
 
