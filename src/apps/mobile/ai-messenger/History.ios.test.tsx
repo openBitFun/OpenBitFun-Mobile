@@ -46,6 +46,8 @@ test("chat history keeps the reading line across incoming messages, threads and 
   await app.press("id:welcome-skip-login");
   await app.waitFor(history);
   await app.waitUntil(() => inside(line("primary", 59)));
+  expect(app.shows(latest)).toBe(false);
+  await app.screenshot(".nsh/review/history-start.png");
   const viewport = app.layout(history)!;
   const title = app.layout("text:毕方")!;
   expect(viewport.y >= title.y + title.height).toBe(true);
@@ -62,6 +64,7 @@ test("chat history keeps the reading line across incoming messages, threads and 
 
   await switchThread("long");
   await app.waitUntil(() => inside(line("long", 499)));
+  expect(app.shows(latest)).toBe(false);
   const checkbox = "id:check-review-scope";
   await app.waitFor("text:0/1 已核对");
   expect(app.layout(checkbox)!.height).toBeGreaterThanOrEqual(48);

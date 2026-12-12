@@ -44,7 +44,7 @@ Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-mess
 
 ## Next iteration
 
-Resolve false reading anchors on initial list layout. Then improve recovery from provider failures and continue the visual pass on chat and 此刻. Live hosted access and connected desktop approvals remain unverified.
+Improve recovery from provider failures and continue the visual pass on chat and 此刻. Live hosted access and connected desktop approvals remain unverified.
 
 ## Production onboarding and model selection · 2026-12-12
 
@@ -103,3 +103,8 @@ Resolve false reading anchors on initial list layout. Then improve recovery from
 - The send button dims and rejects submission while text is marked. Stop generation remains available. The composer buffers edits until composition ends because UIKit delivers the final edit before the end event.
 - Composer passed on iPhone 16e and 17 Pro Max. Starting without a model, insert a newline, paste two lines, [compose pinyin](review-v2/implementation-2026-12-12/18-ime-composition.jpg), cancel, check the exact draft, paste committed Chinese, visit New Task and [return](review-v2/implementation-2026-12-12/19-ime-restored.jpg). The original height and clearing checks still run. TaskDetail passed serially on 16e. NSH check passed.
 - NSH typing can leave the last character marked. The test establishes a committed suffix via paste before composing. System candidate selection and keyboard graphics remain unverified.
+
+## Initial chat positioning · 2026-12-12
+
+- Reproduced an initial History timeout with the latest control visible before the first gesture. Guard automatic list measurements during the first two frames of opening a conversation without a saved anchor. A drag immediately takes precedence. Saved reading lines use the existing restoration path.
+- History passed three consecutive runs on the dedicated iPhone 16e iOS 26.3 simulator after the final change. The test now checks that neither the 60-message nor the 500-message thread initially shows the latest control. It also checks updates during reading, a task round trip, streaming, scrolling to latest, and persisted anchor reload within two points. The [initial view](review-v2/implementation-2026-12-12/history-start.jpg) contains test controls. NSH check and build passed. Other refresh rates and assistive scrolling remain unverified.

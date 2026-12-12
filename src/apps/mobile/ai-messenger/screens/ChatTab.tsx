@@ -280,6 +280,8 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     });
     let list: ListRef | undefined;
     let restored = false;
+    // Measurement and header resizing can emit scroll events before the first gesture.
+    let openingAtEnd = initialIndex < 0;
     let sequence = 0;
 
     function followLatest() {
@@ -295,7 +297,12 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
 
     function remember(event: ScrollEvent) {
       if (!list || id !== threadId() || !restored) return;
-      if (event.contentSize.height - event.size.height - event.offset.y <= 2) {
+      const distance = event.contentSize.height - event.size.height - event.offset.y;
+      if (openingAtEnd) {
+        if (distance > 2) list.scrollToEnd({ animated: false });
+        return;
+      }
+      if (distance <= 2) {
         followLatest();
         return;
       }
@@ -330,8 +337,21 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
               offset: savedFirstIndex < 0 ? 0 : saved.offset,
               lastId: savedLastIndex < 0 ? restoredMessage.id : saved.lastId,
             });
-          } else if (saved) removeChatReadingPosition(id);
+          } else {
+            if (saved) removeChatReadingPosition(id);
+            if (openingAtEnd) {
+              list.scrollToEnd({ animated: false });
+              // Release after the initial header and row measurements, even without a drag
+              // (e.g. accessibility scrolling). A gesture always wins immediately.
+              requestAnimationFrame(() => requestAnimationFrame(() => {
+                if (!openingAtEnd || id !== threadId()) return;
+                openingAtEnd = false;
+                list?.scrollToEnd({ animated: false });
+              }));
+            }
+          }
         }}
+        onScrollDragStart={() => { openingAtEnd = false; }}
         onScroll={remember}
         header={() => <View>
           {!messages().length ? <View class="items-start gap-1 rounded-2xl bg-secondary px-4 py-3 self-start max-w-[88%]">
