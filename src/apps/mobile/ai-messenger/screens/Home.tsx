@@ -16,7 +16,6 @@ const TABS: readonly Tab[] = ["对话", "此刻", "我的"];
 export function Home() {
   const state = () => appState();
   const drawer = signal(false);
-  const drafts = signal<Record<string, string>>({});
   const current = () => conversationById(state(), activeConversationId());
   const peer = () => tab() === "对话" && current()?.kind === "direct";
   const title = () => tab() === "对话" && current()?.kind !== "primary" ? current()?.title : "毕方";
@@ -62,7 +61,7 @@ export function Home() {
       paddingTop: tab() === "对话" ? 0 : safeArea().top + headerHeight(),
       paddingBottom: tab() === "对话" || keyboardFrame().height ? 0 : tabBarHeight(),
     }}>
-      {tab() === "对话" ? <ChatTab headerHeight={headerHeight()} tabBarHeight={tabBarHeight()} state={state()} drafts={drafts()} setDraft={(id, value) => drafts.set({ ...drafts(), [id]: value })}/> : null}
+      {tab() === "对话" ? <ChatTab headerHeight={headerHeight()} tabBarHeight={tabBarHeight()} state={state()}/> : null}
       {tab() === "此刻" ? <NowTab state={state()}/> : null}
       {tab() === "我的" ? <MeTab state={state()}/> : null}
     </View>

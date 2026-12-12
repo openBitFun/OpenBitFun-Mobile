@@ -82,6 +82,7 @@ export type Action =
       fallbackText: string;
       now: number;
     }
+  | { type: "set_genui_checklist_item"; cardId: string; itemId: string; checked: boolean }
   | {
       type: "upsert_live_im_thread";
       threadId: string;
@@ -941,6 +942,19 @@ export function reduce(state: State, action: Action): State {
         ),
       };
     }
+    case "set_genui_checklist_item": {
+      const message = state.messages.find(item => item.genUiCard?.cardId === action.cardId);
+      if (!message?.genUiCard || message.genUiCard.checklistState?.[action.itemId] === action.checked) return state;
+      return {
+        ...state,
+        messages: state.messages.map(item => item.id === message.id && item.genUiCard
+          ? { ...item, genUiCard: {
+              ...item.genUiCard,
+              checklistState: { ...item.genUiCard.checklistState, [action.itemId]: action.checked },
+            } }
+          : item),
+      };
+    }
     case "upsert_live_im_thread": {
       const existing = findConversation(state, action.threadId);
       if (existing) {
@@ -1176,7 +1190,8 @@ export function attentionCount(state: State): number {
 export function latestMessages(state: State, conversationId: string) {
   const conversation = findConversation(state, conversationId);
   if (!conversation) return [];
-  return conversation.messageIds.map(id => state.messages.find(message => message.id === id)).filter((item): item is Message => !!item);
+  const byId = new Map(state.messages.map(message => [message.id, message]));
+  return conversation.messageIds.map(id => byId.get(id)).filter((item): item is Message => !!item);
 }
 export function taskRunHistory(state: State, task: Task) {
   return task.runIds.map(id => state.runs.find(run => run.id === id)).filter((item): item is Run => !!item);

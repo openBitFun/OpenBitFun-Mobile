@@ -46,3 +46,9 @@ Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-mess
 ## Next iteration
 
 First run the full root and focused NSH checks for the composer. Then use the simulator to inspect and refine keyboard-safe chat layout at narrow width and with larger text. Continue the visual baseline work in formal NSH screens, save before-and-after screenshots, update this record, and commit the scoped change.
+
+## Chat continuity and checklist verification · 2026-12-12
+
+- The iPhone 16e simulator passed App (6) and Composer (1). The keyboard area is excluded from NSH screenshots. Chinese text insertion does not prove marked-text composition.
+- History uses the real app shell with a test-only history and incoming events. Scroll above the latest message, receive two updates, switch to the 500-message topic, toggle the checklist, switch away and back, then uncheck it. Return to the reading line, visit New Task and finally jump to the streamed reply. See [earlier history](review-v2/implementation-2026-12-12/07-before.jpg), [reading](review-v2/implementation-2026-12-12/07-reading.jpg), [return](review-v2/implementation-2026-12-12/08-return.jpg) and [checklist](review-v2/implementation-2026-12-12/11-checklist.jpg).
+- The extended History test timed out once on initial positioning on iPhone 16e. Two subsequent 16e runs and one 17 Pro Max run passed. Track launch positioning separately. The v3 live archive round trip is covered with in-memory storage and a renderable checklist. Native process restart remains unverified.

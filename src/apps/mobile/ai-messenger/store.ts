@@ -52,6 +52,15 @@ export type Tab = "对话" | "此刻" | "我的";
 
 export const activeTab = signal<Tab>("对话");
 export const activeConversationId = signal<string>("primary");
+// Keep drafts in memory across navigation without writing unsent text to the archive.
+export const chatDrafts = signal<Record<string, string>>({});
+export const chatReadingPositions = new Map<string, { firstId: string; offset: number; lastId: string }>();
+
+function clearChatSession() {
+  chatDrafts.set({});
+  chatReadingPositions.clear();
+}
+
 export const appState = signal<State>(createCleanState());
 export const archiveReady = signal(false);
 export const nativeBootReady = signal(false);
@@ -261,6 +270,7 @@ function handleNativeEvent(ev: NativeEvent) {
       });
       return;
     case "auth_updated":
+      if (authState().signedIn && !ev.signed_in) clearChatSession();
       authState.set({
         ...authState(),
         signedIn: ev.signed_in,
@@ -448,6 +458,7 @@ export async function updateRelayUrl(relayUrl: string): Promise<PublicAuthState>
 export async function signOutAccount(): Promise<PublicAuthState> {
   pendingLogin.set(null);
   const updated = await signOutRelay();
+  clearChatSession();
   deviceListStatus.set("loading");
   authState.set(updated);
   dispatch({ type: "sync_remote_devices", devices: [], sessions: [], now: Date.now() });

@@ -21,17 +21,16 @@ export function GenUICard(p: {
   cardId: string;
   payloadJson: string;
   fallbackText: string;
+  checklistState?: Record<string, boolean>;
 }) {
-  const checkedOverrides = signal<Record<string, boolean>>({});
   const handledActions = signal<Record<string, boolean>>({});
 
   const validated = () => validateGenUIPayload(p.payloadJson, p.fallbackText);
 
   function toggleChecklist(itemId: string, initial: boolean) {
     hapticSelection();
-    const prev = checkedOverrides()[itemId];
-    const next = prev === undefined ? !initial : !prev;
-    checkedOverrides.set({ ...checkedOverrides(), [itemId]: next });
+    const checked = p.checklistState?.[itemId] ?? initial;
+    dispatch({ type: "set_genui_checklist_item", cardId: p.cardId, itemId, checked: !checked });
   }
 
   function runTypedIntent(action: GenUIActionItem) {
@@ -88,10 +87,10 @@ export function GenUICard(p: {
       case "checklist":
         return <View class="gap-1.5">
           {block.items.map(item => {
-            const isChecked = () => checkedOverrides()[item.id] ?? item.checked;
-            return <View role="checkbox" focusable accessibilityState={{ checked: isChecked() }}
+            const isChecked = () => p.checklistState?.[item.id] ?? item.checked;
+            return <View role="checkbox" testID={"check-" + p.cardId + "-" + item.id} focusable accessibilityState={{ checked: isChecked() }}
               onPress={() => toggleChecklist(item.id, item.checked)}
-              class="flex-row items-start gap-2.5 rounded-2xl bg-secondary px-3 py-2.5 active:opacity-75">
+              class="min-h-11 flex-row items-center gap-2.5 rounded-xl bg-secondary px-3 py-2.5 active:opacity-75">
               <Copy size={14} bold class={isChecked() ? "text-obf-link" : "text-muted-foreground"}>
                 {isChecked() ? "☑" : "☐"}
               </Copy>
@@ -132,19 +131,13 @@ export function GenUICard(p: {
   const res = validated();
   if (!res.ok) {
     return <View class="w-full max-w-[356px] rounded-3xl border border-border bg-card p-4 gap-1.5">
-      <Copy size={11} bold muted>结构化卡片已安全降级</Copy>
       <Copy size={14}>{res.fallbackText}</Copy>
     </View>;
   }
 
   return <View class="w-full max-w-[356px] rounded-3xl border border-border bg-card p-4 gap-3"
     style={{ boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(23, 23, 23, 0.06)" }] }}>
-    <View class="flex-row items-center justify-between gap-2">
-      <Copy bold size={16}>{res.payload.title}</Copy>
-      <View class="rounded-full bg-secondary px-2 py-0.5">
-        <Copy size={10} muted>GenUI v1</Copy>
-      </View>
-    </View>
+    <Copy bold size={16}>{res.payload.title}</Copy>
     <View class="gap-2.5">{res.payload.blocks.map(renderBlock)}</View>
   </View>;
 }

@@ -102,6 +102,7 @@ export interface GenUICardRef {
   cardId: string;
   payloadJson: string;
   fallbackText: string;
+  checklistState?: Record<string, boolean>;
 }
 export interface Message {
   id: string;

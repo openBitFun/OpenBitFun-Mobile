@@ -365,11 +365,20 @@ test("live IM threads deduplicate offline outbox messages by clientMsgId and pub
     type: "publish_genui_card",
     conversationId: "primary",
     cardId: "g-1",
-    payloadJson: JSON.stringify({ schemaVersion: 1, title: "概览", fallbackText: "概览", blocks: [{ type: "callout", tone: "accent", text: "ok" }] }),
+    payloadJson: JSON.stringify({ schemaVersion: 1, title: "概览", fallbackText: "概览", blocks: [
+      { type: "checklist", items: [{ id: "setup", label: "配置", checked: false }] }
+    ] }),
     fallbackText: "概览",
     now: 2000
   });
   assert.equal(latestMessages(state, "primary").at(-1)?.kind, "genui");
+  state = reduce(state, {
+    type: "set_genui_checklist_item",
+    cardId: "g-1",
+    itemId: "setup",
+    checked: true,
+  });
+  assert.deepEqual(latestMessages(state, "primary").at(-1)?.genUiCard?.checklistState, { setup: true });
 });
 
 test("draft recipients require a unique live contact and a complete name or login", () => {

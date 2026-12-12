@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { reduce } from "./model.ts";
+import { createCleanState, reduce } from "./model.ts";
 import { createDemoState } from "../fixtures/demo.ts";
 import { outingConversationId, outingMemoryId } from "./outings.ts";
 import { workConversationId, workQuestionId } from "./work-reply.ts";
@@ -37,6 +37,27 @@ test("reopen restores the exact private and shared threads, then remembers a for
   const forgotten = reduce(restored, { type: "forget_memory", memoryId: outingMemoryId });
   await reopened.save(forgotten, defaultWardrobe);
   assert.equal((await reopened.load())?.state.memories.some(item => item.id === outingMemoryId), false);
+});
+
+test("reopen preserves a GenUI checklist selection with its message archive", async () => {
+  const disk = memoryDisk();
+  const archive = liveArchive(disk, () => {});
+  await archive.load();
+  let state = createCleanState();
+  state = reduce(state, {
+    type: "publish_genui_card",
+    conversationId: "primary",
+    cardId: "archive-card",
+    payloadJson: JSON.stringify({ schemaVersion: 1, title: "清单", fallbackText: "清单", blocks: [
+      { type: "checklist", items: [{ id: "first", label: "核对标题", checked: false }] }
+    ] }),
+    fallbackText: "清单",
+    now: 1000001,
+  });
+  state = reduce(state, { type: "set_genui_checklist_item", cardId: "archive-card", itemId: "first", checked: true });
+  await archive.save(state, defaultWardrobe);
+  const restored = (await liveArchive(disk, () => {}).load())?.state;
+  assert.deepEqual(restored?.messages.find(message => message.genUiCard?.cardId === "archive-card")?.genUiCard?.checklistState, { first: true });
 });
 
 test("unknown, malformed or incomplete records are preserved until explicit reset", async () => {
