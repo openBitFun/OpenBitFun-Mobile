@@ -590,6 +590,7 @@ export function hopBifangToCard(cardId: string) {
 }
 
 export function clearLocalChatCache() {
+  clearChatSession();
   const fresh = createCleanState();
   wardrobe.set(defaultWardrobe);
   void archive.reset(fresh);

@@ -22,7 +22,7 @@ export function NowTab(p: { state: State }) {
   const refreshing = signal(false);
 
   const activeTasks = () => p.state.tasks
-    .filter(task => !["completed", "cancelled"].includes(task.status))
+    .filter(task => task.archivedAt === undefined && !["completed", "cancelled"].includes(task.status))
     .slice()
     .sort((a, b) => TASK_PRIORITY[a.status] - TASK_PRIORITY[b.status] || b.updatedAt - a.updatedAt);
   const memos = () => p.state.memories.filter(item => item.scope === "备忘");
@@ -57,7 +57,7 @@ export function NowTab(p: { state: State }) {
     <Scroll class="flex-1" contentClass={isAvailable ? "pb-24" : "pb-10"}>
       {segment() === "待处理" ? <View>
         {activeTasks().length ? <View class="p-4 gap-3 border-b border-border">
-          <Copy size={13} bold muted>进行中的委托</Copy>
+          <Copy size={13} bold muted>任务草稿与记录</Copy>
           {activeTasks().map(task =>
             <TaskCard state={p.state} task={task} onPress={() => navigation.push({ name: "task", id: task.id })}/>
           )}
@@ -65,7 +65,7 @@ export function NowTab(p: { state: State }) {
 
         {!memos().length && !activeTasks().length ? <View class="px-6 py-20 items-center gap-1.5">
           <Copy bold size={16}>暂时没有待处理的事</Copy>
-          <Copy size={13} muted class="text-center">需要确认的电脑操作、进行中的任务和备忘会出现在这里。</Copy>
+          <Copy size={13} muted class="text-center">任务草稿和备忘会留在这里，方便你接着聊。</Copy>
         </View> : memos().length ? <View class="pt-4">
           <View class="px-4 pb-2 flex-row items-center justify-between">
             <Copy size={13} bold muted>我的备忘</Copy>

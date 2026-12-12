@@ -25,6 +25,9 @@ export type Action =
   | { type: "dismiss_proposal"; proposalId: string; now: number }
   | { type: "delegate_session_to_bifang"; sessionId: string; instruction: string; taskId: string;
       runId: string; approvalId: string; requiresApproval: boolean; now: number }
+  | { type: "save_task_draft"; id: string; conversationId: string; title: string; objective: string;
+      deviceId?: string; proposalId?: string; now: number }
+  | { type: "archive_task_draft"; taskId: string; archived: boolean; now: number }
   | { type: "delegate_task"; id: string; runId: string; approvalId: string; conversationId: string; title: string;
       objective: string; target: ExecutionTarget; deviceId?: string; sessionId?: string;
       approval?: { resource: string; operation: "read" | "write" | "execute"; purpose: string; expiresAt: number }; now: number }
@@ -286,7 +289,7 @@ export function reduce(state: State, action: Action): State {
       const next: State = { ...state, sequence: nextSequence(state), proposals: [proposal, ...state.proposals] };
       return postMessage(
         next, conversation.id, "bifang",
-        `我整理了一个任务提案「${proposal.title}」，确认目标和执行位置后我马上开始。`,
+        `我整理了一个任务提案「${proposal.title}」，可以先保存草稿，再到对话里补充要求。`,
         action.now, "proposal", { proposalId: proposal.id }, false
       );
     }
@@ -377,6 +380,38 @@ export function reduce(state: State, action: Action): State {
           s.id === session.id ? { ...s, linkedTaskId: action.taskId } : s)
       };
     }
+    case "save_task_draft": {
+      const conversation = findConversation(state, action.conversationId);
+      const proposal = action.proposalId !== undefined ? findProposal(state, action.proposalId) : undefined;
+      if (!conversation || conversation.kind === "direct" || !action.id.trim() || findTask(state, action.id)) return state;
+      if (action.proposalId !== undefined && (!proposal || proposal.status !== "pending" ||
+          proposal.conversationId !== conversation.id)) return state;
+      const title = (proposal?.title ?? action.title).trim();
+      const objective = (proposal?.objective ?? action.objective).trim();
+      if (!title || !objective) return state;
+      const target = action.deviceId === undefined ? "mobile" : "connected";
+      if (target === "connected") {
+        const device = state.devices.find(item => item.id === action.deviceId);
+        if (!device?.online || device.presenceUnknown || device.awarenessEnabled === false ||
+            (proposal?.deviceId && proposal.deviceId !== device.id)) return state;
+      }
+      const task: Task = {
+        id: action.id, conversationId: conversation.id, title, objective, ownerAgentId: "bifang",
+        requestedTarget: target, effectiveTarget: target, deviceId: action.deviceId,
+        status: "draft", runIds: [], instructionIds: [], createdAt: action.now, updatedAt: action.now,
+      };
+      const next: State = { ...state, tasks: [task, ...state.tasks] };
+      if (proposal) {
+        return { ...next, proposals: state.proposals.map(item => item.id === proposal.id
+          ? { ...item, status: "accepted", taskId: task.id, decidedAt: action.now } : item) };
+      }
+      return postMessage(next, conversation.id, "user", "任务草稿 · " + title, action.now, "task", { taskId: task.id }, false);
+    }
+    case "archive_task_draft": {
+      const task = findTask(state, action.taskId);
+      if (!task || task.status !== "draft" || (task.archivedAt !== undefined) === action.archived) return state;
+      return updateTask(state, { ...task, archivedAt: action.archived ? action.now : undefined, updatedAt: action.now });
+    }
     case "delegate_task": {
       const conversation = findConversation(state, action.conversationId);
       if (!conversation || conversation.kind === "direct" || !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
@@ -400,12 +435,14 @@ export function reduce(state: State, action: Action): State {
     }
     case "add_instruction": {
       const task = findTask(state, action.taskId);
-      if (!task || isTerminal(task.status) || !action.text.trim()) return state;
+      if (!task || isTerminal(task.status) || task.archivedAt !== undefined || !action.text.trim() ||
+          state.instructions.some(item => item.id === action.id)) return state;
       const instruction: TaskInstruction = { id: action.id, taskId: task.id, authorId: action.authorId, text: action.text.trim(), createdAt: action.now };
       const next = {
         ...state, sequence: nextSequence(state), instructions: [...state.instructions, instruction],
         tasks: state.tasks.map(item => item.id === task.id ? { ...item, instructionIds: [...item.instructionIds, instruction.id], updatedAt: action.now } : item)
       };
+      if (task.status === "draft") return next;
       return postMessage(next, task.conversationId, action.authorId, `补充要求已记录：${instruction.text}`, action.now, "system", { taskId: task.id }, false);
     }
     case "approve": {

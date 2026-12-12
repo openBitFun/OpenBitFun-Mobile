@@ -41,14 +41,21 @@ Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-mess
 - iOS Simulator 26.3, iPhone 17 Pro Max. Formal entry run with `nsh test App.ios.test.tsx --target ios` and `nsh test History.ios.test.tsx --target ios`.
 - Xcode is installed outside the active command-line-tools selection. Simulator commands must set `DEVELOPER_DIR="$HOME/Applications/Xcode-26.3/Xcode.app/Contents/Developer"`. No repository build configuration was changed to compensate.
 - A history test run overlapped with the full chat suite and timed out while both used the same simulator. Rerunning the history test sequentially passed in 13.7 seconds.
-- No current implementation blocker. Physical-device verification is deferred because the user asked to use the simulator.
+- The task form has no execution or receipt binding. Physical-device verification is deferred because the user asked to use the simulator.
 
 ## Next iteration
 
-First run the full root and focused NSH checks for the composer. Then use the simulator to inspect and refine keyboard-safe chat layout at narrow width and with larger text. Continue the visual baseline work in formal NSH screens, save before-and-after screenshots, update this record, and commit the scoped change.
+Prioritize actionable native permission requests in 此刻, prevent expired actions, then continue composing and launch-position checks.
 
 ## Chat continuity and checklist verification · 2026-12-12
 
 - The iPhone 16e simulator passed App (6) and Composer (1). The keyboard area is excluded from NSH screenshots. Chinese text insertion does not prove marked-text composition.
 - History uses the real app shell with a test-only history and incoming events. Scroll above the latest message, receive two updates, switch to the 500-message topic, toggle the checklist, switch away and back, then uncheck it. Return to the reading line, visit New Task and finally jump to the streamed reply. See [earlier history](review-v2/implementation-2026-12-12/07-before.jpg), [reading](review-v2/implementation-2026-12-12/07-reading.jpg), [return](review-v2/implementation-2026-12-12/08-return.jpg) and [checklist](review-v2/implementation-2026-12-12/11-checklist.jpg).
 - The extended History test timed out once on initial positioning on iPhone 16e. Two subsequent 16e runs and one 17 Pro Max run passed. Track launch positioning separately. The v3 live archive round trip is covered with in-memory storage and a renderable checklist. Native process restart remains unverified.
+
+## Task drafts and conversation handoff · 2026-12-12
+
+- The form and proposal previously entered a local running or approval state without submitting to the native agent. They now create a local draft. Only explicit saves enter the v3 archive. The ordinary chat input remains in memory. Users can add requirements, hide or restore a draft in 此刻 and carry it to the original private thread for review. An existing chat draft is preserved. A repeated handoff of the same trailing text adds no duplicate.
+- Retired the template completion action and local-only execution controls from the official detail screen. Older records remain readable. A selected computer contributes a visible name to the editable request. No permission or execution is inferred from it. Native approval decisions and native published documents remain independent. Sending an edited request does not update the saved draft or establish task progress. Linking turns and deliveries to tasks needs an explicit native identity contract.
+- Simulator path on iPhone 16e with iOS 26.3, using NSH 0.9.0. Start with an unsent message, press +, save, add a requirement, hide, reopen from chat, restore, visit 此刻, append to the original message and try to send before model setup. A separate test converts a topic message into a draft using the test-only history. Both passed in light and dark with the latter using accessibility-large. The simulator settings were restored. Footer visibility is asserted during entry and review. App passed 6/6. Root checks passed 20 UI, 41 domain, 3 theme and contract tests, and the color audit. NSH check and build passed.
+- Evidence includes the [intermediate local-only status](review-v2/implementation-2026-12-12/task-intermediate.jpg), [form](review-v2/implementation-2026-12-12/12-task-form.jpg), [detail](review-v2/implementation-2026-12-12/13-task-detail.jpg), [handoff](review-v2/implementation-2026-12-12/14-task-chat.jpg), [此刻](review-v2/implementation-2026-12-12/15-task-now.jpg) and [large-text detail](review-v2/implementation-2026-12-12/13-task-detail-dark.jpg). The first capture was taken after removing the demo button. Device replacement and offline conditions were tested in domain code only.

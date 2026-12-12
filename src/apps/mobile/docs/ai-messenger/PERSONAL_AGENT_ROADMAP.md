@@ -29,7 +29,7 @@
 | 对话、记忆和交付 | 已有手机前台流式对话、独立专题、用户确认后保存或删除记忆、结构化卡片和持久简报。待补网页检索、系统分享入口、附件理解，以及原始资料引用。[运行时](../../ai-messenger/ext/bifang-native/src/runtime.rs) · [卡片实现](../../ai-messenger/components/GenUICard.tsx) |
 | 工具与账号 | 普通对话有 15 个工具。SDK 提供工作区文本读取，产品注册 6 个本地助理工具和 8 个远端电脑工具。当前 Google 邮箱与日历均待接入。OpenBitFun 登录和 Google 授权是两个独立步骤。[产品工具注册](../../ai-messenger/ext/bifang-native/src/tools.rs) |
 | 站内协作 | 真人 IM 已有发送、接收、已读和离线发件箱的客户端路径。电脑侧已有设备与会话查询、经批准追加指令、创建会话和处理中断。生产双账号投递及兼容在线主机仍需端到端验收。[IM 实现](../../ai-messenger/ext/bifang-native/src/remote/im.rs) · [跨设备连续性](CROSS_DEVICE_CONTINUITY.md) |
-| 自动跟进 | 当前「每天 09:00 晨报」等选项可切换启用状态，实际调度、常驻执行、每次运行记录和系统通知投递仍待接入。通用任务详情的「演示完成并交付」由手动操作生成模板。已有的真实简报发布和远程写操作可分别复用。[策略与状态](../../ai-messenger/domain/model.ts) · [任务详情](../../ai-messenger/screens/TaskDetail.tsx) · [通知偏好](../../ai-messenger/store.ts) |
+| 自动跟进 | 当前「每天 09:00 晨报」等选项可切换启用状态，实际调度、常驻执行、每次运行记录和系统通知投递仍待接入。正式任务表单和提案只保存本机草稿。可带回来源对话，检查后手动发送。任务尚未关联执行回执。已有的真实简报发布和远程写操作可分别复用。[策略与状态](../../ai-messenger/domain/model.ts) · [任务详情](../../ai-messenger/screens/TaskDetail.tsx) · [通知偏好](../../ai-messenger/store.ts) |
 
 ## 交付顺序与验收
 

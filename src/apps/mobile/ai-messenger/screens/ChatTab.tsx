@@ -126,7 +126,10 @@ export function ChatTab(p: { headerHeight: number; tabBarHeight: number; state: 
   function renderMessage(message: Message) {
     const mine = message.authorId === "user";
     const linkedTask = message.taskId ? taskById(p.state, message.taskId) : undefined;
-    const linkedProposal = message.proposalId ? proposalById(p.state, message.proposalId) : undefined;
+    const linkedProposal = () => message.proposalId ? proposalById(p.state, message.proposalId) : undefined;
+    if (message.kind === "proposal" && linkedProposal()) {
+      return <ProposalCard state={p.state} proposal={linkedProposal()!}/>;
+    }
 
     if (message.kind === "system") {
       return <View class="items-center py-0.5">
@@ -142,7 +145,7 @@ export function ChatTab(p: { headerHeight: number; tabBarHeight: number; state: 
     if (message.kind === "task" && linkedTask) {
       return <View class="items-start w-full">
         <View class="w-full max-w-[356px]">
-          <TaskCard state={p.state} task={linkedTask} onPress={() => navigation.push({ name: "task", id: linkedTask.id })}/>
+          <TaskCard state={p.state} task={taskById(p.state, linkedTask.id)!} onPress={() => navigation.push({ name: "task", id: linkedTask.id })}/>
         </View>
       </View>;
     }
@@ -289,7 +292,6 @@ export function ChatTab(p: { headerHeight: number; tabBarHeight: number; state: 
           <Copy size={12} bold>{proposal() ? "已生成提案" : "转为任务提案"}</Copy>
         </View>
       </View> : null}
-      {message.kind === "proposal" && linkedProposal ? <ProposalCard state={p.state} proposal={linkedProposal}/> : null}
       {message.kind === "artifact" && message.artifactId ? <View role="button" focusable
         onPress={() => navigation.push({ name: "artifact", id: message.artifactId! })}
         class="w-full max-w-[356px] rounded-2xl border border-border bg-card overflow-hidden active:opacity-85">
@@ -433,7 +435,7 @@ export function ChatTab(p: { headerHeight: number; tabBarHeight: number; state: 
     <View class="px-4 py-1.5">
       <MessageComposer inputID="chat-message-input" value={draft()} recipient={direct() ? conversation().title : "毕方"}
         onChange={editDraft} onSend={send} onStop={isStreamingHere() ? () => void cancelBifangTurn() : undefined}
-        leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="发起委托任务"
+        leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="新建任务草稿"
           onPress={() => { Keyboard.dismiss(); navigation.push({ name: "new_task", conversationId: conversation().id }); }}
           class="h-11 w-11 items-center justify-center rounded-full active:bg-secondary">
           <ControlIcon name="plus"/>

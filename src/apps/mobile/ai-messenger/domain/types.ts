@@ -209,6 +209,7 @@ export interface Task {
   approvalId?: string;
   artifactId?: string;
   instructionIds: string[];
+  archivedAt?: number;
   createdAt: number;
   updatedAt: number;
 }
