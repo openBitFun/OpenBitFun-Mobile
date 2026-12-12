@@ -2,7 +2,7 @@ import { signal, View } from "nsh";
 import { validateGenUIPayload, type GenUIActionItem, type GenUIBlock, type GenUITone } from "../domain/genui";
 import { dispatch, hapticSelection, hapticSuccess } from "../store";
 import { navigation } from "../navigation";
-import { Copy } from "./Primitives";
+import { Copy } from "../ui";
 
 function toneContainer(tone: GenUITone): string {
   if (tone === "accent") return "bg-accent";

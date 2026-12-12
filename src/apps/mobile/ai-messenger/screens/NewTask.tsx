@@ -1,8 +1,7 @@
 import { keyboardFrame, Scroll, signal, View } from "nsh";
-import { Input } from "nsh/base";
 import { appState, dispatch, hapticSelection, hapticSuccess } from "../store";
 import { navigation } from "../navigation";
-import { Copy, PageHeader } from "../components/Primitives";
+import { Action, Copy, FormField, PageHeader } from "../ui";
 import type { ExecutionTarget } from "../domain/types";
 
 export function NewTask(p: { conversationId: string }) {
@@ -38,12 +37,8 @@ export function NewTask(p: { conversationId: string }) {
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
     <PageHeader title="新建任务" subtitle="明确目标交给毕方推进" back={() => navigation.pop()}/>
     <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="gap-4 px-4 py-4 pb-8">
-      <View class="gap-2"><Copy bold>任务名称</Copy>
-        <Input value={title()} onChange={({ value }) => title.set(value)} placeholder="例如：整理本周产品讨论" class="min-h-11 rounded-2xl bg-secondary px-3 text-foreground"/>
-      </View>
-      <View class="gap-2"><Copy bold>希望毕方完成什么？</Copy>
-        <Input value={objective()} onChange={({ value }) => objective.set(value)} placeholder="描述预期结果和交付形式" class="min-h-11 rounded-2xl bg-secondary px-3 text-foreground"/>
-      </View>
+      <FormField testID="task-title" label="任务名称" value={title()} onChange={value => title.set(value)} placeholder="例如：整理本周产品讨论"/>
+      <FormField testID="task-objective" label="希望毕方完成什么？" value={objective()} onChange={value => objective.set(value)} placeholder="描述预期结果和交付形式"/>
       <View class="gap-2"><Copy bold>执行位置</Copy>
         <View role="radio" focusable accessibilityState={{ checked: target() === "mobile" }} onPress={() => { hapticSelection(); target.set("mobile"); }}
           class={`rounded-2xl p-3.5 gap-1 ${target() === "mobile" ? "bg-accent border border-primary" : "bg-secondary"}`}>
@@ -64,10 +59,7 @@ export function NewTask(p: { conversationId: string }) {
         <Copy bold class="text-obf-warning-ink">启动前需要你的确认</Copy>
         <Copy size={12} class="text-obf-warning-ink">毕方将在 {primaryDevice()?.name} 上执行操作前向你请求一次精确授权。</Copy>
       </View> : null}
-      <View role="button" focusable disabled={!canCreate()} onPress={create}
-        class="mt-2 min-h-12 items-center justify-center rounded-2xl bg-primary disabled:opacity-40 active:opacity-80">
-        <Copy bold class="text-primary-foreground">交给毕方</Copy>
-      </View>
+      <Action testID="task-create" variant="primary" title="交给毕方" disabled={!canCreate()} onPress={create}/>
     </Scroll>
   </View>;
 }

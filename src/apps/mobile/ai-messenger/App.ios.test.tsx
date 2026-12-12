@@ -117,3 +117,20 @@ test("account settings screen exposes real Relay sign-in and custom server setti
     await app.waitFor("id:relay-url-input");
   });
 }, 120_000);
+
+test("the task form enables submission only while both fields have content", async () => {
+  await runWithScreen("task-fields", async app => {
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
+    await app.waitFor("id:chat-new-task");
+    await app.press("id:chat-new-task");
+    await app.waitFor("id:task-create");
+    expect(app.enabled("id:task-create")).toBe(false);
+    await app.type("id:task-title", "Weekly recap");
+    expect(app.enabled("id:task-create")).toBe(false);
+    await app.type("id:task-objective", "Summarize the notes");
+    await app.waitUntil(() => app.enabled("id:task-create"));
+    await app.clear("id:task-title");
+    await app.waitUntil(() => !app.enabled("id:task-create"));
+  });
+}, 90_000);

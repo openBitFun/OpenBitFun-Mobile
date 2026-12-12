@@ -5,7 +5,8 @@ import { navigation, openChat } from "../navigation";
 import { deviceById, taskById, taskRunHistory } from "../domain/model";
 import { ART, moodFromTaskStatus, quipForTaskStatus } from "../assets";
 import { BifangSprite } from "../components/BifangCompanion";
-import { Action, Copy, PageHeader, Status } from "../components/Primitives";
+import { TaskStatusBadge } from "../components/TaskStatusBadge";
+import { Action, Copy, PageHeader } from "../ui";
 
 export function TaskDetail(p: { id: string }) {
   const state = () => appState();
@@ -61,7 +62,7 @@ export function TaskDetail(p: { id: string }) {
         <View class="p-4 flex-row items-center gap-3.5" style={{ position: "relative" }}>
           <BifangSprite mood={mood} size={86} hopTrigger={localBounce()} interactive/>
           <View class="min-w-0 flex-1 gap-1.5">
-            <Status value={current.status}/>
+            <TaskStatusBadge value={current.status}/>
             <Copy bold size={20}>{current.title}</Copy>
             <Copy size={12} muted>毕方负责 · {targetName}</Copy>
             <View class="self-start rounded-xl bg-secondary px-2.5 py-1">
@@ -83,24 +84,24 @@ export function TaskDetail(p: { id: string }) {
           <Copy size={14} class="text-obf-warning-ink">毕方申请在「{approval()!.resource}」上执行 {approval()!.operation}。</Copy>
           <Copy size={13} class="text-obf-warning-ink">用途：{approval()!.purpose}</Copy>
           <Copy size={12} class="text-obf-warning-ink">仅本次任务有效 · 拒绝后不会触碰远程会话</Copy>
-          <Action title="允许毕方代为执行" primary onPress={approve}/>
-          <Action title="拒绝" destructive onPress={() => { hapticSelection(); dispatch({ type: "deny", approvalId: approval()!.id, now: Date.now() }); localBounce.set(localBounce() + 1); }}/>
+          <Action title="允许毕方代为执行" variant="primary" onPress={approve}/>
+          <Action title="拒绝" variant="destructive" onPress={() => { hapticSelection(); dispatch({ type: "deny", approvalId: approval()!.id, now: Date.now() }); localBounce.set(localBounce() + 1); }}/>
         </View>
       </View> : null}
 
       {current.status === "running" ? <View class="gap-3 rounded-3xl border border-border bg-card p-4">
         <Copy bold>执行中</Copy>
         <Copy muted size={13}>演示状态：真实进度由目标设备的 OpenBitFun 事件流回传，本原型不伪造百分比。</Copy>
-        <Action title="演示完成并交付" primary onPress={complete}/>
-        <View class="flex-row gap-2"><View class="flex-1"><Action title="暂停" onPress={() => act("pause")}/></View><View class="flex-1"><Action title="取消" destructive onPress={() => act("cancel")}/></View></View>
+        <Action title="演示完成并交付" variant="primary" onPress={complete}/>
+        <View class="flex-row gap-2"><View class="flex-1"><Action title="暂停" onPress={() => act("pause")}/></View><View class="flex-1"><Action title="取消" variant="destructive" onPress={() => act("cancel")}/></View></View>
       </View> : null}
 
-      {current.status === "paused" ? <View class="gap-2"><Action title="继续执行" primary onPress={() => act("resume")}/><Action title="取消任务" destructive onPress={() => act("cancel")}/></View> : null}
+      {current.status === "paused" ? <View class="gap-2"><Action title="继续执行" variant="primary" onPress={() => act("resume")}/><Action title="取消任务" variant="destructive" onPress={() => act("cancel")}/></View> : null}
 
       {current.status === "waiting_resource" ? <View class="gap-2 rounded-3xl bg-secondary p-4">
         <Copy bold>等待设备重新在线</Copy>
         <Copy muted size={13}>{targetName} 离线导致本次 Run 中断。重新在线后需要再次发起并确认权限。</Copy>
-        <Action title="重新尝试" primary disabled={!(device()?.online ?? state().runtime.connected)} onPress={retry}/>
+        <Action title="重新尝试" variant="primary" disabled={!(device()?.online ?? state().runtime.connected)} onPress={retry}/>
       </View> : null}
 
       {current.status === "completed" && current.artifactId ? <View role="button" focusable onPress={() => navigation.push({ name: "artifact", id: current.artifactId! })}

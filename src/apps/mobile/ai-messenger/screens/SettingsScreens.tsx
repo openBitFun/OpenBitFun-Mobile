@@ -1,3 +1,4 @@
+import { PendingLoginPanel } from "../components/PendingLoginPanel";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { accountSignIn } from "./accountSignIn";
 import { keyboardFrame, Scroll, signal, View } from "nsh";
@@ -12,7 +13,7 @@ import {
 import { navigation } from "../navigation";
 import { BIFANG_COLORS, type BifangMood } from "../assets";
 import { BifangSprite } from "../components/BifangCompanion";
-import { Action, Copy, PageHeader } from "../components/Primitives";
+import { Action, Copy, Feedback, FormField, PageHeader, SegmentedControl } from "../ui";
 import type { ModelMode, ProviderFormat } from "../runtime/bridge";
 import type { MemoryItem } from "../domain/types";
 
@@ -111,41 +112,15 @@ export function SettingsAccountScreen() {
           <Copy size={12} class="text-obf-warning-ink">{auth().retiredEndpointWarning}</Copy>
         </View> : null}
 
-        {pendingLogin() ? <View class="rounded-2xl bg-secondary p-4 gap-3">
-          <Copy size={13} bold>等待完成登录</Copy>
-          {pendingLogin()!.userCode ? <Copy size={22} bold>{pendingLogin()!.userCode}</Copy> : null}
-          <View role="button" focusable
-            onPress={() => void openPage()}
-            class="self-start py-0.5 active:opacity-60">
-            <Copy size={13} bold>重新打开登录页 ›</Copy>
-          </View>
-          <View class="flex-row gap-2">
-            <View role="button" focusable onPress={() => void check()}
-              class="flex-1 h-11 items-center justify-center rounded-[14px] bg-primary px-3 active:opacity-85">
-              <Copy size={13} bold class="text-primary-foreground">已完成登录</Copy>
-            </View>
-            <View role="button" focusable onPress={cancel}
-              class="h-11 items-center justify-center rounded-[14px] bg-background px-4 active:opacity-70">
-              <Copy size={13}>取消</Copy>
-            </View>
-          </View>
-        </View> : auth().signedIn ? <View class="flex-row gap-2.5">
-          <View role="button" focusable testID="relay-refresh-devices" disabled={busy()} onPress={() => void refresh()}
-            class="flex-1 h-11 items-center justify-center rounded-[14px] bg-primary px-4 disabled:opacity-40 active:opacity-85">
-            <Copy size={14} bold class="text-primary-foreground">{busy() ? "刷新中…" : "刷新电脑"}</Copy>
-          </View>
-          <View role="button" focusable testID="relay-sign-out" disabled={busy()} onPress={() => void signOut()}
-            class="h-11 items-center justify-center rounded-[14px] bg-secondary px-4 disabled:opacity-40 active:opacity-75">
-            <Copy size={14} bold>退出登录</Copy>
-          </View>
-        </View> : <View role="button" focusable testID="relay-sign-in" disabled={busy()} onPress={() => void startSignIn()}
-          class="h-12 items-center justify-center rounded-[14px] bg-primary px-4 disabled:opacity-40 active:opacity-85">
-          <Copy size={15} bold class="text-primary-foreground">{busy() ? "正在前往登录…" : "登录 OpenBitFun"}</Copy>
-        </View>}
+        {pendingLogin() ? <PendingLoginPanel code={pendingLogin()?.userCode}
+          onOpen={openPage} onCheck={check} onCancel={cancel}/> : auth().signedIn ? <View class="flex-row gap-2.5">
+          <Action grow variant="primary" testID="relay-refresh-devices" disabled={busy()}
+            title={busy() ? "刷新中…" : "刷新电脑"} onPress={() => void refresh()}/>
+          <Action title="退出登录" testID="relay-sign-out" disabled={busy()} onPress={() => void signOut()}/>
+        </View> : <Action variant="primary" testID="relay-sign-in" busy={busy()}
+          title={busy() ? "正在前往登录…" : "登录 OpenBitFun"} onPress={() => void startSignIn()}/>}
 
-        {feedback() ? <View class={`rounded-xl px-3.5 py-2.5 ${feedback()!.ok ? "bg-secondary" : "bg-obf-warning"}`}>
-          <Copy size={12} class={feedback()!.ok ? "text-foreground" : "text-obf-warning-ink"}>{feedback()!.text}</Copy>
-        </View> : null}
+        {feedback() ? <Feedback message={feedback()!.text} tone={feedback()!.ok ? "neutral" : "warning"}/> : null}
       </View>
 
       {/* Connected computers */}
@@ -317,60 +292,30 @@ export function SettingsModelScreen() {
           })}
         </View>
 
-        <View class="gap-1.5">
-          <Copy size={12} muted>接口地址</Copy>
-          <Input testID="model-base-url" value={baseUrlDraft()} onChange={({ value }) => baseUrlDraft.set(value)}
-            placeholder="https://api.openai.com/v1" class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
-        </View>
-        <View class="gap-1.5">
-          <Copy size={12} muted>模型名称</Copy>
-          <Input testID="model-name" value={modelDraft()} onChange={({ value }) => modelDraft.set(value)}
-            placeholder="gpt-4.1-mini" class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
-        </View>
-        <View class="gap-1.5">
-          <View class="flex-row items-center justify-between">
-            <Copy size={12} muted>API Key</Copy>
-            {cfg().hasApiKey ? <View role="button" focusable onPress={() => void clearKey()} class="active:opacity-60">
-              <Copy size={12} muted>清除密钥</Copy>
-            </View> : null}
-          </View>
-          <Input testID="model-api-key" value={apiKeyDraft()} onChange={({ value }) => apiKeyDraft.set(value)}
-            placeholder={cfg().maskedApiKey ? `已保存 ${cfg().maskedApiKey}（留空不变）` : "输入 API Key"}
-            class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
-        </View>
+        <FormField label="接口地址" testID="model-base-url" value={baseUrlDraft()} onChange={value => baseUrlDraft.set(value)}
+          placeholder="https://api.openai.com/v1"/>
+        <FormField label="模型名称" testID="model-name" value={modelDraft()} onChange={value => modelDraft.set(value)}
+          placeholder="gpt-4.1-mini"/>
+        <FormField label="API Key" testID="model-api-key" value={apiKeyDraft()} onChange={value => apiKeyDraft.set(value)}
+          placeholder={cfg().maskedApiKey ? `已保存 ${cfg().maskedApiKey}（留空不变）` : "输入 API Key"}
+          action={cfg().hasApiKey ? <Action title="清除密钥" variant="quiet" onPress={() => void clearKey()}/> : null}/>
       </View> : <View class="gap-4">
         <Copy size={13} muted>登录账号后会自动使用托管服务，也可按需调整地址与模型。</Copy>
-        <View class="gap-1.5">
-          <Copy size={12} muted>服务地址</Copy>
-          <Input value={managedEndpointDraft()} onChange={({ value }) => managedEndpointDraft.set(value)}
-            placeholder="https://api.openbitfun.com/v1" class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
-        </View>
-        <View class="gap-1.5">
-          <Copy size={12} muted>模型名称</Copy>
-          <Input value={managedModelDraft()} onChange={({ value }) => managedModelDraft.set(value)}
-            placeholder="bifang-default" class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
-        </View>
-        <View class="gap-1.5">
-          <Copy size={12} muted>访问令牌（可选）</Copy>
-          <Input value={managedTokenDraft()} onChange={({ value }) => managedTokenDraft.set(value)}
-            placeholder={cfg().hasManagedToken ? "已保存（留空不变）" : "登录后自动填入"}
-            class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
-        </View>
+        <FormField label="服务地址" value={managedEndpointDraft()} onChange={value => managedEndpointDraft.set(value)}
+          placeholder="https://api.openbitfun.com/v1"/>
+        <FormField label="模型名称" value={managedModelDraft()} onChange={value => managedModelDraft.set(value)}
+          placeholder="bifang-default"/>
+        <FormField label="访问令牌（可选）" value={managedTokenDraft()} onChange={value => managedTokenDraft.set(value)}
+          placeholder={cfg().hasManagedToken ? "已保存（留空不变）" : "登录后自动填入"}/>
       </View>}
 
-      {feedback() ? <View class={`rounded-xl px-3.5 py-2.5 ${feedback()!.ok ? "bg-secondary" : "bg-obf-warning"}`}>
-        <Copy size={12} class={feedback()!.ok ? "text-foreground" : "text-obf-warning-ink"}>{feedback()!.text}</Copy>
-      </View> : null}
+      {feedback() ? <Feedback message={feedback()!.text} tone={feedback()!.ok ? "neutral" : "warning"}/> : null}
 
       <View class="flex-row gap-2.5 pt-1">
-        <View role="button" focusable testID="model-save-button" disabled={busy()} onPress={() => void save()}
-          class="flex-1 h-12 items-center justify-center rounded-[14px] bg-primary px-4 disabled:opacity-45 active:opacity-85">
-          <Copy size={15} bold class="text-primary-foreground">{busy() ? "保存中…" : "保存"}</Copy>
-        </View>
-        <View role="button" focusable testID="model-test-button" disabled={busy() || !cfg().ready} onPress={() => void testConn()}
-          class="flex-1 h-12 items-center justify-center rounded-[14px] bg-secondary px-4 disabled:opacity-40 active:opacity-75">
-          <Copy size={15} bold>测试连接</Copy>
-        </View>
+        <Action grow variant="primary" title={busy() ? "保存中…" : "保存"} testID="model-save-button"
+          busy={busy()} onPress={() => void save()}/>
+        <Action grow title="测试连接" testID="model-test-button" disabled={busy() || !cfg().ready}
+          onPress={() => void testConn()}/>
       </View>
     </Scroll>
   </View>;
@@ -405,17 +350,8 @@ export function SettingsMemoryScreen() {
 
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
     <PageHeader title="记忆" back={() => navigation.pop()}/>
-    <View class="flex-row border-b border-border px-2">
-      {MEMORY_SCOPES.map(sc => {
-        const active = () => scopeFilter() === sc;
-        return <View role="tab" focusable accessibilityState={{ selected: active() }}
-          onPress={() => { hapticSelection(); scopeFilter.set(sc); }}
-          class="flex-1 items-center pt-3">
-          <Copy size={13} bold={active()} muted={!active()}>{sc}</Copy>
-          <View class={`mt-2 h-[3px] w-8 rounded-full ${active() ? "bg-primary" : "bg-transparent"}`}/>
-        </View>;
-      })}
-    </View>
+    <SegmentedControl appearance="underline" options={MEMORY_SCOPES} value={scopeFilter()}
+      onChange={scope => { hapticSelection(); scopeFilter.set(scope); }}/>
 
     <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-6">
       {!memories().length ? <View class="px-6 py-16 items-center gap-1.5">
@@ -543,7 +479,7 @@ export function SettingsNotificationsScreen() {
         {confirmingClear() ? <View class="gap-2">
           <Copy size={13} muted>清除对话缓存会清空当前本地聊天记录，不影响账号登录和模型配置。</Copy>
           <Action title="取消" onPress={() => confirmingClear.set(false)}/>
-          <Action title="确认清除" destructive onPress={() => {
+          <Action title="确认清除" variant="destructive" onPress={() => {
             hapticSelection();
             clearLocalChatCache();
             confirmingClear.set(false);

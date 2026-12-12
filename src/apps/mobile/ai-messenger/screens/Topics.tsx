@@ -3,9 +3,9 @@ import { Button, Input } from "nsh/base";
 import { activeConversationId, activeTab, appState, authState, dispatch, hapticSelection, openDirectContact } from "../store";
 import { navigation, openChat } from "../navigation";
 import { latestMessages } from "../domain/model";
-import { ControlIcon } from "../components/ControlIcon";
+import { ControlIcon } from "../ui";
 import type { Conversation } from "../domain/types";
-import { Copy } from "../components/Primitives";
+import { Copy } from "../ui";
 
 export function TopicsScreen(p: { close: () => void }) {
   const creating = signal<"topic" | "direct" | null>(null);

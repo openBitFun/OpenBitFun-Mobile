@@ -16,7 +16,7 @@ import { OutboundPreview } from "./screens/OutboundPreview";
 import { ArtifactScreen } from "./screens/Artifact";
 import { WelcomeScreen } from "./screens/Welcome";
 import { archiveNotice, archiveReady, authState, modelConfig, nativeBootReady, skippedLogin } from "./store";
-import { Copy } from "./components/Primitives";
+import { Copy } from "./ui";
 
 function Page(p: { route: Route }) {
   switch (p.route.name) {
