@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { currentWork, companionPresence, pendingApprovals } from "./attention.ts";
+import { approvalGoal, currentWork, companionPresence, pendingApprovals } from "./attention.ts";
 import { createDemoState } from "../fixtures/demo.ts";
 import { attentionCount, initialState, reduce } from "./model.ts";
 
@@ -83,4 +83,16 @@ test("one live goal appears once and yields to the approval for its turn", () =>
   assert.deepEqual(currentWork(waiting, pendingApprovals(waiting, now)), []);
   const finished = reduce(active, { type: "stream_finish", messageId: "reply", status: "completed", text: "完成" });
   assert.deepEqual(currentWork(finished, []), []);
+});
+
+test("approval context follows only the linked user request in the same conversation", () => {
+  const sent = reduce(initialState(), { type: "send_message", conversationId: "primary", authorId: "user", text: "整理进展", now });
+  const requestId = sent.messages.at(-1)!.id;
+  const active = reduce(sent, { type: "stream_start", conversationId: "primary", turnId: "live", messageId: "reply", requestId, now });
+  const newer = reduce(active, { type: "send_message", conversationId: "primary", authorId: "user", text: "其他事情", now });
+  assert.equal(approvalGoal(newer, "primary", "live"), "整理进展");
+  assert.equal(approvalGoal(newer, "other", "live"), undefined);
+  assert.equal(approvalGoal(newer, "primary", "other"), undefined);
+  const moved = newer.messages.map(m => m.id === requestId ? { ...m, conversationId: "other" } : m);
+  assert.equal(approvalGoal({ ...newer, messages: moved }, "primary", "live"), undefined);
 });

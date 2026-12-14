@@ -93,6 +93,7 @@ pub enum NativeEvent {
         operation: String,
         purpose: String,
         arguments_preview: String,
+        host_decision: Option<bool>,
         expires_at: i64,
     },
     ApprovalResolved {

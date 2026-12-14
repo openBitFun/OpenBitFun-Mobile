@@ -266,6 +266,7 @@ function handleNativeEvent(ev: NativeEvent) {
         operation: ev.operation,
         purpose: ev.purpose,
         argumentsPreview: ev.arguments_preview,
+        hostDecision: ev.host_decision ?? undefined,
         expiresAt: ev.expires_at,
         now,
       });
@@ -461,6 +462,7 @@ function clearApprovalFeedback(id: string) {
 export async function decideLiveApproval(approvalId: string, decision: "approve" | "deny"): Promise<void> {
   const request = appState().messages.find(item => item.liveApproval?.approvalId === approvalId)?.liveApproval;
   if (!actionable(request, Date.now()) || approvalFeedback()[approvalId] === "submitting") return;
+  if (decision === "approve" && request.toolName === "remote_decide_host_permission" && typeof request.hostDecision !== "boolean") return;
   approvalFeedback.set({ ...approvalFeedback(), [approvalId]: "submitting" });
   try {
     await decideAgentApproval(approvalId, decision);

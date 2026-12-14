@@ -4,9 +4,9 @@ import { DeliveryPreview } from "../components/DeliveryPreview";
 import { Button } from "nsh/base";
 import { LocalReminders } from "../components/LocalReminders";
 import { computed, Scroll, signal, View } from "nsh";
-import { recoveryItems, removeChatReadingPosition } from "../store";
+import { recoveryItems, removeChatReadingPosition, saveChatReadingPosition } from "../store";
 import { ApprovalCard } from "../components/ApprovalCard";
-import { currentWork, type pendingApprovals } from "../domain/attention";
+import { approvalGoal, currentWork, type pendingApprovals } from "../domain/attention";
 import { navigation, openChat } from "../navigation";
 import { conversationById } from "../domain/model";
 import { Copy } from "../ui";
@@ -34,12 +34,25 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
   const quiet = () => !interrupted().length && !artifacts().length && !p.approvals.length && !progress().length && !reminders();
   const savedCount = () => drafts().length + memos().length;
 
+  // A source link targets a particular message even when history has an older bookmark.
+  function openMessage(thread: string, messageId: string) {
+    const ids = conversationById(p.state, thread)?.messageIds;
+    const lastId = ids?.at(-1);
+    if (lastId && lastId !== messageId && ids?.includes(messageId)) {
+      saveChatReadingPosition(thread, { firstId: messageId, offset: 0, lastId });
+    } else {
+      removeChatReadingPosition(thread);
+    }
+    openChat(thread);
+  }
+
   return <Scroll testID="now-body" class="flex-1 bg-background" contentClass="pt-2 pb-16">
     {p.approvals.length ? <View class="px-4 py-3 gap-3">
       {p.approvals.map(message =>
         <ApprovalCard request={message.liveApproval} clock={Date.now()}
+          goal={approvalGoal(p.state, message.conversationId, message.liveApproval.turnId)}
           source={conversationById(p.state, message.conversationId)?.title ?? "毕方"}
-          onSource={() => openChat(message.conversationId)}/>
+          onSource={() => openMessage(message.conversationId, message.id)}/>
       )}
     </View> : null}
     {interrupted().map(item =>
@@ -57,7 +70,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
       </View>)}
     {progress().map(item => <Button testID={"now-progress-" + item.id}
       class="px-5 py-4 border-b border-border gap-1 active:bg-secondary"
-      onPress={() => { removeChatReadingPosition(item.thread); openChat(item.thread); }}>
+      onPress={() => openMessage(item.thread, item.id)}>
       <Copy size={13} bold class="text-obf-link">{item.activity}</Copy>
       <Copy size={17} bold lines={2}>{item.goal}</Copy>
       <Copy size={13} muted>{item.source} ›</Copy>

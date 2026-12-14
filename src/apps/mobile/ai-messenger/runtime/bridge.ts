@@ -178,6 +178,7 @@ export type NativeEvent =
       operation: string;
       purpose: string;
       arguments_preview: string;
+      host_decision?: boolean | null;
       expires_at: number;
     }
   | {

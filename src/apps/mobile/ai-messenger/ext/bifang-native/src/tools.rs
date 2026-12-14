@@ -732,7 +732,7 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                     args.reason.as_deref(),
                     &ctx.tool_call_id,
                 )?;
-                let cmd_name = if args.decision.trim() == "approve" {
+                let cmd_name = if cmd["cmd"] == "confirm_tool" {
                     "confirm_tool"
                 } else {
                     "deny_tool"

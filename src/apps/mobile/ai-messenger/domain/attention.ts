@@ -39,7 +39,7 @@ export function companionPresence(state: State, conversation: Conversation, now:
 export function currentWork(state: State, approvals: ReturnType<typeof pendingApprovals>) {
   return state.messages.flatMap(message => {
     if (!message.streaming || !message.turnId || message.authorId !== "bifang" ||
-        approvals.some(item => item.liveApproval.turnId === message.turnId)) return [];
+        approvals.some(item => item.conversationId === message.conversationId && item.liveApproval.turnId === message.turnId)) return [];
     const thread = state.conversations.find(c => c.id === message.conversationId && c.kind !== "direct");
     if (!thread) return [];
     const source = message.sourceMessageId && state.messages.find(m =>
@@ -47,4 +47,12 @@ export function currentWork(state: State, approvals: ReturnType<typeof pendingAp
     return [{ id: message.id, thread: thread.id, source: thread.title,
       goal: source && source.text.trim() || thread.title, activity: message.toolNote || "毕方正在回复" }];
   });
+}
+
+export function approvalGoal(state: State, thread: string, turn: string) {
+  const response = state.messages.find(m => m.conversationId === thread && m.turnId === turn &&
+    m.kind === "text" && m.authorId === "bifang" && m.sourceMessageId);
+  if (!response) return;
+  return state.messages.find(m => m.id === response.sourceMessageId && m.conversationId === thread &&
+    m.authorId === "user" && m.kind === "text")?.text.trim();
 }

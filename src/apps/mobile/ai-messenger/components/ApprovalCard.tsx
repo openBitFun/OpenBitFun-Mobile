@@ -8,8 +8,10 @@ function operation(request: LiveApprovalRequest) {
   switch (request.toolName) {
     case "schedule_reminder": return "设置提醒";
     case "remote_send_session_input": return "向电脑发送指令";
-    case "remote_decide_host_permission": return "答复电脑上的权限请求";
-    case "remote_control_session": return "控制电脑会话";
+    case "remote_decide_host_permission":
+      return request.hostDecision === true ? "代你同意电脑上的请求" :
+        request.hostDecision === false ? "代你拒绝电脑上的请求" : "无法核实电脑上的请求";
+    case "remote_control_session": return "停止电脑上的当前操作";
     case "remote_create_session": return "在电脑上新建会话";
     default: return request.operation === "write" ? "写入电脑" : "在电脑上执行操作";
   }
@@ -24,13 +26,18 @@ export function ApprovalCard(p: {
   request: LiveApprovalRequest;
   clock: number;
   source?: string;
+  goal?: string;
   onSource?: () => void;
 }) {
   const id = () => p.request.approvalId;
   const pending = () => actionable(p.request, Math.max(Date.now(), p.clock));
+  const delegated = () => p.request.toolName === "remote_decide_host_permission";
+  const unclear = () => delegated() && typeof p.request.hostDecision !== "boolean";
+  const allowLabel = () => !delegated() ? "允许本次" : unclear() ? "无法确认" :
+    p.request.hostDecision ? "发送同意" : "发送拒绝";
   const busy = () => approvalFeedback()[id()] === "submitting";
   const label = () => pending() ? (p.onSource ? "需要你决定" : "等你确认") : p.request.status === "approved" ? "已允许本次操作"
-    : p.request.status === "denied" ? "已拒绝" : p.request.status === "cancelled" ? "请求已中断" : "请求已过期";
+    : p.request.status === "denied" ? (delegated() ? "已取消代办" : "已拒绝") : p.request.status === "cancelled" ? "请求已中断" : "请求已过期";
 
   return <View class="w-full rounded-2xl border border-border bg-card px-4 pt-3 pb-4 gap-2.5">
     <View class="flex-row items-center justify-between gap-2">
@@ -39,12 +46,16 @@ export function ApprovalCard(p: {
       </View>
       {pending() ? <Copy size={12} muted>{deadline(p.request.expiresAt)} 到期</Copy> : null}
     </View>
+    {p.goal ? <View class="gap-1">
+      <Copy muted size={13}>你的要求</Copy>
+      <Copy size={16} lines={3}>{p.goal}</Copy>
+    </View> : null}
     <View class="gap-1">
-      <Copy bold size={17}>{operation(p.request)}</Copy>
+      <Copy bold size={18}>{operation(p.request)}</Copy>
       <Copy size={14} muted>{p.request.resource}</Copy>
     </View>
-    <Copy size={15}>{p.request.purpose}</Copy>
-    {p.request.argumentsPreview ? <View class="border-l-2 border-border pl-3 py-0.5">
+    {p.request.purpose && p.request.purpose !== p.goal ? <Copy size={15}>{p.request.purpose}</Copy> : null}
+    {unclear() ? <Copy size={14} class="text-obf-warning-ink">请回到电脑核对，手机无法确认答复内容。</Copy> : p.request.argumentsPreview ? <View class="border-l-2 border-border pl-3 py-0.5">
       <Copy size={14}>{p.request.argumentsPreview}</Copy>
     </View> : null}
     {p.request.reason ? <Copy size={13} muted>{p.request.reason}</Copy> : null}
@@ -57,9 +68,9 @@ export function ApprovalCard(p: {
       {busy() ? <Copy size={14} muted>正在确认结果…</Copy> : null}
       <View class="flex-row gap-2">
         <Action grow disabled={busy()} testID={(p.onSource ? "now-approval-deny-" : "live-deny-") + id()}
-          title="拒绝" onPress={() => { hapticSelection(); void decideLiveApproval(id(), "deny"); }}/>
-        <Action grow disabled={busy()} testID={(p.onSource ? "now-approval-allow-" : "live-approve-") + id()}
-          title="允许本次" variant="primary" onPress={() => { hapticImpact(); void decideLiveApproval(id(), "approve"); }}/>
+          title={delegated() ? "不代办" : "拒绝"} onPress={() => { hapticSelection(); void decideLiveApproval(id(), "deny"); }}/>
+        <Action grow disabled={busy() || unclear()} testID={(p.onSource ? "now-approval-allow-" : "live-approve-") + id()}
+          title={allowLabel()} variant="primary" onPress={() => { hapticImpact(); void decideLiveApproval(id(), "approve"); }}/>
       </View>
     </View> : null}
   </View>;

@@ -512,8 +512,16 @@ impl BifangRuntime {
                                 }
                             }
 
-                            let (operation, resource, purpose, preview) =
-                                describe_approval_request(&tool_name, device_name.as_deref(), &args);
+                            let (operation, resource, purpose, preview, host_decision) =
+                                match describe_approval_request(&tool_name, device_name.as_deref(), &args) {
+                                    Ok(details) => details,
+                                    Err(error) => {
+                                        let _ = handle.reply(&req.request_id, PermissionReply::Reject {
+                                            feedback: Some(error.to_string()),
+                                        }).await;
+                                        continue;
+                                    }
+                                };
                             let expires_at = now_ms() + 15 * 60 * 1000;
                             let (tx, rx) = oneshot::channel();
                             this.pending_approvals.lock().await.insert(
@@ -537,6 +545,7 @@ impl BifangRuntime {
                                 operation,
                                 purpose,
                                 arguments_preview: preview,
+                                host_decision,
                                 expires_at,
                             });
                             let reply = match tokio::time::timeout(Duration::from_secs(15 * 60), rx).await {
@@ -547,7 +556,7 @@ impl BifangRuntime {
                                         conversation_id: conv_clone.clone(),
                                         turn_id: turn_clone.clone(),
                                         status: "expired".to_string(),
-                                        reason: Some("审批已超时或取消，远端未被修改".to_string()),
+                                        reason: Some("确认时间已过或请求已取消".to_string()),
                                     });
                                     PermissionReply::Reject {
                                         feedback: Some("审批已超时或取消".to_string()),
@@ -633,6 +642,17 @@ impl BifangRuntime {
     }
 
     pub async fn decide_approval(&self, approval_id: &str, decision: &str) -> Result<()> {
+        let (reply, status_str) = match decision {
+            "approve" => (PermissionReply::Once, "approved"),
+            "deny" => (
+                PermissionReply::Reject {
+                    feedback: Some("用户拒绝了本次操作".to_string()),
+                },
+                "denied",
+            ),
+            _ => return Err(anyhow!("不支持的审批动作")),
+        };
+
         let pending = self
             .pending_approvals
             .lock()
@@ -641,7 +661,7 @@ impl BifangRuntime {
             .ok_or_else(|| anyhow!("审批请求不存在或已失效"))?;
 
         if pending.expires_at <= now_ms() {
-            let reason = "审批已过期，远端未被修改；请重新发起授权".to_string();
+            let reason = "确认时间已过，请重新发起请求".to_string();
             self.events.push(NativeEvent::ApprovalResolved {
                 approval_id: approval_id.to_string(),
                 conversation_id: pending.conversation_id,
@@ -663,7 +683,7 @@ impl BifangRuntime {
                         approval_id: approval_id.to_string(),
                         conversation_id: pending.conversation_id,
                         turn_id: pending.turn_id,
-                        status: "expired".to_string(),
+                        status: "cancelled".to_string(),
                         reason: Some(reason.clone()),
                     });
                     let _ = pending.tx.send(PermissionReply::Reject {
@@ -674,30 +694,17 @@ impl BifangRuntime {
             }
         }
 
-        let (reply, status_str, reason) = match decision {
-            "approve" => (PermissionReply::Once, "approved", None),
-            "deny" => (
-                PermissionReply::Reject {
-                    feedback: Some("用户拒绝了本次操作".to_string()),
-                },
-                "denied",
-                Some("你已拒绝本次操作".to_string()),
-            ),
-            other => return Err(anyhow!("不支持的审批动作：{other}")),
-        };
-
+        // An expired receiver must never produce a successful approval receipt.
+        pending.tx.send(reply).map_err(|_| anyhow!("审批通道已关闭"))?;
         self.events.push(NativeEvent::ApprovalResolved {
             approval_id: approval_id.to_string(),
             conversation_id: pending.conversation_id,
             turn_id: pending.turn_id,
             status: status_str.to_string(),
-            reason,
+            reason: None,
         });
 
-        pending
-            .tx
-            .send(reply)
-            .map_err(|_| anyhow!("审批通道已关闭"))
+        Ok(())
     }
 
     pub async fn next_events(&self, after_seq: u64, timeout_ms: u64) -> Vec<SequencedEvent> {
@@ -853,7 +860,7 @@ fn describe_approval_request(
     tool_name: &str,
     device_name: Option<&str>,
     args: &serde_json::Value,
-) -> (String, String, String, String) {
+) -> Result<(String, String, String, String, Option<bool>)> {
     let dev = device_name.unwrap_or("已连接电脑");
     let session = args
         .get("session_id")
@@ -864,10 +871,11 @@ fn describe_approval_request(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("执行受控远端操作")
+        .unwrap_or("")
         .to_string();
 
-    match tool_name {
+    let mut host_decision = None;
+    let (operation, resource, purpose, preview) = match tool_name {
         "schedule_reminder" => {
             let seconds = args["delay_seconds"].as_u64().unwrap_or(0);
             let text = args["text"].as_str().unwrap_or("");
@@ -886,25 +894,33 @@ fn describe_approval_request(
             )
         }
         "remote_decide_host_permission" => {
-            let decision = args
-                .get("decision")
-                .and_then(|v| v.as_str())
-                .unwrap_or("approve");
-            let tool_id = args.get("tool_id").and_then(|v| v.as_str()).unwrap_or("");
+            let allow = crate::remote::commands::host_decision(args["decision"].as_str().unwrap_or(""))?;
+            host_decision = Some(allow);
+            let tool_id = args["tool_id"].as_str().unwrap_or("").trim();
+            ensure!(!session.trim().is_empty() && !tool_id.is_empty(), "缺少电脑权限请求的来源");
+            let reason = args["reason"].as_str().unwrap_or("").trim();
+            let preview = if allow {
+                "电脑将收到同意答复，相关操作可以继续。".to_string()
+            } else if reason.is_empty() {
+                "电脑将收到拒绝答复。".to_string()
+            } else {
+                format!("将一并发送拒绝原因：{reason}")
+            };
             (
                 "execute".to_string(),
-                format!("{dev} · 会话 {session} (tool {tool_id})"),
+                format!("{dev} · 会话 {} · 请求 {tool_id}", session.trim()),
                 purpose,
-                format!("远端权限决定：{}", if decision == "approve" { "放行" } else { "拒绝" }),
+                preview,
             )
         }
         "remote_control_session" => {
-            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("cancel");
+            ensure!(args["action"].as_str().map(str::trim) == Some("cancel")
+                && !session.trim().is_empty(), "无法确认要停止的电脑操作");
             (
                 "execute".to_string(),
                 format!("{dev} · 会话 {session}"),
                 purpose,
-                format!("控制动作：{action}"),
+                "将请求电脑停止当前操作，已完成的修改会保留。".to_string(),
             )
         }
         "remote_create_session" => {
@@ -930,7 +946,8 @@ fn describe_approval_request(
             purpose,
             args.to_string(),
         ),
-    }
+    };
+    Ok((operation, resource, purpose, preview, host_decision))
 }
 
 struct BoxedProvider(Box<dyn ModelProvider>);
@@ -957,6 +974,23 @@ mod tests {
     use obf_agent_core::{Message as ModelMessage, ToolDefinition, UnifiedResponse};
     use obf_agent_runtime::ModelStream;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn invalid_choice_keeps_request_and_closed_receiver_cannot_report_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = BifangRuntime::open(dir.path()).unwrap();
+        let (tx, rx) = oneshot::channel();
+        runtime.pending_approvals.lock().await.insert("choice".into(), PendingApproval {
+            tx, conversation_id: "primary".into(), turn_id: "turn".into(),
+            device_id: None, expires_at: now_ms() + 60_000,
+        });
+        let start = runtime.events.latest_seq();
+        assert!(runtime.decide_approval("choice", "unknown").await.is_err());
+        assert!(runtime.pending_approvals.lock().await.contains_key("choice"));
+        drop(rx);
+        assert!(runtime.decide_approval("choice", "approve").await.is_err());
+        assert_eq!(runtime.events.latest_seq(), start);
+    }
 
     struct ScriptedStreamingProvider {
         calls: Arc<AtomicUsize>,
@@ -1804,5 +1838,25 @@ mod tests {
             .unwrap_err();
         assert!(retry_err.to_string().contains("禁止自动重复执行"));
         assert_eq!(lost_writes.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn approval_preview_agrees_with_the_host_command() {
+    for decision in ["approve", " confirm ", "deny", " reject ", "unknown", ""] {
+        let args = serde_json::json!({
+            "session_id": "work", "tool_id": "review", "decision": decision,
+            "reason": "稍后再处理", "purpose": "核对范围"
+        });
+        let preview = describe_approval_request("remote_decide_host_permission", Some("电脑"), &args);
+        let command = crate::remote::commands::build_decide_tool_command(
+            "work", "review", decision, Some("稍后再处理"), "call",
+        );
+        assert_eq!(preview.is_ok(), command.is_ok());
+        if let Ok((_, _, _, detail, choice)) = preview {
+            let cmd = command.unwrap();
+            assert_eq!(choice, Some(cmd["cmd"] == "confirm_tool"));
+            assert_eq!(detail.contains("稍后再处理"), cmd.get("reason").is_some());
+        }
     }
 }
