@@ -8,6 +8,7 @@ import { Action, ControlIcon, Copy } from "../ui";
 function operation(request: LiveApprovalRequest) {
   switch (request.toolName) {
     case "schedule_reminder": return "设置提醒";
+    case "calendar_create_event": return "创建日历日程";
     case "remote_send_session_input": return "向电脑发送指令";
     case "remote_decide_host_permission":
       return request.hostDecision === true ? "代你同意电脑上的请求" :
@@ -37,6 +38,7 @@ export function ApprovalCard(p: {
   const pending = () => actionable(p.request, Math.max(Date.now(), p.clock));
   const delegated = () => p.request.toolName === "remote_decide_host_permission";
   const isReminder = () => p.request.toolName === "schedule_reminder";
+  const isCalendar = () => p.request.toolName === "calendar_create_event";
   const unclear = () => delegated() && typeof p.request.hostDecision !== "boolean";
   const allowLabel = () => !delegated() ? "允许本次" : unclear() ? "无法确认" :
     p.request.hostDecision ? "发送同意" : "发送拒绝";
@@ -48,7 +50,7 @@ export function ApprovalCard(p: {
   return <View class="w-full rounded-3xl border border-border bg-card p-4 gap-3">
     <View class="flex-row items-center justify-between gap-2">
       <View class={`flex-row items-center gap-1.5 rounded-full px-2.5 py-1 ${pending() ? "bg-obf-warning" : "bg-secondary"}`}>
-        <ControlIcon name={isReminder() ? "clock" : "shield"} size={14} tone={pending() ? "warning" : "muted"}/>
+        <ControlIcon name={isCalendar() ? "calendar" : isReminder() ? "clock" : "shield"} size={14} tone={pending() ? "warning" : "muted"}/>
         <Copy size={12} bold class={pending() ? "text-obf-warning-ink" : "text-muted-foreground"}>{label()}</Copy>
       </View>
       {pending() ? <Copy size={12} muted>{deadline(p.request.expiresAt)} 到期</Copy> : null}
@@ -69,7 +71,7 @@ export function ApprovalCard(p: {
         </Button>
         {showTarget() ? <View class="pb-2 pl-6"><Copy size={12} muted>{p.request.resource}</Copy></View> : null}
       </View> : <View class="flex-row items-center gap-2">
-        <ControlIcon name={isReminder() ? "clock" : "laptop"} size={15} tone="muted"/>
+        <ControlIcon name={isCalendar() ? "calendar" : isReminder() ? "clock" : "laptop"} size={15} tone="muted"/>
         <Copy size={14} muted class="flex-1">{p.request.resource}</Copy>
       </View>}
     </View>

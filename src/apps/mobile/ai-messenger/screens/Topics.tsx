@@ -1,6 +1,6 @@
 import { fontScale, Keyboard, keyboardFrame, safeArea, Scroll, signal, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { activeConversationId, activeTab, chatDrafts, appState, authState, dispatch, hapticSelection, openDirectContact } from "../store";
+import { activeConversationId, activeTab, activeTurnFor, chatDrafts, appState, authState, dispatch, hapticSelection, openDirectContact } from "../store";
 import { navigation, openChat } from "../navigation";
 import type { Conversation } from "../domain/types";
 import { ControlIcon, Copy } from "../ui";
@@ -54,6 +54,7 @@ export function TopicsScreen(p: { close: () => void; revision: () => number }) {
   function threadRow(conv: Conversation) {
     const active = activeTab() === "对话" && activeConversationId() === conv.id;
     const direct = conv.kind === "direct";
+    const runningHere = () => !direct && !!activeTurnFor(conv.id);
     const hasDraft = () => !!chatDrafts()[conv.id]?.trim();
     const lastId = conv.messageIds.at(-1);
     const preview = direct && lastId ? state().messages.find(m => m.id === lastId && m.conversationId === conv.id)?.text : undefined;
@@ -70,6 +71,7 @@ export function TopicsScreen(p: { close: () => void; revision: () => number }) {
       <View class="min-w-0 flex-1 gap-0.5">
         <View class="flex-row items-center gap-2">
           <View class="min-w-0 flex-1"><Copy lines={1} size={15} bold={active || !!conv.unreadCount}>{label}</Copy></View>
+          {runningHere() ? <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/> : null}
           {conv.unreadCount ? <View class="px-1.5 rounded-full bg-primary items-center justify-center" style={{ minWidth: Math.max(20, 18 * fontScale()), minHeight: Math.max(20, 18 * fontScale()) }}>
             <Copy size={11} bold class="text-primary-foreground">{conv.unreadCount > 99 ? "99+" : conv.unreadCount}</Copy>
           </View> : null}

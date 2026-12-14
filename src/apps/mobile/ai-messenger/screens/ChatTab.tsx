@@ -1,9 +1,10 @@
 import { recoveryApproval } from "../domain/recovery";
 import { RecoveryCard } from "../components/RecoveryCard";
 import { RichText } from "../components/RichText";
-import { computed, effect, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
+import { Clipboard, computed, effect, Keyboard, keyboardFrame, List, Picker, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
-import { discussions, prepareDiscussion, clearDiscussion, previewEdits, activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
+import { discussions, prepareDiscussion, clearDiscussion, previewEdits, activeConversationId, activeTab, activeTurnFor, addChatAttachment, attachmentsFor, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, clearChatAttachments, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatAttachment, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
+import { extractPublicHttpUrl, formatBytes, isReadableTextFile, MAX_ATTACHMENT_FILE_BYTES } from "../domain/attachments";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -24,6 +25,9 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
 
   const selectedMessageId = signal<string | null>(null);
   const menuThread = signal(activeConversationId());
+  const attachMenuOpen = signal(false);
+  const attachNotice = signal<string | null>(null);
+  const expandedCitations = signal<Record<string, boolean>>({});
   let jumpToLatest = () => {};
 
   const conversation = () => p.state.conversations.find(c => c.id === activeConversationId()) ?? p.state.conversations[0];
@@ -42,16 +46,19 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     });
   });
   const draft = () => chatDrafts()[conversation().id] ?? "";
+  const stagedAttachments = () => attachmentsFor(conversation().id);
   const blockedDraft = signal<string | null>(null);
-  const showSetup = () => !direct() && !modelConfig().ready && blockedDraft() === conversation().id && !!draft().trim();
+  const showSetup = () => !direct() && !modelConfig().ready && blockedDraft() === conversation().id && (!!draft().trim() || stagedAttachments().length > 0);
 
-  const isStreamingHere = () => activeTurnId() !== null && activeTurnConversationId() === conversation().id;
+  const isStreamingHere = () => activeTurnFor(conversation().id) !== null;
 
   effect(() => {
     const id = activeConversationId();
     if (menuThread() !== id) {
       menuThread.set(id);
       selectedMessageId.set(null);
+      attachMenuOpen.set(false);
+      attachNotice.set(null);
     }
   });
 
@@ -101,10 +108,67 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     }
   }
 
+  async function pickDocument(id: string) {
+    attachNotice.set(null);
+    try {
+      const picked = await Picker.pickFiles({ multiple: false, maxSize: MAX_ATTACHMENT_FILE_BYTES });
+      if (!picked.length || threadId() !== id) return;
+      const item = picked[0];
+      if (item.status === "tooLarge" || !item.file) {
+        attachNotice.set(`「${item.name}」超过 256 KB，暂不支持直接作为文本附件。`);
+        return;
+      }
+      if (!isReadableTextFile(item.name, item.type)) {
+        attachNotice.set(`「${item.name}」暂不支持直接解析正文，目前支持文本、Markdown、代码、JSON 和 CSV。`);
+        return;
+      }
+      const content = await item.file.text();
+      if (threadId() !== id) return;
+      addChatAttachment(id, {
+        id: "att-" + Date.now(),
+        kind: "file",
+        name: item.name,
+        size: item.size,
+        preview: formatBytes(item.size),
+        content,
+      });
+      attachMenuOpen.set(false);
+      hapticSelection();
+    } catch {
+      attachNotice.set("未能打开文件选择器，请稍后重试。");
+    }
+  }
+
+  async function pasteLinkFromClipboard(id: string) {
+    attachNotice.set(null);
+    try {
+      const raw = await Clipboard.readText();
+      if (threadId() !== id) return;
+      const url = extractPublicHttpUrl(raw);
+      if (!url) {
+        attachNotice.set("剪贴板里没有可用的 http/https 网页链接。");
+        return;
+      }
+      const host = url.replace(/^https?:\/\//i, "").split("/")[0] || url;
+      addChatAttachment(id, {
+        id: "link-" + Date.now(),
+        kind: "link",
+        name: host,
+        preview: url,
+        content: url,
+      });
+      attachMenuOpen.set(false);
+      hapticSelection();
+    } catch {
+      attachNotice.set("未能读取剪贴板，请直接粘贴链接到输入框。");
+    }
+  }
+
   async function send() {
     const text = draft().trim();
-    if (!text) return;
     const id = conversation().id;
+    const staged = direct() ? [] : attachmentsFor(id);
+    if (!text && !staged.length) return;
     if (!direct() && !modelConfig().ready) {
       jumpToLatest();
       blockedDraft.set(id);
@@ -112,6 +176,8 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     }
     jumpToLatest();
     selectedMessageId.set(null);
+    attachMenuOpen.set(false);
+    attachNotice.set(null);
 
     if (direct()) {
       if (directSendState()[id] === "unknown") {
@@ -130,7 +196,8 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
 
     const discussionOnly = !!discussions()[id];
     editDraft("");
-    void sendToBifang(id, text, discussionOnly);
+    clearChatAttachments(id);
+    void sendToBifang(id, text, discussionOnly, staged);
   }
 
   function replyRecovery(message: Message) {
@@ -301,6 +368,31 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
             <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
             <Copy size={15} muted>正在回复…</Copy>
           </View> : null}
+        {message.referencedMemories?.length ? <View class="pt-1 gap-1.5">
+          <Button testID={"memory-citations-" + message.id}
+            onPress={() => {
+              hapticSelection();
+              expandedCitations.set({ ...expandedCitations(), [message.id]: !expandedCitations()[message.id] });
+            }}
+            class="self-start min-h-9 rounded-full bg-secondary px-3 flex-row items-center gap-1.5 active:opacity-70">
+            <ControlIcon name="memory" size={13} tone="link"/>
+            <Copy size={12} bold class="text-obf-link">
+              {expandedCitations()[message.id] ? "收起记忆参考" : `参考了 ${message.referencedMemories.length} 条记忆 ›`}
+            </Copy>
+          </Button>
+          {expandedCitations()[message.id] ? <View class="rounded-2xl border border-border bg-card p-3 gap-2">
+            {message.referencedMemories.map(mem => <View class="flex-row items-start gap-2">
+              <View class="rounded-full bg-secondary px-2 py-0.5 mt-0.5">
+                <Copy size={10} bold muted>{mem.scope}</Copy>
+              </View>
+              <Copy size={13} class="min-w-0 flex-1">{mem.text}</Copy>
+            </View>)}
+            <Button onPress={() => { Keyboard.dismiss(); navigation.push({ name: "settings_memory" }); }}
+              class="self-start min-h-9 justify-center active:opacity-60">
+              <Copy size={12} bold class="text-obf-link">管理记忆 ›</Copy>
+            </Button>
+          </View> : null}
+        </View> : null}
         {message.error ? <Copy size={12} class="text-obf-warning-ink">{message.turnId ? "上次回复已中断" : message.error}</Copy> : null}
       </View> : <View role={hasActions ? "button" : undefined} focusable={hasActions}
         testID={hasActions ? "message-actions-" + message.id : undefined}
@@ -310,6 +402,13 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           ? "rounded-[20px] rounded-br-[6px] bg-accent"
           : "rounded-[20px] rounded-bl-[6px] bg-card border border-border"}`}>
         {message.toolNote ? <Copy size={11} bold class="text-obf-link">{message.toolNote}</Copy> : null}
+        {message.attachments?.length ? <View class="flex-row flex-wrap gap-1.5">
+          {message.attachments.map(att => <View class="rounded-xl bg-card border border-border px-2.5 py-1 flex-row items-center gap-1.5">
+            <ControlIcon name={att.kind === "link" ? "link" : "paperclip"} size={13} tone="link"/>
+            <Copy size={12} bold lines={1}>{att.name}</Copy>
+            {att.kind === "file" && att.preview ? <Copy size={11} muted>{att.preview}</Copy> : null}
+          </View>)}
+        </View> : null}
         {message.text ? <Copy size={16} class={mine ? "text-accent-foreground" : ""}>{message.text}</Copy>
           : message.streaming && !message.toolNote ? <Copy muted>正在回复…</Copy> : null}
         {message.deliveryStatus === "queued_offline" ? <Copy size={12} class={mine ? "text-accent-foreground" : "text-obf-warning-ink"}>待发送 · 重新连接后自动重试</Copy> : null}
@@ -515,13 +614,51 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           class="min-h-11 min-w-11 items-center justify-center active:opacity-60"
           onPress={() => clearDiscussion(id, true)}><Copy size={14} bold class="text-obf-link">撤销</Copy></Button> : null}
       </View> : null}
-      <MessageComposer expandedDraft={!!discussions()[id] && !keyboardFrame().height} sending={status() === "sending"} inputID="chat-message-input" value={chatDrafts()[id] ?? ""} recipient={direct() ? conversation().title : "毕方"}
+      {!direct() && attachNotice() ? <View class="px-3 py-2 rounded-2xl bg-obf-warning flex-row items-center justify-between gap-2">
+        <Copy size={12} class="text-obf-warning-ink flex-1">{attachNotice()}</Copy>
+        <Button onPress={() => attachNotice.set(null)} class="min-h-8 px-1 justify-center">
+          <Copy size={12} bold class="text-obf-warning-ink">关闭</Copy>
+        </Button>
+      </View> : null}
+      {!direct() && attachmentsFor(id).length ? <View class="flex-row flex-wrap gap-1.5">
+        {attachmentsFor(id).map(att => <View class="rounded-full bg-card border border-border pl-3 pr-1.5 py-1 flex-row items-center gap-1.5">
+          <ControlIcon name={att.kind === "link" ? "link" : "paperclip"} size={13} tone="link"/>
+          <Copy size={12} bold lines={1}>{att.name}</Copy>
+          {att.kind === "file" && att.preview ? <Copy size={11} muted>{att.preview}</Copy> : null}
+          <Button testID={"remove-attachment-" + att.id} accessibilityLabel={"移除附件：" + att.name}
+            onPress={() => { hapticSelection(); removeChatAttachment(id, att.id); }}
+            class="h-7 w-7 rounded-full items-center justify-center active:bg-secondary">
+            <ControlIcon name="close" size={12} tone="muted"/>
+          </Button>
+        </View>)}
+      </View> : null}
+      {!direct() && attachMenuOpen() ? <View class="flex-row gap-2">
+        <Button testID="attach-file" onPress={() => void pickDocument(id)}
+          class="min-h-11 rounded-2xl border border-border bg-card px-3.5 flex-row items-center gap-2 active:bg-secondary">
+          <ControlIcon name="paperclip" size={15} tone="link"/>
+          <Copy size={13} bold>选择文档</Copy>
+        </Button>
+        <Button testID="attach-clipboard-link" onPress={() => void pasteLinkFromClipboard(id)}
+          class="min-h-11 rounded-2xl border border-border bg-card px-3.5 flex-row items-center gap-2 active:bg-secondary">
+          <ControlIcon name="link" size={15} tone="link"/>
+          <Copy size={13} bold>粘贴链接</Copy>
+        </Button>
+      </View> : null}
+      <MessageComposer expandedDraft={!!discussions()[id] && !keyboardFrame().height} sending={status() === "sending"}
+        canSend={!direct() && attachmentsFor(id).length > 0}
+        inputID="chat-message-input" value={chatDrafts()[id] ?? ""} recipient={direct() ? conversation().title : "毕方"}
         onChange={value => { if (threadId() === id) editDraft(value); }}
-        onSend={() => { if (threadId() === id) send(); }} onStop={isStreamingHere() ? () => void cancelBifangTurn() : undefined}
+        onSend={() => { if (threadId() === id) void send(); }} onStop={isStreamingHere() ? () => void cancelBifangTurn(id) : undefined}
         leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="委托毕方"
           onPress={() => { Keyboard.dismiss(); navigation.push({ name: "new_task", conversationId: id }); }}
           class="h-11 w-11 items-center justify-center rounded-full active:bg-secondary">
           <ControlIcon name="plus" size={20}/>
+        </Button> : null}
+        trailingAction={!direct() && !isStreamingHere() ? <Button testID="chat-attach" accessibilityLabel="添加附件"
+          expanded={attachMenuOpen()}
+          onPress={() => { hapticSelection(); attachNotice.set(null); attachMenuOpen.set(!attachMenuOpen()); }}
+          class={`h-11 w-11 items-center justify-center rounded-full active:bg-secondary ${attachMenuOpen() ? "bg-accent" : ""}`}>
+          <ControlIcon name="paperclip" size={18} tone={attachMenuOpen() ? "accent" : "muted"}/>
         </Button> : null}/>
     </View>;
   }

@@ -1,5 +1,15 @@
-import { Agent, Auth, Devices, Im, Memory, ModelSettings } from "bifang-native";
-import type { ConnectedDevice, MemoryItem, RemoteSession, SpaceItem } from "../domain/types";
+import { Agent, Auth, Calendar, Devices, Im, Memory, ModelSettings } from "bifang-native";
+import type { ConnectedDevice, MemoryItem, ReferencedMemory, RemoteSession, SpaceItem } from "../domain/types";
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  startAt: number;
+  endAt: number;
+  allDay: boolean;
+  location?: string | null;
+  calendarTitle?: string | null;
+}
 
 export type ModelMode = "byo" | "managed";
 export type ProviderFormat = "openai" | "anthropic" | "gemini" | "responses";
@@ -145,6 +155,7 @@ export type NativeEvent =
   | { type: "tool_started"; conversation_id: string; turn_id: string; tool_name: string; summary: string }
   | { type: "tool_finished"; conversation_id: string; turn_id: string; tool_name: string; outcome: string }
   | { type: "memory_proposed"; conversation_id: string; proposal_id: string; scope: MemoryItem["scope"]; text: string; source: string }
+  | { type: "memory_referenced"; conversation_id: string; memories: ReferencedMemory[] }
   | {
       type: "proposal_created";
       conversation_id: string;
@@ -428,8 +439,24 @@ export async function notifyAgentBackground(): Promise<number> {
 
 export async function listNativeMemories(): Promise<MemoryItem[]> {
   const raw = await Memory.list();
-  const rows = JSON.parse(raw) as Array<{ id: string; scope: MemoryItem["scope"]; text: string; source: string }>;
-  return rows.map(row => ({ id: row.id, scope: row.scope, text: row.text, source: row.source }));
+  const rows = JSON.parse(raw) as Array<{ id: string; scope: MemoryItem["scope"]; text: string; source: string; conversationId?: string | null }>;
+  return rows.map(row => ({ id: row.id, scope: row.scope, text: row.text, source: row.source, conversationId: row.conversationId ?? undefined }));
+}
+
+export function calendarPermission(): string {
+  try {
+    return Calendar.permission();
+  } catch {
+    return "unsupported";
+  }
+}
+
+export function upcomingCalendarEvents(startMs: number, endMs: number): CalendarEvent[] {
+  try {
+    return JSON.parse(Calendar.upcoming(startMs, endMs)) as CalendarEvent[];
+  } catch {
+    return [];
+  }
 }
 
 export async function saveNativeMemory(item: MemoryItem, conversationId: string): Promise<void> {

@@ -17,7 +17,7 @@ import { BIFANG_COLORS, type BifangMood } from "../assets";
 import { BifangSprite } from "../components/BifangCompanion";
 import { Action, ControlIcon, Copy, Feedback, FormField, PageHeader, SegmentedControl } from "../ui";
 import { activeModelSettings, modelSetupState } from "../domain/modelSetup";
-import { defaultPublicModelConfig } from "../runtime/bridge";
+import { calendarPermission, defaultPublicModelConfig } from "../runtime/bridge";
 import type { ModelMode, ProviderFormat } from "../runtime/bridge";
 import type { MemoryItem } from "../domain/types";
 
@@ -576,16 +576,35 @@ function reminderAccess(status: string) {
   }
 }
 
+function calendarAccess(status: string) {
+  switch (status) {
+    case "authorized": return "已允许";
+    case "undetermined": return "尚未申请";
+    case "denied": return "未允许";
+    case "restricted": return "受系统限制";
+    case "writeOnly":
+    case "write_only": return "仅写入";
+    case "unsupported": return "暂不支持";
+    default: return "状态未知";
+  }
+}
+
 export function SettingsNotificationsScreen() {
   const confirmingClear = signal(false);
   const permission = signal("loading");
+  const calendarStatus = signal("unsupported");
   const refresh = signal(0);
   effect(() => {
     refresh();
-    if (platform.os !== "ios") { permission.set("unsupported"); return; }
+    if (platform.os !== "ios") {
+      permission.set("unsupported");
+      calendarStatus.set("unsupported");
+      return;
+    }
     if (lifecycle() !== "active") return;
     let active = true;
     permission.set("loading");
+    calendarStatus.set(calendarPermission());
     void Reminders.permission().then(value => {
       if (active) permission.set(value);
     }).catch(() => { if (active) permission.set("unknown"); });
@@ -610,6 +629,23 @@ export function SettingsNotificationsScreen() {
           : permission() === "undetermined" ? "在对话里告诉毕方多久后提醒你。首次确认提醒时，iPhone 会询问是否允许通知。"
           : "在对话里设置一次性提醒，之后可以在「此刻」查看或取消。通知方式由 iPhone 设置控制。"}</Copy> : null}
         {permission() === "unknown" ? <Action title="重新读取" onPress={() => refresh.set(refresh() + 1)}/> : null}
+      </View>
+
+      <View class="rounded-2xl border border-border bg-card p-4 gap-2.5">
+        <View class="flex-row items-center justify-between gap-3">
+          <View class="flex-row items-center gap-2 flex-1">
+            <ControlIcon name="calendar" size={17} tone="link"/>
+            <Copy bold size={16}>本机日历</Copy>
+          </View>
+          <View class={`rounded-full px-2.5 py-0.5 ${calendarStatus() === "authorized" ? "bg-accent" : "bg-secondary"}`}>
+            <Copy size={12} bold={calendarStatus() === "authorized"} muted={calendarStatus() !== "authorized"} class={calendarStatus() === "authorized" ? "text-accent-foreground" : ""}>{calendarAccess(calendarStatus())}</Copy>
+          </View>
+        </View>
+        {calendarStatus() !== "unsupported" ? <Copy size={14} muted>{calendarStatus() === "denied" || calendarStatus() === "restricted"
+          ? "请在 iPhone 的「设置」里开启日历完全访问权限，再请毕方查看或安排日程。"
+          : calendarStatus() === "authorized"
+            ? "毕方可以读取你的日程，并在「此刻」展示近期安排；新建日程前仍会请你确认。"
+            : "当你在对话里让毕方查看或新建日程时，iPhone 会询问是否允许访问日历。"}</Copy> : null}
       </View>
 
       <View class="rounded-2xl border border-border bg-card p-4 gap-2">

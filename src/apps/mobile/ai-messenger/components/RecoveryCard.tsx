@@ -2,7 +2,7 @@ import { computed, signal, View } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
 import { needsDecision, recoveryApproval, recoveryChoice, recoveryTitle } from "../domain/recovery";
 import type { RecoveryItem } from "../runtime/bridge";
-import { appState, activeConversationId, activeTurnId, recovering, recoveryFailed, recoverInterruptedTurn } from "../store";
+import { appState, activeConversationId, activeTurnFor, recovering, recoveryFailed, recoverInterruptedTurn } from "../store";
 import { Action, ControlIcon, Copy } from "../ui";
 
 export function RecoveryCard(p: { item: RecoveryItem }) {
@@ -27,9 +27,10 @@ export function RecoveryCard(p: { item: RecoveryItem }) {
     return instruction() ? "请核对电脑上的对话。只需确认是否收到指令，不用等工作完成。"
       : "我没收到明确的结果。请先核对，避免重复执行。";
   }
+  const busyHere = () => !!activeTurnFor(p.item.conversationId);
   function actionLabel() {
     if (recovering() === p.item) return "正在恢复…";
-    if (activeTurnId()) return "等待当前回复结束";
+    if (busyHere()) return "等待当前回复结束";
     if (p.item.interruptedRead) return "继续查找";
     return needsDecision(p.item) ? "确认核对结果" : "继续对话";
   }
@@ -76,7 +77,7 @@ export function RecoveryCard(p: { item: RecoveryItem }) {
       </View> : null}
     </View> : null}
     <Copy size={14} class={recoveryFailed() === p.item ? "text-obf-warning-ink" : "text-muted-foreground"}>{detail()}</Copy>
-    <Action testID={"recover-" + p.item.turnId} variant="primary" disabled={!!recovering() || !!activeTurnId()} title={actionLabel()}
+    <Action testID={"recover-" + p.item.turnId} variant="primary" disabled={!!recovering() || busyHere()} title={actionLabel()}
       onPress={() => void resume()}/>
   </View>;
 }

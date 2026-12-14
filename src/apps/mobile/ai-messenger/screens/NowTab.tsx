@@ -4,6 +4,7 @@ import { DeliveryPreview } from "../components/DeliveryPreview";
 import { BifangSprite } from "../components/BifangCompanion";
 import { Button } from "nsh/base";
 import { LocalReminders } from "../components/LocalReminders";
+import { CalendarEvents } from "../components/CalendarEvents";
 import { computed, Scroll, signal, View } from "nsh";
 import { recoveryItems, removeChatReadingPosition, saveChatReadingPosition } from "../store";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -23,6 +24,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
   const expanded = signal(false);
   const showSaved = signal(false);
   const reminders = signal(false);
+  const calendar = signal(false);
   const drafts = computed(() => p.state.tasks
     .filter(task => task.archivedAt === undefined && !["completed", "cancelled"].includes(task.status))
     .slice()
@@ -32,7 +34,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
   const memos = () => p.state.memories.filter(item => item.scope === "备忘");
   const artifacts = computed(() => p.state.artifacts.slice().sort((a, b) => b.createdAt - a.createdAt));
   const progress = computed(() => currentWork(p.state, p.approvals));
-  const quiet = () => !interrupted().length && !artifacts().length && !p.approvals.length && !progress().length && !reminders();
+  const quiet = () => !interrupted().length && !artifacts().length && !p.approvals.length && !progress().length && !reminders() && !calendar();
   const savedCount = () => drafts().length + memos().length;
   const onlineComputers = () => p.state.devices.filter(d => d.online && !d.presenceUnknown && d.awarenessEnabled !== false).length;
 
@@ -97,6 +99,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     </View> : null}
 
     <LocalReminders onVisible={visible => reminders.set(visible)}/>
+    <CalendarEvents onVisible={visible => calendar.set(visible)}/>
 
     {artifacts().length ? <View class="px-4 gap-2.5">
       <View class="px-1 min-h-10 flex-row items-center justify-between">

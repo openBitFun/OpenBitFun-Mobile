@@ -3,7 +3,8 @@ import { platform, signal, Storage } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
 import { actionable } from "./domain/attention";
 import { createCleanState, reduce, withoutChatRecords, type Action } from "./domain/model.ts";
-import type { State } from "./domain/types.ts";
+import { composePromptWithAttachments, type StagedAttachment } from "./domain/attachments";
+import type { AttachmentRef, State } from "./domain/types.ts";
 import { defaultWardrobe, type BifangColor, type BifangFinish } from "./domain/appearance";
 import { chatReadingArchive, liveArchive, type ChatReadingPosition } from "./domain/personal-storage";
 import {
@@ -56,6 +57,34 @@ export const activeTab = signal<Tab>("对话");
 export const activeConversationId = signal<string>("primary");
 // Keep drafts in memory across navigation without writing unsent text to the archive.
 export const chatDrafts = signal<Record<string, string>>({});
+export const chatAttachments = signal<Record<string, StagedAttachment[] | undefined>>({});
+
+export function attachmentsFor(conversationId: string): StagedAttachment[] {
+  return chatAttachments()[conversationId] ?? [];
+}
+
+export function addChatAttachment(conversationId: string, item: StagedAttachment) {
+  const current = chatAttachments()[conversationId] ?? [];
+  if (current.length >= 4) return;
+  if (current.some(existing => existing.id === item.id || (item.kind === "link" && existing.kind === "link" && existing.content === item.content))) {
+    return;
+  }
+  chatAttachments.set({ ...chatAttachments(), [conversationId]: [...current, item] });
+}
+
+export function removeChatAttachment(conversationId: string, attachmentId: string) {
+  const current = chatAttachments()[conversationId];
+  if (!current?.length) return;
+  const next = current.filter(item => item.id !== attachmentId);
+  chatAttachments.set({ ...chatAttachments(), [conversationId]: next.length ? next : undefined });
+}
+
+export function clearChatAttachments(conversationId: string) {
+  if (!chatAttachments()[conversationId]?.length) return;
+  const next = { ...chatAttachments() };
+  delete next[conversationId];
+  chatAttachments.set(next);
+}
 // Scope follows the entire unsent message in its own topic. Never persist unsent text.
 type DiscussionDraft = { before: string; prepared: string; previous?: DiscussionDraft };
 export const discussions = signal<Record<string, DiscussionDraft | undefined>>({});
@@ -103,7 +132,9 @@ function clearChatSession() {
   recoveryFailed.set(null);
   directSendState.set({});
   chatDrafts.set({});
+  chatAttachments.set({});
   discussions.set({});
+  activeTurns.set({});
   chatReadingPositions.clear();
   readingArchive.clear();
   approvalFeedback.set({});
@@ -121,12 +152,30 @@ export const modelConfig = signal<PublicModelConfig>(defaultPublicModelConfig);
 export const deviceListStatus = signal<"loading" | "ready" | "failed">("loading");
 export const authState = signal<PublicAuthState>(defaultPublicAuthState);
 export const pendingLogin = signal<AuthStartResponse | null>(null);
-export const activeTurnId = signal<string | null>(null);
-export const activeTurnConversationId = signal<string | null>(null);
+export const activeTurns = signal<Record<string, string | undefined>>({});
+export function activeTurnFor(conversationId: string): string | null {
+  return activeTurns()[conversationId] ?? null;
+}
+export function anyActiveTurn(): boolean {
+  return Object.values(activeTurns()).some(Boolean);
+}
+export const activeTurnId = () => activeTurnFor(activeConversationId());
+export const activeTurnConversationId = () => (activeTurnId() ? activeConversationId() : null);
+function setActiveTurn(conversationId: string, turnId: string) {
+  activeTurns.set({ ...activeTurns(), [conversationId]: turnId });
+}
+function clearActiveTurn(conversationId: string, turnId?: string) {
+  const current = activeTurns();
+  if (!current[conversationId] || (turnId && current[conversationId] !== turnId)) return;
+  const next = { ...current };
+  delete next[conversationId];
+  activeTurns.set(next);
+}
 export const runtimeNotice = signal<string | null>(null);
 export const recovering = signal<RecoveryItem | null>(null);
 export const recoveryFailed = signal<RecoveryItem | null>(null);
 export const reminderRevision = signal(0);
+export const calendarRevision = signal(0);
 export const recoveryItems = signal<RecoveryItem[]>([]);
 const wardrobe = signal(defaultWardrobe);
 export const bifangColor = () => wardrobe().color;
@@ -187,8 +236,7 @@ function handleNativeEvent(ev: NativeEvent) {
   switch (ev.type) {
     case "turn_started":
       turnMessages.set(ev.turn_id, ev.message_id);
-      activeTurnId.set(ev.turn_id);
-      activeTurnConversationId.set(ev.conversation_id);
+      setActiveTurn(ev.conversation_id, ev.turn_id);
       dispatch({
         type: "stream_start",
         conversationId: ev.conversation_id,
@@ -210,10 +258,18 @@ function handleNativeEvent(ev: NativeEvent) {
     }
     case "tool_finished": {
       if (ev.tool_name === "schedule_reminder") reminderRevision.set(reminderRevision() + 1);
+      if (ev.tool_name === "calendar_create_event") calendarRevision.set(calendarRevision() + 1);
       const msgId = turnMessages.get(ev.turn_id);
       if (msgId) dispatch({ type: "stream_tool_note", messageId: msgId, note: undefined });
       return;
     }
+    case "memory_referenced":
+      dispatch({
+        type: "attach_memory_references",
+        conversationId: ev.conversation_id,
+        memories: ev.memories,
+      });
+      return;
     case "memory_proposed":
       dispatch({
         type: "propose_memory",
@@ -299,10 +355,7 @@ function handleNativeEvent(ev: NativeEvent) {
       return;
     case "turn_finished":
       turnMessages.delete(ev.turn_id);
-      if (activeTurnId() === ev.turn_id) {
-        activeTurnId.set(null);
-        activeTurnConversationId.set(null);
-      }
+      clearActiveTurn(ev.conversation_id, ev.turn_id);
       dispatch({
         type: "stream_finish",
         messageId: ev.message_id,
@@ -319,6 +372,7 @@ function handleNativeEvent(ev: NativeEvent) {
         connectionState: ev.connection_state,
       });
       void refreshModelConfig();
+      void refreshNativeMemories();
       if (ev.signed_in) {
         if (ev.connection_state === "connected") {
           void flushImOutbox().catch(() => {});
@@ -393,7 +447,7 @@ export function dispatch(action: Action) {
   }
 }
 
-type MemoryChange = Extract<Action, { type: "add_memory" | "forget_memory" | "decide_memory_proposal" }>;
+type MemoryChange = Extract<Action, { type: "add_memory" | "update_memory" | "forget_memory" | "decide_memory_proposal" }>;
 export const memoryPersistence = { save: saveNativeMemory, forget: forgetNativeMemory };
 export const memoryWrites = signal<Record<string, "pending" | "failed" | undefined>>({});
 
@@ -404,7 +458,7 @@ export async function changeMemory(action: MemoryChange): Promise<boolean> {
   const message = action.type === "decide_memory_proposal"
     ? state.messages.find(m => m.id === action.messageId) : undefined;
   const id = action.type === "forget_memory" ? action.memoryId
-    : action.type === "add_memory" ? action.id : message?.memoryProposal?.id;
+    : action.type === "add_memory" || action.type === "update_memory" ? action.id : message?.memoryProposal?.id;
   if (!id || !archiveReady() || memoryWrites()[id] === "pending") return false;
   const next = reduce(state, action);
   if (next === state) return false;
@@ -414,6 +468,10 @@ export async function changeMemory(action: MemoryChange): Promise<boolean> {
     if (platform.os !== "web") {
       if (action.type === "forget_memory") {
         await memoryPersistence.forget(id);
+      } else if (action.type === "update_memory") {
+        const item = next.memories.find(m => m.id === id);
+        if (!item) throw new Error("Missing memory");
+        await memoryPersistence.save(item, item.conversationId ?? "");
       } else if (action.type === "add_memory" || action.decision === "accept") {
         const item = next.memories.find(m => m.id === id);
         if (!item) throw new Error("Missing memory");
@@ -440,17 +498,32 @@ export async function changeMemory(action: MemoryChange): Promise<boolean> {
 
 const startingRequests = signal(0);
 
-export async function sendToBifang(conversationId: string, text: string, discussionOnly = false): Promise<void> {
+export async function sendToBifang(
+  conversationId: string,
+  text: string,
+  discussionOnly = false,
+  attachments: readonly StagedAttachment[] = [],
+): Promise<void> {
   const cfg = modelConfig();
   const model = cfg.mode === "managed" ? "托管模型" : cfg.model;
   const previous = appState();
-  dispatch({ type: "send_message", conversationId, authorId: "user", text, discussionOnly, now: Date.now() });
+  const attachmentRefs: AttachmentRef[] | undefined = attachments.length
+    ? attachments.map(({ id, kind, name, size, preview }) => ({
+        id,
+        kind,
+        name,
+        ...(size !== undefined ? { size } : {}),
+        ...(preview !== undefined ? { preview } : {}),
+      }))
+    : undefined;
+  const promptText = composePromptWithAttachments(text, attachments);
+  dispatch({ type: "send_message", conversationId, authorId: "user", text, discussionOnly, attachments: attachmentRefs, now: Date.now() });
   const request = appState().messages.at(-1);
   if (!request || previous === appState() || request.conversationId !== conversationId || request.authorId !== "user") return;
   let result;
   startingRequests.set(startingRequests() + 1);
   try {
-    result = await sendAgentMessage(conversationId, text, discussionOnly);
+    result = await sendAgentMessage(conversationId, promptText, discussionOnly);
   } catch {
     dispatch({ type: "request_start_failed", conversationId, requestId: request.id, model });
     return;
@@ -462,12 +535,11 @@ export async function sendToBifang(conversationId: string, text: string, discuss
     requestId: request.id, model, now: Date.now() });
   if (!appState().messages.some(item => item.id === result.messageId && item.streaming)) return;
   turnMessages.set(result.turnId, result.messageId);
-  activeTurnId.set(result.turnId);
-  activeTurnConversationId.set(conversationId);
+  setActiveTurn(conversationId, result.turnId);
 }
 
-export async function cancelBifangTurn(): Promise<void> {
-  const turnId = activeTurnId();
+export async function cancelBifangTurn(conversationId = activeConversationId()): Promise<void> {
+  const turnId = activeTurnFor(conversationId);
   if (!turnId) return;
   await cancelAgentTurn(turnId).catch(() => {});
 }
@@ -500,7 +572,7 @@ export async function recoverInterruptedTurn(
   item: RecoveryItem,
   resolution?: "mark_succeeded" | "mark_failed",
 ): Promise<void> {
-  if (recovering() || activeTurnId() || !recoveryItems().includes(item) ||
+  if (recovering() || activeTurnFor(item.conversationId) || !recoveryItems().includes(item) ||
       item.conversationId !== activeConversationId() || needsDecision(item) !== !!resolution) return;
   recovering.set(item);
   recoveryFailed.set(null);
@@ -512,8 +584,7 @@ export async function recoverInterruptedTurn(
       messageId: res.messageId, now: Date.now() });
     if (!appState().messages.some(m => m.id === res.messageId && m.streaming)) return;
     turnMessages.set(res.turnId, res.messageId);
-    activeTurnId.set(res.turnId);
-    activeTurnConversationId.set(item.conversationId);
+    setActiveTurn(item.conversationId, res.turnId);
   } catch {
     if (recovering() === item) recoveryFailed.set(item);
   } finally {
@@ -539,6 +610,14 @@ export function removeChatReadingPosition(threadId: string): void {
 
 export async function flushChatReadingPositions(): Promise<void> {
   await readingArchive.flush();
+}
+
+async function refreshNativeMemories() {
+  if (platform.os === "web") return;
+  const session = chatSession;
+  const memories = await listNativeMemories().catch(() => null);
+  if (session !== chatSession || !memories) return;
+  dispatch({ type: "sync_memories", memories });
 }
 
 async function refreshModelConfig() {
@@ -599,6 +678,7 @@ async function finishLoginPoll(current: AuthStartResponse): Promise<AuthPollResp
     const refreshedAuth = await restoreAuth().catch(() => authState());
     authState.set(refreshedAuth);
     await refreshModelConfig();
+    void refreshNativeMemories();
   } else if (polled.status !== "pending") {
     pendingLogin.set(null);
   }
@@ -624,6 +704,7 @@ export async function signOutAccount(): Promise<PublicAuthState> {
   authState.set(updated);
   dispatch({ type: "sync_remote_devices", devices: [], sessions: [], now: Date.now() });
   await refreshModelConfig();
+  await refreshNativeMemories();
   if (!modelConfig().ready) {
     skippedLogin.set(false);
   }
@@ -845,7 +926,7 @@ export function hopBifangToCard(cardId: string) {
 
 export function chatClearBlocker() {
   if (recovering() || recoveryItems().some(item => appState().conversations.some(thread => thread.kind !== "direct" && thread.id === item.conversationId))) return "请先在「此刻」核对中断的操作。";
-  if (activeTurnId() || startingRequests() || appState().messages.some(m => m.streaming || actionable(m.liveApproval, Date.now())))
+  if (anyActiveTurn() || startingRequests() || appState().messages.some(m => m.streaming || actionable(m.liveApproval, Date.now())))
     return "请等毕方处理完当前请求，或先在对话中停止。";
   if (Object.values(directSendState()).includes("sending") ||
       Object.values(previewEdits()).some(edit => edit?.status === "sending") ||

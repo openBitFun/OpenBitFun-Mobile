@@ -27,7 +27,11 @@ export function companionPresence(state: State, conversation: Conversation, now:
     actionable(message.liveApproval, now)
   );
   if (livePending) {
-    return { mood: "awaiting", label: livePending.liveApproval?.toolName === "schedule_reminder" ? "等你确认提醒" : "等你确认电脑操作" };
+    const tool = livePending.liveApproval?.toolName;
+    const label = tool === "schedule_reminder" ? "等你确认提醒"
+      : tool === "calendar_create_event" ? "等你确认日程"
+      : "等你确认电脑操作";
+    return { mood: "awaiting", label };
   }
   if (state.messages.some(message => message.streaming && message.conversationId === conversation.id)) {
     return { mood: "running", label: "正在思考与回复" };

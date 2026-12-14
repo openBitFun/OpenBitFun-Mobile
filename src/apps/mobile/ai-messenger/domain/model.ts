@@ -1,6 +1,6 @@
 import type {
-  Activity, Agent, Approval, ConnectedDevice, Conversation, ExecutionTarget,
-  MemoryItem, Message, ProposalApprovalTemplate, RemoteSession, RoutineItem,
+  Activity, Agent, Approval, AttachmentRef, ConnectedDevice, Conversation, ExecutionTarget,
+  MemoryItem, Message, ProposalApprovalTemplate, ReferencedMemory, RemoteSession, RoutineItem,
   Run, SpaceItem, State, Task, TaskInstruction, TaskProposal, TaskStatus
 } from "./types.ts";
 
@@ -16,7 +16,7 @@ export type Action =
   | OutingAction
   | { type: "consult_work"; text?: string; sourceMessageId?: string; conversationId?: string; now: number }
   | { type: "send_work_reply"; summaryId: string; body: string; expectedSuggestion: string; threadRevision: number; now: number }
-  | { type: "send_message"; discussionOnly?: boolean; conversationId: string; authorId: string; text: string; now: number }
+  | { type: "send_message"; discussionOnly?: boolean; conversationId: string; authorId: string; text: string; attachments?: AttachmentRef[]; now: number }
   | { type: "create_topic"; id: string; title: string; now: number }
   | { type: "propose_task"; id: string; conversationId: string; title: string; objective: string;
       suggestedTarget: ExecutionTarget; deviceId?: string; sessionId?: string;
@@ -45,6 +45,8 @@ export type Action =
   | { type: "toggle_routine"; routineId: string }
   | { type: "forget_memory"; memoryId: string }
   | { type: "add_memory"; nativeConfirmed?: boolean; conversationId: string | null; id: string; scope: MemoryItem["scope"]; text: string; source: string }
+  | { type: "update_memory"; nativeConfirmed?: boolean; id: string; scope: MemoryItem["scope"]; text: string; conversationId?: string }
+  | { type: "attach_memory_references"; conversationId: string; memories: ReferencedMemory[] }
   | { type: "complete"; taskId: string; artifactId: string; title: string; body: string; messageId: string; now: number }
   | { type: "mark_read"; conversationId: string }
   | { type: "stream_start"; conversationId: string; turnId: string; messageId: string; now: number; requestId?: string; model?: string }
@@ -139,7 +141,7 @@ function postMessage(
   text: string,
   now: number,
   kind: Message["kind"],
-  refs: Pick<Message, "discussionOnly" | "proposalId" | "taskId" | "artifactId" | "sessionId" | "outingId" | "sourceMessageId" | "replyToId"> = {},
+  refs: Pick<Message, "discussionOnly" | "attachments" | "proposalId" | "taskId" | "artifactId" | "sessionId" | "outingId" | "sourceMessageId" | "replyToId"> = {},
   unread = true,
   messageId?: string
 ): State {
@@ -212,12 +214,17 @@ function createConnectedApproval(state: State, task: Task, approvalId: string,
   return recordActivity(next, updatedTask, "approval_required", `等待授权：${detail.resource}`, now);
 }
 
-function sendText(state: State, conversationId: string, authorId: string, body: string, now: number, outingId?: string, discussionOnly?: boolean): State {
+function sendText(state: State, conversationId: string, authorId: string, body: string, now: number, outingId?: string, discussionOnly?: boolean, attachments?: AttachmentRef[]): State {
   const text = body.trim();
   const conversation = findConversation(state, conversationId);
-  if (!text || !conversation) return state;
+  if ((!text && !attachments?.length) || !conversation) return state;
   if (conversation.kind === "direct" && !conversation.participantIds.includes(authorId)) return state;
-  return postMessage(state, conversationId, authorId, text, now, "text", outingId ? { outingId } : discussionOnly ? { discussionOnly } : {}, authorId !== "user");
+  const refs: Pick<Message, "outingId" | "discussionOnly" | "attachments"> = {
+    ...(outingId ? { outingId } : {}),
+    ...(discussionOnly ? { discussionOnly } : {}),
+    ...(attachments?.length ? { attachments } : {}),
+  };
+  return postMessage(state, conversationId, authorId, text, now, "text", refs, authorId !== "user");
 }
 
 // Add the new example to a first launch or a persisted pre-example snapshot.
@@ -270,7 +277,7 @@ export function reduce(state: State, action: Action): State {
     case "close_outing":
       return reduceOuting(state, action, sendText);
     case "send_message":
-      return sendText(state, action.conversationId, action.authorId, action.text, action.now, undefined, action.discussionOnly);
+      return sendText(state, action.conversationId, action.authorId, action.text, action.now, undefined, action.discussionOnly, action.attachments);
     case "mark_read":
       return { ...state, conversations: state.conversations.map(item =>
         item.id === action.conversationId ? {
@@ -655,7 +662,38 @@ export function reduce(state: State, action: Action): State {
       if (!text || state.memories.some(m => m.id === action.id)) return state;
       return {
         ...state,
-        memories: [{ nativeConfirmed: action.nativeConfirmed, id: action.id, scope: action.scope, text, source: action.source }, ...state.memories]
+        memories: [{ nativeConfirmed: action.nativeConfirmed, id: action.id, scope: action.scope, text, source: action.source, conversationId: action.conversationId ?? "" }, ...state.memories]
+      };
+    }
+    case "update_memory": {
+      const text = action.text.trim();
+      const target = state.memories.find(m => m.id === action.id);
+      if (!text || !target) return state;
+      return {
+        ...state,
+        memories: state.memories.map(m => m.id === action.id ? {
+          ...m,
+          scope: action.scope,
+          text,
+          conversationId: action.conversationId !== undefined ? action.conversationId : m.conversationId,
+          nativeConfirmed: action.nativeConfirmed ?? m.nativeConfirmed,
+        } : m),
+      };
+    }
+    case "attach_memory_references": {
+      if (!action.memories.length) return state;
+      const target = [...state.messages].reverse().find(m =>
+        m.conversationId === action.conversationId && m.authorId === "bifang" && m.kind === "text" && m.streaming);
+      if (!target) return state;
+      const existing = target.referencedMemories ?? [];
+      const merged = [...existing];
+      for (const item of action.memories) {
+        if (!merged.some(entry => entry.id === item.id)) merged.push(item);
+      }
+      if (merged.length === existing.length) return state;
+      return {
+        ...state,
+        messages: state.messages.map(m => m.id === target.id ? { ...m, referencedMemories: merged } : m),
       };
     }
     case "complete": {

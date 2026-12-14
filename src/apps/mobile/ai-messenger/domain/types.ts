@@ -56,6 +56,20 @@ export interface MemoryItem {
   scope: "偏好" | "工作" | "边界" | "备忘";
   text: string;
   source: string;
+  conversationId?: string;
+}
+export interface ReferencedMemory {
+  id: string;
+  scope: MemoryItem["scope"];
+  text: string;
+  source: string;
+}
+export interface AttachmentRef {
+  id: string;
+  name: string;
+  kind: "file" | "link" | "image";
+  size?: number;
+  preview?: string;
 }
 export interface RoutineItem {
   id: string;
@@ -135,6 +149,8 @@ export interface Message {
   outboundDraft?: OutboundDraftSuggestion;
   liveApproval?: LiveApprovalRequest;
   genUiCard?: GenUICardRef;
+  referencedMemories?: ReferencedMemory[];
+  attachments?: AttachmentRef[];
   kind:
     | "text" | "proposal" | "task" | "artifact" | "system"
     | "work_summary" | "memory_proposal" | "outbound_draft" | "live_approval" | "genui";

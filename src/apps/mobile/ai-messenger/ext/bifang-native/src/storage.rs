@@ -18,6 +18,8 @@ pub struct StoredMemory {
     pub text: String,
     pub source: String,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +193,13 @@ impl LocalStore {
         if !migrated {
             migration.execute("ALTER TABLE memories ADD COLUMN conversation_id TEXT", [])?;
         }
+        let has_account: bool = migration.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('memories') WHERE name='account_id')",
+            [], |row| row.get(0),
+        )?;
+        if !has_account {
+            migration.execute("ALTER TABLE memories ADD COLUMN account_id TEXT NOT NULL DEFAULT ''", [])?;
+        }
         migration.commit()?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -225,19 +234,20 @@ impl LocalStore {
         Ok(())
     }
 
-    pub fn list_memories(&self, conversation_id: Option<&str>) -> Result<Vec<StoredMemory>> {
+    pub fn list_memories(&self, account_id: &str, conversation_id: Option<&str>) -> Result<Vec<StoredMemory>> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT id, scope, text, source, created_at FROM memories
-             WHERE ?1 IS NULL OR conversation_id = ?1 OR conversation_id = '' ORDER BY created_at DESC",
+            "SELECT id, scope, text, source, created_at, conversation_id FROM memories
+             WHERE account_id = ?1 AND (?2 IS NULL OR conversation_id = ?2 OR conversation_id = '') ORDER BY created_at DESC",
         )?;
-        let rows = stmt.query_map([conversation_id], |row| {
+        let rows = stmt.query_map(params![account_id, conversation_id], |row| {
             Ok(StoredMemory {
                 id: row.get(0)?,
                 scope: row.get(1)?,
                 text: row.get(2)?,
                 source: row.get(3)?,
                 created_at: row.get(4)?,
+                conversation_id: row.get(5)?,
             })
         })?;
         let mut out = Vec::new();
@@ -247,8 +257,8 @@ impl LocalStore {
         Ok(out)
     }
 
-    pub fn search_memories(&self, conversation_id: &str, query: Option<&str>, scope: Option<&str>) -> Result<Vec<StoredMemory>> {
-        let all = self.list_memories(Some(conversation_id))?;
+    pub fn search_memories(&self, account_id: &str, conversation_id: &str, query: Option<&str>, scope: Option<&str>) -> Result<Vec<StoredMemory>> {
+        let all = self.list_memories(account_id, Some(conversation_id))?;
         let q = query.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
         let sc = scope.map(|s| s.trim()).filter(|s| !s.is_empty());
         Ok(all
@@ -265,22 +275,23 @@ impl LocalStore {
             .collect())
     }
 
-    pub fn upsert_memory(&self, memory: &StoredMemory, conversation_id: Option<&str>) -> Result<()> {
+    pub fn upsert_memory(&self, account_id: &str, memory: &StoredMemory, conversation_id: Option<&str>) -> Result<()> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         conn.execute(
-            "INSERT INTO memories (id, scope, text, source, created_at, conversation_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO memories (id, scope, text, source, created_at, conversation_id, account_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET scope = excluded.scope, text = excluded.text, source = excluded.source,
-             conversation_id = excluded.conversation_id",
-            params![memory.id, memory.scope, memory.text, memory.source, memory.created_at, conversation_id],
+             conversation_id = excluded.conversation_id
+             WHERE memories.account_id = excluded.account_id",
+            params![memory.id, memory.scope, memory.text, memory.source, memory.created_at, conversation_id, account_id],
         )
         .context("upsert memory")?;
         Ok(())
     }
 
-    pub fn delete_memory(&self, id: &str) -> Result<bool> {
+    pub fn delete_memory(&self, account_id: &str, id: &str) -> Result<bool> {
         let conn = self.conn.lock().expect("sqlite mutex poisoned");
         let affected = conn
-            .execute("DELETE FROM memories WHERE id = ?1", params![id])
+            .execute("DELETE FROM memories WHERE id = ?1 AND account_id = ?2", params![id, account_id])
             .context("delete memory")?;
         Ok(affected > 0)
     }

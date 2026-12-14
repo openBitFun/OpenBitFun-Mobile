@@ -18,6 +18,15 @@ pub struct SequencedEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferencedMemory {
+    pub id: String,
+    pub scope: String,
+    pub text: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NativeEvent {
     TurnStarted {
@@ -55,6 +64,10 @@ pub enum NativeEvent {
         scope: String,
         text: String,
         source: String,
+    },
+    MemoryReferenced {
+        conversation_id: String,
+        memories: Vec<ReferencedMemory>,
     },
     ProposalCreated {
         conversation_id: String,

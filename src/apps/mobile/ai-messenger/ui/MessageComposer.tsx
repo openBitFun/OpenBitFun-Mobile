@@ -7,6 +7,8 @@ type MessageComposerProps = {
   recipient: string;
   inputID?: string;
   leadingAction?: JSX.Element;
+  trailingAction?: JSX.Element;
+  canSend?: boolean;
   onChange: (value: string) => void;
   onSend: () => void;
   sending?: boolean;
@@ -24,7 +26,7 @@ export function MessageComposer(p: MessageComposerProps) {
   const placeholder = () => p.recipient === "毕方" ? "告诉毕方想做什么…" : "发给 " + p.recipient + "…";
 
   function submit() {
-    if (!p.sending && !composing() && !p.onStop && p.value.trim()) p.onSend();
+    if (!p.sending && !composing() && !p.onStop && (p.value.trim() || p.canSend)) p.onSend();
   }
 
   return <View class="min-h-[52px] flex-row items-end rounded-[26px] border border-border bg-card px-1 py-1"
@@ -47,7 +49,8 @@ export function MessageComposer(p: MessageComposerProps) {
       accessibilityLabel={"发消息给" + p.recipient}
       placeholder={placeholder()} class="min-w-0 flex-1 text-foreground"
       style={{ fontSize: 16, lineHeight: 22, height: inputHeight(), textAlignVertical: "top", paddingTop: 9 }}/>
-    {p.onStop || p.value.trim() ? <Button
+    {p.trailingAction ?? null}
+    {p.onStop || p.value.trim() || p.canSend ? <Button
       accessibilityLabel={p.onStop ? "停止生成" : "发给" + p.recipient}
       disabled={!p.onStop && (p.sending || composing())}
       onPress={() => { if (p.onStop) p.onStop(); else submit(); }}

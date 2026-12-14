@@ -2,7 +2,7 @@ import { TopicsScreen } from "./Topics";
 import { computed, createAnimatedValue, effect, Keyboard, keyboardFrame, reduceMotion, safeArea, signal, View, windowSize } from "nsh";
 import { Button, Sheet } from "nsh/base";
 import { isAvailable, TabBar } from "nsh/mobile";
-import { activeConversationId, activeTab, activeTurnId, appState, hapticSelection, type Tab } from "../store";
+import { activeConversationId, activeTab, activeTurnFor, appState, hapticSelection, type Tab } from "../store";
 import { navigation } from "../navigation";
 import { companionPresence, pendingApprovals } from "../domain/attention";
 import { conversationById } from "../domain/model";
@@ -41,7 +41,7 @@ export function Home() {
     const conv = current();
     if (!conv || peer()) return { mood: "idle" as const, label: "" };
     const p = companionPresence(state(), conv, Math.max(Date.now(), attentionClock()));
-    if (p.mood === "idle" && activeTurnId()) return { mood: "running" as const, label: "正在思考与回复" };
+    if (p.mood === "idle" && activeTurnFor(conv.id)) return { mood: "running" as const, label: "正在思考与回复" };
     return p;
   });
 

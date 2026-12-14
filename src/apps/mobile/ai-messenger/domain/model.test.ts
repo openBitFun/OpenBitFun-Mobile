@@ -520,3 +520,65 @@ test("pausing a computer removes its titles without inventing a task interruptio
   const resumed = reduce(paused, { type: "device_access_saved", deviceId: "macbook-pro", enabled: true });
   assert.deepEqual(resumed.remoteSessions, paused.remoteSessions);
 });
+
+test("memory items can be edited in place including scope and conversation visibility", () => {
+  const base = reduce({ ...initialState(), memories: [] }, {
+    type: "add_memory",
+    id: "mem-topic",
+    scope: "偏好",
+    text: "回复尽量简短",
+    source: "专题 · 提议",
+    conversationId: "topic-a",
+    nativeConfirmed: true,
+  });
+  const edited = reduce(base, {
+    type: "update_memory",
+    id: "mem-topic",
+    scope: "工作",
+    text: "所有汇报先给结论",
+    conversationId: "",
+  });
+  const item = edited.memories.find(m => m.id === "mem-topic");
+  assert.equal(item?.scope, "工作");
+  assert.equal(item?.text, "所有汇报先给结论");
+  assert.equal(item?.conversationId, "");
+});
+
+test("memory search references attach cleanly and deduplicate on the active assistant reply", () => {
+  let state = reduce(initialState(), {
+    type: "stream_start",
+    conversationId: "primary",
+    turnId: "turn-1",
+    messageId: "msg-reply-1",
+    now: 100,
+  });
+  state = reduce(state, {
+    type: "attach_memory_references",
+    conversationId: "primary",
+    memories: [{ id: "m1", scope: "偏好", text: "喜欢简洁结论" }],
+  });
+  state = reduce(state, {
+    type: "attach_memory_references",
+    conversationId: "primary",
+    memories: [
+      { id: "m1", scope: "偏好", text: "喜欢简洁结论" },
+      { id: "m2", scope: "工作", text: "正在推进移动版" },
+    ],
+  });
+  const reply = state.messages.find(m => m.id === "msg-reply-1");
+  assert.deepEqual(reply?.referencedMemories?.map(m => m.id), ["m1", "m2"]);
+});
+
+test("user messages accept attachment-only payloads without dropping metadata", () => {
+  const next = reduce(initialState(), {
+    type: "send_message",
+    conversationId: "primary",
+    authorId: "user",
+    text: "",
+    attachments: [{ id: "att-1", kind: "link", name: "example.com", preview: "https://example.com" }],
+    now: 200,
+  });
+  const msg = latestMessages(next, "primary").at(-1);
+  assert.equal(msg?.text, "");
+  assert.equal(msg?.attachments?.[0]?.name, "example.com");
+});

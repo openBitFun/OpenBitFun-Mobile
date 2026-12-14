@@ -7,6 +7,10 @@ use nsh_core::prelude::*;
 #[path = "ios/reminders.rs"]
 mod reminders;
 
+#[cfg(target_os = "ios")]
+#[path = "ios/calendar.rs"]
+mod calendar;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod config;
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,8 +25,10 @@ mod secret_store;
 mod storage;
 #[cfg(not(target_arch = "wasm32"))]
 mod tools;
+#[cfg(not(target_arch = "wasm32"))]
+mod web;
 
-/// What `bifang-native` exports to TSX (`import { Agent, Auth, Devices, Im, Memory, ModelSettings } from "bifang-native"`).
+/// What `bifang-native` exports to TSX (`import { Agent, Auth, Calendar, Devices, Im, Memory, ModelSettings, Reminders } from "bifang-native"`).
 #[native_module("bifang-native")]
 fn native(registry: &mut Registry) {
     registry
@@ -30,6 +36,7 @@ fn native(registry: &mut Registry) {
         .module::<Agent>()
         .module::<Memory>()
         .module::<Reminders>()
+        .module::<Calendar>()
         .module::<Auth>()
         .module::<Devices>()
         .module::<Im>();
@@ -819,5 +826,35 @@ impl Reminders {
         { reminders::cancel(&id).map_err(|err| err.to_string()) }
         #[cfg(not(target_os = "ios"))]
         { let _ = id; Err("当前设备暂不支持本机提醒".into()) }
+    }
+}
+
+/// Native iOS EventKit calendar bridge (read-only passive checks never prompt).
+#[module]
+pub struct Calendar;
+
+#[module]
+impl Calendar {
+    /// Returns the current iOS calendar authorization status without prompting.
+    pub fn permission() -> String {
+        #[cfg(target_os = "ios")]
+        { calendar::permission() }
+        #[cfg(not(target_os = "ios"))]
+        "unsupported".into()
+    }
+
+    /// Reads upcoming calendar events ONLY if full access is already granted. Never prompts.
+    pub fn upcoming(start_ms: f64, end_ms: f64) -> Result<String, String> {
+        #[cfg(target_os = "ios")]
+        {
+            let items = calendar::upcoming_if_authorized(start_ms as i64, end_ms as i64)
+                .map_err(|err| err.to_string())?;
+            return serde_json::to_string(&items).map_err(|err| err.to_string());
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = (start_ms, end_ms);
+            Ok("[]".into())
+        }
     }
 }
