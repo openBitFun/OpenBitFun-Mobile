@@ -47,15 +47,10 @@ test("skipping login enters a zero-mock 3-tab X-style workspace (对话 / 此刻
     expect(app.texts()).not.toContain("公司 MacBook Pro");
     await app.screenshot(".nsh/review/02-chat-empty.png");
 
-    // Switch to 此刻 tab and check segmented sub-tabs
     await selectMainTab(app, "此刻");
-    await app.waitFor("text:动态");
-    await app.waitFor("text:设备");
-    await app.waitFor("text:交付");
+    await app.waitFor("text:暂时没有待处理的事");
+    for (const category of ["动态", "设备", "交付"]) expect(app.shows("text:" + category)).toBe(false);
     await app.screenshot(".nsh/review/03-now-tab.png");
-
-    await app.press("text:交付");
-    await app.waitFor("text:本机提醒");
     expect(app.texts()).not.toContain("晨间设备与日程简报");
 
     // Switch to 我的 tab and inspect clean 5-row menu

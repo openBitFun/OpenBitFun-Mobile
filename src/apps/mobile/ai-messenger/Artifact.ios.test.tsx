@@ -35,8 +35,7 @@ test("read a delivery and continue the source conversation", async () => {
   await tap("id:now-delivery-walk");
   await app.waitFor("id:delivery-body");
   await tap("label:返回");
-  await tap("text:交付");
-  await app.waitFor("text:最近交付", { state: "gone" });
+  await app.waitFor("text:最近交付");
   await tap("id:now-delivery-walk");
   await app.waitFor("id:delivery-body");
   await app.scroll("id:delivery-body", 1800);

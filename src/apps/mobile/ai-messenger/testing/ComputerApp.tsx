@@ -14,6 +14,10 @@ let attempts = 0;
 sessionSource.list = async deviceId => {
   if (++attempts === 1) throw new Error("Host stream unavailable");
   return [
+    ...["需求讨论", "界面走查", "图标调整", "访谈总结"].map((title, i) => ({
+      deviceId, id: "design-" + i, workspaceName: "设计", title, headline: "", recentSteps: [],
+      status: "idle" as const, updatedLabel: "",
+    })),
     { deviceId, id: "review", workspaceName: "C:\\Work\\移动端", title: "梳理上线前的离线重连与消息送达问题",
       headline: "内部摘要", recentSteps: [], status: "running", updatedLabel: "实时同步" },
     { deviceId: "desk", id: "foreign", workspaceName: "其他", title: "不相关的会话",

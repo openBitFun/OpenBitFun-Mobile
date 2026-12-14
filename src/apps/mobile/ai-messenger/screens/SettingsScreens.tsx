@@ -1,6 +1,6 @@
+import { DeviceSessions } from "../components/DeviceSessions";
 import { MemoryRow } from "../components/MemoryRow";
 import { PendingLoginPanel } from "../components/PendingLoginPanel";
-import { DeviceSessions } from "../components/DeviceSessions";
 import { accountSignIn } from "./accountSignIn";
 import { fontScale, keyboardFrame, Scroll, signal, View, windowSize } from "nsh";
 import { Input } from "nsh/base";
@@ -129,30 +129,35 @@ export function SettingsAccountScreen() {
       {/* Connected computers */}
       <View class="border-b border-border">
         <View class="px-4 pt-4 pb-2 flex-row items-center justify-between">
-          <Copy size={13} bold muted>已连接电脑</Copy>
+          <Copy size={13} bold muted>关联电脑</Copy>
           <Copy size={12} muted>{auth().signedIn && deviceListStatus() !== "ready" ? "" : devices().length + " 台"}</Copy>
         </View>
+        {auth().signedIn && devices().length && deviceListStatus() === "failed" ? <View class="px-5 pb-3">
+          <Copy size={13} muted>刷新失败，以下是上次同步的电脑。</Copy>
+        </View> : null}
         {!auth().signedIn ? <View class="px-4 pb-5 pt-1">
           <Copy size={13} muted>登录账号后，在线的 Mac、Windows 或 Linux 电脑会自动显示在这里。</Copy>
         </View> : auth().requiresDeviceAuthorization ? <View class="px-4 pb-5 pt-1"><Copy size={13} muted>授权后显示电脑列表。</Copy></View> : !devices().length ? <View class="px-4 pb-5 pt-1">
           <Copy size={13} muted>{deviceListStatus() === "failed" ? "暂时无法读取电脑列表，请点刷新重试。" : deviceListStatus() === "loading" ? "正在查找电脑…" : "暂未发现关联的电脑。在桌面端或 CLI 登录同一账号后，点刷新查看。"}</Copy>
         </View> : devices().map(dev =>
-          <View class="px-4 py-3.5 border-t border-border flex-row items-center justify-between gap-3">
-            <View class="min-w-0 flex-1 gap-0.5">
-              <View class="flex-row items-center gap-2">
-                <Copy bold size={15}>{dev.name}</Copy>
-                <Copy size={11} muted>{computerPresence(dev)}</Copy>
+          <View class="border-t border-border">
+            <View class="px-5 py-3.5 flex-row items-center justify-between gap-3">
+              <View class="min-w-0 flex-1 gap-0.5">
+                <View class="flex-row items-center gap-2">
+                  <Copy bold size={15}>{dev.name}</Copy>
+                  <Copy size={11} muted>{computerPresence(dev)}</Copy>
+                </View>
+                <Copy size={12} muted>{dev.platform}{deviceListStatus() === "ready" && dev.summary ? " · " + dev.summary : ""}</Copy>
               </View>
-              <Copy size={12} muted>{dev.platform}{deviceListStatus() === "ready" && dev.summary ? " · " + dev.summary : ""}</Copy>
-              {computerPresence(dev) === "在线" && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id}/> : null}
+              <View role="switch" focusable accessibilityState={{ checked: dev.awarenessEnabled !== false }}
+                onPress={() => { hapticSelection(); void toggleDeviceAwareness(dev.id, dev.awarenessEnabled === false); }}
+                class={`rounded-lg px-3 py-1.5 ${dev.awarenessEnabled !== false ? "bg-primary" : "bg-secondary"}`}>
+                <Copy size={12} bold class={dev.awarenessEnabled !== false ? "text-primary-foreground" : "text-muted-foreground"}>
+                  {dev.awarenessEnabled !== false ? "感知已开启" : "已暂停"}
+                </Copy>
+              </View>
             </View>
-            <View role="switch" focusable accessibilityState={{ checked: dev.awarenessEnabled !== false }}
-              onPress={() => { hapticSelection(); void toggleDeviceAwareness(dev.id, dev.awarenessEnabled === false); }}
-              class={`rounded-lg px-3 py-1.5 ${dev.awarenessEnabled !== false ? "bg-primary" : "bg-secondary"}`}>
-              <Copy size={12} bold class={dev.awarenessEnabled !== false ? "text-primary-foreground" : "text-muted-foreground"}>
-                {dev.awarenessEnabled !== false ? "感知已开启" : "已暂停"}
-              </Copy>
-            </View>
+            {computerPresence(dev) === "在线" && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id}/> : null}
           </View>)}
       </View>
 

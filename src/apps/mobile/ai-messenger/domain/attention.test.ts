@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { companionPresence, pendingApprovals } from "./attention.ts";
+import { currentWork, companionPresence, pendingApprovals } from "./attention.ts";
 import { createDemoState } from "../fixtures/demo.ts";
 import { attentionCount, initialState, reduce } from "./model.ts";
 
@@ -69,4 +69,18 @@ test("the earliest deadline comes first and restored requests cannot be decided 
   assert.equal(attentionCount(restored, now), 0);
   assert.equal(restored.messages.find(m => m.liveApproval?.approvalId === "200")?.liveApproval?.status, "approved");
   assert.equal(restored.messages.find(m => m.liveApproval?.approvalId === "300")?.liveApproval?.status, "cancelled");
+});
+
+test("one live goal appears once and yields to the approval for its turn", () => {
+  const base = initialState();
+  const sent = reduce(base, { type: "send_message", conversationId: "primary", authorId: "user", text: "整理进展", now });
+  const active = reduce(sent, { type: "stream_start", conversationId: "primary", turnId: "live",
+    messageId: "reply", requestId: sent.messages.at(-1)!.id, now });
+  assert.equal(currentWork(active, [])[0].goal, "整理进展");
+  const waiting = reduce(active, { type: "live_approval_requested", conversationId: "primary", turnId: "live",
+    approvalId: "choice", toolName: "remote_send_session_input", resource: "工作电脑",
+    operation: "write", purpose: "整理进展", argumentsPreview: "确认", expiresAt: now + 100, now });
+  assert.deepEqual(currentWork(waiting, pendingApprovals(waiting, now)), []);
+  const finished = reduce(active, { type: "stream_finish", messageId: "reply", status: "completed", text: "完成" });
+  assert.deepEqual(currentWork(finished, []), []);
 });

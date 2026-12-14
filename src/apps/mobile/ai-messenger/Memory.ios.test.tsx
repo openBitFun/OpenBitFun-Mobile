@@ -23,12 +23,13 @@ test("a note can be kept or removed from either memory surface", async () => {
   await tap("label:返回");
   await tap("id:open-conversations");
   await tap("text:此刻");
+  await tap("id:now-saved");
   await app.waitFor("text:" + note);
   await tap("text:删除");
   expect(app.shows("text:" + note)).toBe(true);
   app.onDialog(() => "删除");
   await tap("text:删除");
-  await app.waitFor("text:暂时没有待处理的事");
+  await app.waitFor("id:now-saved", { state: "gone" });
   await tap("id:open-conversations");
   await tap("text:我的设置");
   await tap("id:me-row-memory");

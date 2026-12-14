@@ -34,3 +34,17 @@ export function companionPresence(state: State, conversation: Conversation, now:
   }
   return idle;
 }
+
+// A live turn is evidence of work. A saved draft or cached desktop title isn't.
+export function currentWork(state: State, approvals: ReturnType<typeof pendingApprovals>) {
+  return state.messages.flatMap(message => {
+    if (!message.streaming || !message.turnId || message.authorId !== "bifang" ||
+        approvals.some(item => item.liveApproval.turnId === message.turnId)) return [];
+    const thread = state.conversations.find(c => c.id === message.conversationId && c.kind !== "direct");
+    if (!thread) return [];
+    const source = message.sourceMessageId && state.messages.find(m =>
+      m.id === message.sourceMessageId && m.conversationId === thread.id && m.authorId === "user");
+    return [{ id: message.id, thread: thread.id, source: thread.title,
+      goal: source && source.text.trim() || thread.title, activity: message.toolNote || "毕方正在回复" }];
+  });
+}

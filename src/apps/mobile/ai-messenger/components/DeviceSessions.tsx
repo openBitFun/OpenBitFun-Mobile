@@ -1,15 +1,19 @@
-import { signal, View } from "nsh";
-import { Button } from "nsh/base";
+import { Keyboard, signal, View } from "nsh";
+import { Button, Input } from "nsh/base";
 import { appState, authState, chatDrafts, deviceListStatus } from "../store";
 import { openChat } from "../navigation";
 import { listComputerSessions } from "../runtime/bridge";
-import type { RemoteSession } from "../domain/types";
+import { workReferences, type WorkReference } from "../domain/work-reference";
 import { Copy } from "../ui";
 
 export const sessionSource = { list: listComputerSessions };
 
-export function DeviceSessions(p: { deviceId: string; allowQuote?: boolean }) {
-  const selection = signal<{ account: string; device: string; rows?: RemoteSession[]; failed?: boolean } | null>(null);
+export function DeviceSessions(p: { deviceId: string }) {
+  const expanded = signal(false);
+  const query = signal("");
+  const visibleCount = signal(3);
+  const composing = signal(false);
+  const result = signal<{ device: string; account: string; rows?: WorkReference[]; failed?: boolean } | null>(null);
   const available = () => {
     const auth = authState();
     const device = appState().devices.find(d => d.id === p.deviceId);
@@ -17,74 +21,82 @@ export function DeviceSessions(p: { deviceId: string; allowQuote?: boolean }) {
       !device.presenceUnknown && device.awarenessEnabled !== false && device.compatible !== false &&
       deviceListStatus() === "ready" ? device : null;
   };
-  const selected = () => available() && selection()?.account === authState().userId &&
-    selection()?.device === p.deviceId ? selection() : null;
-  let request = 0;
-  async function showSessions() {
+  const current = () => available() && result()?.account === authState().userId &&
+    result()?.device === p.deviceId ? result() : null;
+  const busy = () => !!current() && !current()?.rows && !current()?.failed;
+  const enabled = () => !!query().trim() && !busy() && !composing() && !!available();
+
+  async function search(browse = false) {
     const account = authState().userId;
     const device = p.deviceId;
-    const current = ++request;
-    if (!account || !available() || selected() && !selected()?.failed) {
-      selection.set(null);
-      return;
-    }
-    selection.set({ account, device });
+    const keyword = query();
+    if (!account || !available() || composing() || busy() || (!browse && !enabled())) return;
+    visibleCount.set(3);
+    Keyboard.dismiss();
+    const request = { account, device };
+    result.set(request);
     try {
       const rows = await sessionSource.list(device);
-      if (current === request && selected()) {
-        selection.set({ account, device, rows: rows.filter(row => row.deviceId === device && row.title.trim()).map(row => ({
-          ...row, workspaceName: row.workspaceName.split(/[\\/]/).filter(Boolean).at(-1) ?? "",
-        })) });
-      }
+      if (current() === request) result.set({ ...request, rows: workReferences(rows, device, keyword, browse) });
     } catch {
-      if (current === request && selected()) selection.set({ account, device, failed: true });
+      if (current() === request) result.set({ ...request, failed: true });
     }
   }
 
-  function quote(row: RemoteSession) {
+  function quote(row: WorkReference) {
     const device = available();
-    if (!device || !p.allowQuote || !selected()?.rows?.includes(row)) return;
-    const workspace = row.workspaceName;
-    const source = workspace ? device.name + " · " + workspace : device.name;
+    if (!device || !current()?.rows?.includes(row)) return;
+    const source = row.workspaceName ? device.name + " · " + row.workspaceName : device.name;
     const reference = "关于「" + source + "」的会话「" + row.title + "」，请帮我梳理下一步。";
     const original = chatDrafts().primary ?? "";
-    if (original !== reference && !original.includes("\n\n" + reference)) {
+    if (!original.split("\n\n").includes(reference)) {
       chatDrafts.set({ ...chatDrafts(), primary: original ? original + "\n\n" + reference : reference });
     }
+    Keyboard.dismiss();
     openChat("primary");
   }
 
-  function sessionRow(row: RemoteSession) {
-    const workspace = row.workspaceName;
-    return <View class="flex-row items-center gap-3 py-3.5 border-t border-border">
-      <View class="flex-1 min-w-0 gap-1">
-        <Copy size={15} bold>{row.title}</Copy>
-        {workspace ? <Copy size={13} muted>{workspace}</Copy> : null}
+  return <View class="px-5">
+    {available() ? <Button expanded={expanded()} onPress={() => {
+      Keyboard.dismiss();
+      result.set(null);
+      query.set("");
+      composing.set(false);
+      expanded.set(!expanded());
+    }} class="min-h-11 justify-center active:opacity-60">
+      <Copy size={14} class="text-obf-link">{expanded() ? "收起查找" : "查找电脑上的工作"}</Copy>
+    </Button> : null}
+    {expanded() && available() ? <View class="pb-4 gap-3">
+      <View class="flex-row items-center gap-2">
+        <Input testID={"work-query-" + p.deviceId} value={query()} placeholder="标题或工作区关键词"
+          onChange={({ value }) => { query.set(value); result.set(null); }}
+          onCompositionChange={({ composing: active }) => composing.set(active)}
+          onSubmit={() => void search()} class="flex-1 min-w-0 min-h-11 rounded-xl bg-secondary px-3 text-foreground"/>
+        <Button disabled={busy() || composing()} onPress={() => void search(!query().trim())}
+          class="min-h-11 min-w-11 justify-center items-center active:opacity-60 disabled:opacity-40">
+          <Copy size={15} bold class="text-obf-link">{current()?.failed ? "重试" : query().trim() ? "查找" : "浏览"}</Copy>
+        </Button>
       </View>
-      {p.allowQuote ? <Button testID={"session-draft-" + row.id}
-        accessibilityLabel={"引用到主对话 " + row.title} onPress={() => quote(row)}
-        class="min-h-11 min-w-11 items-center justify-center active:opacity-60">
-        <Copy size={14} bold class="text-obf-link">引用</Copy>
-      </Button> : null}
-    </View>;
-  }
-
-  return <View class={p.allowQuote ? "px-5" : ""}>
-    {!available() ? <View class="pb-3"><Copy size={13} muted>{appState().devices.find(d => d.id === p.deviceId)?.compatible === false
-      ? "请更新电脑端后查看会话。" : "电脑状态确认后可查看会话。"}</Copy></View> : <View>
-      <Button expanded={!!selected() && !selected()?.failed} onPress={() => void showSessions()}
-        class="min-h-11 justify-center active:opacity-60">
-        <Copy size={14} bold>{selected()?.failed ? "重试读取会话" : selected() ? "收起会话" : "查看会话"}</Copy>
-      </Button>
-      {selected() ? <View class="pb-3">
-        {selected()?.failed ? <Copy size={14} class="text-obf-warning-ink">未能读取会话，请确认电脑已连接后重试。</Copy>
-          : !selected()?.rows ? <Copy size={14} muted>正在读取会话标题…</Copy>
-          : !selected()?.rows?.length ? <Copy size={14} muted>电脑上暂无会话</Copy>
-          : <View>
-            {p.allowQuote ? <View class="pb-3"><Copy size={13} muted>将电脑名、工作区和标题引用到主对话草稿。</Copy></View> : null}
-            {selected()?.rows?.map(sessionRow)}
-          </View>}
-      </View> : null}
-    </View>}
+      {!current() ? <Copy size={13} muted>可按关键词查找，也可浏览这台电脑的会话标题。</Copy>
+        : current()?.failed ? <Copy size={14} class="text-obf-warning-ink">未能读取标题，请确认电脑已连接后重试。</Copy>
+        : busy() ? <Copy size={14} muted>正在查找…</Copy>
+        : !current()?.rows?.length ? <Copy size={14} muted>没有找到相关工作，换个关键词试试。</Copy>
+        : <View>
+          <Copy size={13} muted>{"引用到主对话草稿，由你确认发送。"}</Copy>
+          {current()?.rows?.slice(0, visibleCount()).map(row => <View class="flex-row items-center gap-3 pt-3">
+            <View class="flex-1 min-w-0 gap-1">
+              <Copy size={15} bold>{row.title}</Copy>
+              {row.workspaceName ? <Copy size={13} muted>{row.workspaceName}</Copy> : null}
+            </View>
+            <Button testID={"session-draft-" + row.id} accessibilityLabel={"引用到主对话 " + row.title}
+              onPress={() => quote(row)} class="min-h-11 min-w-11 items-center justify-center active:opacity-60">
+              <Copy size={14} bold class="text-obf-link">引用</Copy>
+            </Button>
+          </View>)}
+          {(current()?.rows?.length ?? 0) > visibleCount() ? <Button class="min-h-11 justify-center" onPress={() => visibleCount.set(visibleCount() + 6)}>
+            <Copy size={14} class="text-obf-link">查看更多</Copy>
+          </Button> : null}
+        </View>}
+    </View> : null}
   </View>;
 }

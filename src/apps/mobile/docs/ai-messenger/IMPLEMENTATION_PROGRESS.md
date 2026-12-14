@@ -4,6 +4,8 @@ Updated 2026-12-14. The product implementation lives in `src/apps/mobile/ai-mess
 
 ## Product baseline
 
+The ongoing goal includes the [Agent Native page decisions and acceptance criteria](AGENT_NATIVE.md). Every default path starts from a user outcome. Resources remain available as explicit overrides and evidence. Preserve access boundaries and surface actual results only. This supersedes earlier object-based navigation decisions.
+
 - Keep the primary tabs **对话 / 此刻 / 我的**. Chat is the user's expression and delegation surface. 此刻 presents useful changes, decisions, and delivered work. 我的 manages identity, the assistant, memory, connections, and permissions.
 - Treat conversation, proactive updates, long-term attention, memory, and task execution as connected capabilities of one Personal Agent.
 - Carry desktop context into relevant conversations, updates, evidence, authorization, and task continuation. Keep the underlying agent runtime terminology out of routine user flows.
@@ -223,3 +225,9 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 
 - Cached computer names remain visible after refresh failure. Current presence, capability summaries and session lookup wait for fresh data. Computer.ios.test.tsx injected failure and recovery in the standard simulator. Reviewed [before](review-v2/implementation-2026-12-14/stale-before.jpg) and [after](review-v2/implementation-2026-12-14/stale-after.jpg). Now, App, root checks and NSH check/build passed.
 - Design direction under discussion is to prioritize work outcomes and requests in chat and 此刻. Keep manual source lookup collapsed for now. Automatic identification of the intended desktop context is unverified.
+
+## One 此刻 feed · 2026-12-14
+
+- Removed the 动态 / 设备 / 交付 segments. Decisions and recovery come first. A live response links to its originating goal, with duplicate approval suppression. Pending reminders use native data. Results expand in place and inactive records stay under 留待继续.
+- Manual desktop browsing, title filtering and reference moved to 我的 → 账号与电脑. No lookup until the user chooses search or browse. Same-device title and workspace filtering excludes summaries and paths. Show three matches first, then expand on demand.
+- [Before](review-v2/implementation-2026-12-14/now-goals-before.jpg), [light](review-v2/implementation-2026-12-14/now-goals-light.jpg), [dark](review-v2/implementation-2026-12-14/now-goals-dark.jpg), [empty](review-v2/implementation-2026-12-14/03-now-tab.jpg), [manual lookup](review-v2/implementation-2026-12-14/work-match.jpg). Isolated stream and desktop data on both simulators. Now, Computer, App, Memory, Artifact, TaskDetail, Card, Recovery, root checks and NSH check/build passed. Pending native reminder timing, live services and long-running subscriptions remain unverified.

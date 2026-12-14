@@ -21,6 +21,11 @@ function NowApp() {
       state = reduce(state, { type: "publish_space_artifact", conversationId: "launch", artifactId: id,
         spaceId: id, kind: "简报", title, summary, metric: "", body: summary, now: now - age });
     }
+    state = reduce(state, { type: "send_message", conversationId: "launch", authorId: "user",
+      text: "帮我总结发布前还需要决定的两件事", now });
+    const requestId = state.messages.at(-1)!.id;
+    state = reduce(state, { type: "stream_start", conversationId: "launch", turnId: "turn",
+      messageId: "review", requestId, now });
     appState.set(state);
     ready.set(true);
   });
