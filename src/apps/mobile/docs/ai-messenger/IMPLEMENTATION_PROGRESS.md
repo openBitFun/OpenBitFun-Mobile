@@ -212,3 +212,9 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 
 - Reproduced a delayed result opening a private conversation after drawer dismissal and a raw transport error in the drawer. Closing the drawer, changing input or changing creation mode invalidates navigation. Lookup and history responses check account and session before applying data. Closing the drawer does not cancel a server request already made.
 - Contact.ios.test.tsx covers lookup success, error with retained input, dismissal and simulated account change during lookup. Reviewed [before](review-v2/implementation-2026-12-14/contact-before.jpg) and [after](review-v2/implementation-2026-12-14/contact-after.jpg). Standard iOS simulator, Threads, root and NSH checks/build passed. Transport isolated. Background sync account changes and persisted account separation still need dedicated evidence.
+
+## Computer session references · 2026-12-14
+
+- 此刻 → 设备 → 查看会话 → 引用 appends a question to the primary Bifang draft. Only the computer name, workspace basename and visible title are quoted. The user can edit before sending. This does not read message bodies or resume execution. Account settings retain their read-only list.
+- Computer.ios.test.tsx uses an isolated session provider with a failed request, retry, mismatched device, Windows path and an existing draft. Repeating the reference leaves the draft unchanged. Standard and SE dark simulator passed. Reviewed [before](review-v2/implementation-2026-12-14/computer-before.jpg), [after](review-v2/implementation-2026-12-14/computer-light.jpg), [dark](review-v2/implementation-2026-12-14/computer-dark.jpg) and [draft](review-v2/implementation-2026-12-14/computer-draft-light.jpg). Now, TaskDetail, Quote, root checks and NSH check/build passed.
+- Real desktop session retrieval, title disambiguation and permission-gated follow-up remain unverified. Next check device presence freshness and interrupted access.

@@ -1,0 +1,36 @@
+import { effect, mount, signal, View } from "nsh";
+import AppShell from "../AppShell";
+import { createCleanState, reduce } from "../domain/model";
+import { activeTab, appState, authState, chatDrafts, deviceListStatus, nativeBootReady } from "../store";
+import { defaultPublicAuthState } from "../runtime/bridge";
+import { sessionSource } from "../components/DeviceSessions";
+
+let attempts = 0;
+sessionSource.list = async deviceId => {
+  if (++attempts === 1) throw new Error("Host stream unavailable");
+  return [
+    { deviceId, id: "review", workspaceName: "C:\\Work\\移动端", title: "梳理上线前的离线重连与消息送达问题",
+      headline: "内部摘要", recentSteps: [], status: "running", updatedLabel: "实时同步" },
+    { deviceId: "desk", id: "foreign", workspaceName: "其他", title: "不相关的会话",
+      headline: "", recentSteps: [], status: "idle", updatedLabel: "" },
+    { deviceId, id: "notes", workspaceName: "产品设计", title: "整理下周用户访谈提纲",
+      headline: "", recentSteps: [], status: "idle", updatedLabel: "实时同步" },
+  ];
+};
+function ComputerApp() {
+  const ready = signal(false);
+  effect(() => {
+    if (!nativeBootReady()) return;
+    appState.set(reduce(createCleanState(), { type: "sync_remote_devices", devices: [
+      { id: "laptop", name: "工作 MacBook", platform: "macOS", online: true, summary: "个人电脑" },
+      { id: "desk", name: "书房电脑", platform: "Windows", online: false, summary: "个人电脑" },
+    ], sessions: [], now: Date.now() }));
+    authState.set({ ...defaultPublicAuthState, signedIn: true, userId: "owner" });
+    deviceListStatus.set("ready");
+    chatDrafts.set({ primary: "周五前要确认的事项" });
+    activeTab.set("此刻");
+    ready.set(true);
+  });
+  return <View class="flex-1">{ready() ? <AppShell/> : null}</View>;
+}
+mount(ComputerApp);

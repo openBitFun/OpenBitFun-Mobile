@@ -98,7 +98,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
       </View> : null}
 
       {segment() === "设备" ? <View>
-        {authState().signedIn ? <View class="px-4 flex-row items-center justify-between">
+        {authState().signedIn ? <View class="px-5 flex-row items-center justify-between">
           <Copy size={14} bold>关联电脑</Copy>
           <View role="button" focusable disabled={refreshing()} onPress={() => void refreshDevices()}
             class="min-w-11 min-h-11 items-center justify-center active:opacity-60">
@@ -120,18 +120,18 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
         </View> : <View>
           {p.state.devices.map(dev => {
             return <View class="border-b border-border">
-              <View class="px-4 py-3.5 flex-row items-center justify-between gap-2">
+              <View class="px-5 py-3.5 flex-row items-center justify-between gap-2">
                 <View class="min-w-0 flex-1 gap-0.5">
-                  <Copy bold size={15}>{dev.name}</Copy>
-                  <Copy size={12} muted>{dev.platform} · {dev.summary}</Copy>
+                  <Copy bold size={17}>{dev.name}</Copy>
+                  <Copy size={13} muted>{dev.platform} · {dev.summary}</Copy>
                 </View>
                 <View class={`rounded-full px-2.5 py-1 ${dev.online ? "bg-accent" : "bg-secondary"}`}>
-                  <Copy size={11} bold class={dev.online ? "text-accent-foreground" : "text-muted-foreground"}>
-                    {dev.presenceUnknown ? "状态待确认" : dev.online ? "● 在线" : "○ 离线"}
+                  <Copy size={13} bold class={dev.online ? "text-accent-foreground" : "text-muted-foreground"}>
+                    {dev.presenceUnknown ? "状态待确认" : dev.online ? "在线" : "离线"}
                   </Copy>
                 </View>
               </View>
-              {dev.online && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id}/> : null}
+              {dev.online && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id} allowQuote/> : null}
             </View>;
           })}
         </View>}
