@@ -19,6 +19,20 @@ export function RecoveryCard(p: { item: RecoveryItem }) {
         [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, "0")).join(":") : "";
     return [name, time].filter(Boolean).join(" · ");
   };
+  function detail() {
+    if (recoveryFailed() === p.item) return p.item.interruptedRead
+      ? "暂时无法接着查，请稍后再试。" : "未能确认恢复结果，请先查看最新进展。";
+    if (p.item.interruptedRead) return "我可以在当前授权范围内接着查。";
+    if (!needsDecision(p.item)) return "可以接着上次的进度继续。需要授权时，我会再问你。";
+    return instruction() ? "请核对电脑上的对话。只需确认是否收到指令，不用等工作完成。"
+      : "我没收到明确的结果。请先核对，避免重复执行。";
+  }
+  function actionLabel() {
+    if (recovering() === p.item) return "正在恢复…";
+    if (activeTurnId()) return "等待当前回复结束";
+    if (p.item.interruptedRead) return "继续查找";
+    return needsDecision(p.item) ? "确认核对结果" : "继续对话";
+  }
   async function resume() {
     const item = p.item;
     if (!needsDecision(item)) return recoverInterruptedTurn(item);
@@ -52,15 +66,8 @@ export function RecoveryCard(p: { item: RecoveryItem }) {
         {approval()?.purpose ? <Copy size={14} muted>{approval()?.purpose}</Copy> : null}
       </View> : null}
     </View> : null}
-    {recoveryFailed() === p.item
-      ? <Copy size={14} class="text-obf-warning-ink">未能确认恢复结果，请先查看最新进展。</Copy>
-      : <Copy size={14} muted>{needsDecision(p.item)
-      ? p.item.reconciliationToolName === "remote_send_session_input"
-        ? "请核对电脑上的对话。只需确认是否收到指令，不用等工作完成。"
-        : "我没收到明确的结果。请先核对，避免重复执行。"
-      : "可以接着上次的进度继续。需要授权时，我会再问你。"}</Copy>}
-    <Action testID={"recover-" + p.item.turnId} disabled={!!recovering() || !!activeTurnId()}
-      title={recovering() === p.item ? "正在恢复…" : activeTurnId() ? "等待当前回复结束" : needsDecision(p.item) ? "确认核对结果" : "继续对话"}
+    <Copy size={14} class={recoveryFailed() === p.item ? "text-obf-warning-ink" : "text-muted-foreground"}>{detail()}</Copy>
+    <Action testID={"recover-" + p.item.turnId} disabled={!!recovering() || !!activeTurnId()} title={actionLabel()}
       onPress={() => void resume()}/>
   </View>;
 }

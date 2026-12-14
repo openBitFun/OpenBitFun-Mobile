@@ -111,6 +111,7 @@ pub struct RecoveryItem {
     pub reconciliation_tool_name: Option<String>,
     pub reconciliation_journal_status: Option<String>,
     pub recorded_at: Option<i64>,
+    pub interrupted_read: bool,
 }
 
 pub struct BifangRuntime {
@@ -744,6 +745,7 @@ impl BifangRuntime {
                         reconciliation_tool_name: call.map(|c| c.tool_name.clone()),
                         reconciliation_journal_status: entry.as_ref().map(|j| j.status.clone()),
                         recorded_at: entry.map(|j| j.updated_at),
+                        interrupted_read: call.is_some_and(|c| is_recoverable_read(&c.tool_name)),
                     });
                 }
             }
@@ -785,6 +787,15 @@ impl BifangRuntime {
             let journal = self.remote.get_write_journal(&call.tool_call_id)?
                 .filter(|entry| matches_interrupted_write(call, entry));
             match (journal.as_ref().map(|j| j.status.as_str()), resolution.as_deref()) {
+                _ if is_recoverable_read(&call.tool_name) => {
+                    ensure!(resolution.is_none(), "读取中断无需手动确认结果");
+                    // No data survived the read. Let the assistant request a fresh read through
+                    // the ordinary permission checks without inventing a previous result.
+                    session.reconcile_tool_result(call, serde_json::json!({
+                        "error": "上次读取中断，没有可用结果。请按用户原意在当前授权范围内重新查询，不要推断结果。",
+                        "interrupted_read": true,
+                    }), true).await?;
+                }
                 (Some("succeeded"), _) => {
                     let val = journal
                         .and_then(|j| j.result_json)
@@ -844,6 +855,12 @@ impl BifangRuntime {
             message_id,
         })
     }
+}
+
+// Auto-approved tools also include proposals and publication. Only these reads are side-effect free.
+fn is_recoverable_read(name: &str) -> bool {
+    matches!(name, "memory_search" | "remote_list_devices" | "remote_list_sessions"
+        | "remote_list_workspaces" | "remote_read_session_digest")
 }
 
 // A matching call ID alone cannot identify which computer and action produced a receipt.
@@ -1418,6 +1435,12 @@ mod tests {
                     },
                 )])))
             } else {
+                if messages.iter().any(|m| m.content.as_deref().is_some_and(|c| c.contains("interrupted_read"))) {
+                    return Ok(ModelStream::new(futures::stream::iter([Ok(UnifiedResponse {
+                        text: Some("没有收到读取结果".into()), finish_reason: Some("stop".into()),
+                        ..Default::default()
+                    })])));
+                }
                 let saw_tool_output = messages.iter().any(|m| {
                     m.content
                         .as_deref()
@@ -1568,10 +1591,10 @@ mod tests {
         }
     }
 
-    struct PendingWrite(Arc<AtomicUsize>);
+    struct PendingTransport(Arc<AtomicUsize>);
 
     #[async_trait::async_trait]
-    impl crate::remote::host_stream::RemoteHostTransport for PendingWrite {
+    impl crate::remote::host_stream::RemoteHostTransport for PendingTransport {
         async fn invoke_device_command(
             &self, _: &str, _: serde_json::Value, _: Duration,
         ) -> Result<serde_json::Value> {
@@ -1587,7 +1610,7 @@ mod tests {
         let step = Arc::new(AtomicUsize::new(0));
         let open = || {
             let base = BifangRuntime::open(dir.path()).unwrap();
-            let transport = Arc::new(PendingWrite(writes.clone()));
+            let transport = Arc::new(PendingTransport(writes.clone()));
             let remote = RemoteManager::new(base.store.clone(), base.secrets.clone(), base.events.clone())
                 .unwrap().with_override_transport(transport);
             let step = step.clone();
@@ -1646,6 +1669,58 @@ mod tests {
             assert!(completed);
             assert_eq!(writes.load(Ordering::SeqCst), 1);
             assert!(rt.reconcile_recovery().await.unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn interrupted_read_resumes_without_claiming_a_result() {
+        for name in ["remote_send_session_input", "remote_create_session", "remote_control_session",
+            "remote_decide_host_permission", "schedule_reminder", "publish_space_artifact",
+            "prepare_outbound_draft", "unknown"] {
+            assert!(!is_recoverable_read(name));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let step = Arc::new(AtomicUsize::new(0));
+        let open = || {
+            let base = BifangRuntime::open(dir.path()).unwrap();
+            let transport = Arc::new(PendingTransport(calls.clone()));
+            let remote = RemoteManager::new(base.store.clone(), base.secrets.clone(), base.events.clone())
+                .unwrap().with_override_transport(transport);
+            let step = step.clone();
+            Arc::new(base.with_override_remote(Arc::new(remote)).with_override_provider(move || {
+                Box::new(RemoteReadToolProvider { step: step.clone() })
+            }))
+        };
+        let executor = || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        executor().block_on(async {
+            let rt = open();
+            rt.send_message("primary".into(), "看看发布说明的进展".into()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while calls.load(Ordering::SeqCst) == 0 { tokio::task::yield_now().await; }
+            }).await.unwrap();
+        });
+        executor().block_on(async {
+            let rt = open();
+            let item = rt.reconcile_recovery().await.unwrap().pop().unwrap();
+            assert!(item.interrupted_read);
+            assert!(item.reconciliation_journal_status.is_none());
+            let resume = |choice| rt.recover_turn(item.conversation_id.clone(), item.turn_id.clone(),
+                item.session_id.clone(), item.reconciliation_call_id.clone(), choice);
+            assert!(resume(Some("mark_succeeded".into())).await.is_err());
+            resume(None).await.unwrap();
+            let mut seq = 0;
+            for _ in 0..20 {
+                for e in rt.next_events(seq, 100).await {
+                    seq = e.seq;
+                    if let NativeEvent::TurnFinished { status, text, .. } = e.event {
+                        assert_eq!(status, "completed");
+                        assert_eq!(text, "没有收到读取结果");
+                        return;
+                    }
+                }
+            }
+            panic!("read did not resume");
         });
     }
 

@@ -2,7 +2,7 @@ import type { RecoveryItem } from "../runtime/bridge.ts";
 import type { State } from "./types.ts";
 
 export function needsDecision(item: RecoveryItem) {
-  return item.reconciliationRequired > 0 &&
+  return item.reconciliationRequired > 0 && !item.interruptedRead &&
     !["succeeded", "failed"].includes(item.reconciliationJournalStatus ?? "");
 }
 
@@ -34,6 +34,14 @@ export function recoveryChoice(item: RecoveryItem) {
 }
 
 export function recoveryTitle(item: RecoveryItem) {
+  if (item.interruptedRead) {
+    switch (item.reconciliationToolName) {
+      case "memory_search": return "查阅记忆时中断了";
+      case "remote_list_devices": return "查看电脑连接时中断了";
+      case "remote_read_session_digest": return "读取电脑进展时中断了";
+      default: return "查找相关内容时中断了";
+    }
+  }
   if (!item.reconciliationRequired) return item.awaitingApproval ? "需要重新确认操作" : "上次对话中断了";
   if (needsDecision(item)) return recoveryChoice(item).question;
   const operation = {

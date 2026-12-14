@@ -43,3 +43,10 @@ test("only a single matching approved action is evidence, even with several in o
   }
   assert.equal(recoveryApproval({ ...state, messages: [...state.messages, ...state.messages] }, record), undefined);
 });
+
+test("only a native read classification suppresses the unknown outcome question", () => {
+  const read = { ...item, reconciliationToolName: "remote_read_session_digest" };
+  assert.equal(needsDecision(read), true);
+  assert.equal(needsDecision({ ...read, interruptedRead: true }), false);
+  assert.equal(recoveryTitle({ ...read, interruptedRead: true }), "读取电脑进展时中断了");
+});

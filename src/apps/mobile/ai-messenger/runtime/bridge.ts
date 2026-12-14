@@ -51,6 +51,7 @@ export interface RecoveryItem {
   reconciliationToolName?: string | null;
   reconciliationJournalStatus?: string | null;
   recordedAt?: number | null;
+  interruptedRead?: boolean;
 }
 
 export interface PublicAuthState {
