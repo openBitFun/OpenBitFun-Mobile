@@ -1,7 +1,7 @@
 import { DeliveryPreview } from "../components/DeliveryPreview";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { LocalReminders } from "../components/LocalReminders";
-import { Scroll, signal, View } from "nsh";
+import { computed, Scroll, signal, View } from "nsh";
 import { isAvailable } from "nsh/mobile";
 import { authState, deviceListStatus, dispatch, hapticSelection, refreshAccountDevices } from "../store";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -29,7 +29,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     .slice()
     .sort((a, b) => TASK_PRIORITY[a.status] - TASK_PRIORITY[b.status] || b.updatedAt - a.updatedAt);
   const memos = () => p.state.memories.filter(item => item.scope === "备忘");
-  const artifacts = () => p.state.artifacts.slice().sort((a, b) => b.createdAt - a.createdAt);
+  const artifacts = computed(() => p.state.artifacts.slice().sort((a, b) => b.createdAt - a.createdAt));
 
   async function refreshDevices() {
     if (refreshing()) return;
@@ -44,11 +44,11 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
   }
 
   return <View class="flex-1 bg-background">
-    <View class="mx-4 mt-3 mb-2">
-      <SegmentedControl options={NOW_SEGMENTS} value={segment()} onChange={next => { hapticSelection(); segment.set(next); }}/>
+    <View class="mt-1">
+      <SegmentedControl appearance="underline" options={NOW_SEGMENTS} value={segment()} onChange={next => { hapticSelection(); segment.set(next); }}/>
     </View>
 
-    <Scroll class="flex-1" contentClass={isAvailable ? "pb-24" : "pb-10"}>
+    <Scroll testID="now-body" class="flex-1" contentClass={isAvailable ? "pb-24" : "pb-10"}>
       {segment() === "动态" ? <View>
         {p.approvals.length ? <View class="px-4 py-3 gap-3">
           {p.approvals.map(message =>
@@ -57,14 +57,14 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
               onSource={() => openChat(message.conversationId)}/>
           )}
         </View> : null}
-        {artifacts().length ? <View class="pt-3">
-          <View class="px-4"><Copy size={13} bold muted>最近交付</Copy></View>
-          <DeliveryPreview state={p.state} item={artifacts()[0]}/>
+        {artifacts().length ? <View class="pt-5">
+          <View class="px-5"><Copy size={18} bold>最近交付</Copy></View>
+          {artifacts().slice(0, 2).map(item => <DeliveryPreview state={p.state} item={item}/>)}
         </View> : null}
-        {activeTasks().length ? <View class="p-4 gap-3 border-b border-border">
-          <Copy size={13} bold muted>任务草稿与记录</Copy>
+        {activeTasks().length ? <View class="pt-5 gap-1">
+          <View class="px-5"><Copy size={15} bold muted>草稿与记录</Copy></View>
           {activeTasks().map(task =>
-            <TaskCard state={p.state} task={task} onPress={() => navigation.push({ name: "task", id: task.id })}/>
+            <TaskCard compact state={p.state} task={task} onPress={() => navigation.push({ name: "task", id: task.id })}/>
           )}
         </View> : null}
 

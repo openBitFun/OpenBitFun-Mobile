@@ -25,3 +25,12 @@ export function deliveryBlocks(item: Pick<Artifact, "body" | "title">) {
   }
   return blocks;
 }
+
+export function deliveryTime(timestamp: number, now = Date.now()) {
+  const date = new Date(timestamp);
+  if (!timestamp || !Number.isFinite(date.getTime())) return "";
+  const year = date.getFullYear();
+  const prefix = year === new Date(now).getFullYear() ? "" : year + "/";
+  const clock = [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, "0")).join(":");
+  return prefix + (date.getMonth() + 1) + "/" + date.getDate() + "  " + clock;
+}

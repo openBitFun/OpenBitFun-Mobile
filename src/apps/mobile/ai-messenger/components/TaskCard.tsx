@@ -4,7 +4,15 @@ import type { State, Task } from "../domain/types";
 import { TaskStatusBadge } from "./TaskStatusBadge";
 import { Copy } from "../ui";
 
-export function TaskCard(p: { state: State; task: Task; onPress: () => void }) {
+export function TaskCard(p: { state: State; task: Task; compact?: boolean; onPress: () => void }) {
+  if (p.compact) return <View role="button" focusable accessibilityLabel={"查看任务 " + p.task.title}
+    onPress={p.onPress} class="px-5 py-3 flex-row items-center gap-3 border-b border-border active:bg-secondary">
+    <View class="min-w-0 flex-1 gap-1">
+      <Copy size={16} bold lines={2}>{p.task.title}</Copy>
+      <Copy size={13} muted lines={2}>{p.task.status === "draft" ? "本机草稿" : "历史记录"} · {taskContext(p.state, p.task)}</Copy>
+    </View>
+    <Copy size={18} muted>›</Copy>
+  </View>;
   return <View role="button" focusable accessibilityLabel={"查看任务 " + p.task.title}
     onPress={p.onPress} class="w-full gap-2 rounded-2xl border border-border bg-card p-4 active:bg-secondary">
     <View class="flex-row items-center gap-3">

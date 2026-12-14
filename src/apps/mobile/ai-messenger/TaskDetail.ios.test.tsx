@@ -50,7 +50,7 @@ test("save, amend and reopen a task without sending it or overwriting another dr
   await app.press("id:open-conversations");
   await app.waitFor("id:thread-primary");
   await app.press("text:此刻");
-  await app.waitFor("text:任务草稿与记录");
+  await app.waitFor("text:草稿与记录");
   await app.waitFor(task);
   await app.screenshot(".nsh/review/15-task-now.png");
   await app.press(task);

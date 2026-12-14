@@ -137,3 +137,9 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 
 - Keep the direct draft pending a delivered or queued receipt. Disable duplicate submits in that thread. Clear only the unchanged text and ignore replies after session reset. Surface failed messages and avoid exposing native error strings in the send preview.
 - [Signed-out simulator result](review-v2/implementation-2026-12-14/direct-signed-out.jpg). Verified the exact multiline draft remains and no outgoing bubble appears. Quote, Composer, App and ModelFailure passed (10 cases), as did root checks and NSH check/build. No live contact was messaged. Pending edits, lost receipts and offline delivery remain to be verified against the transport.
+
+## 此刻 hierarchy · 2026-12-14
+
+- Kept permission decisions first. Show the two latest results in descending order with local dates and times, and keep the complete list in 交付. Two is a layout choice for phone screens. There is no implied unread state. Drafts now use compact rows with their device context. Original objectives remain in detail.
+- Reviewed simulator captures [before](review-v2/implementation-2026-12-14/now-before.jpg), [after](review-v2/implementation-2026-12-14/now-light.jpg) and [dark with larger type](review-v2/implementation-2026-12-14/now-dark.jpg). In the isolated mixed feed, the second result now appears above the draft. Large type requires scrolling to the draft. Now.ios.test.tsx verifies opening the second result, inspecting the older archive and scrolling to open a draft.
+- Now passed in both settings. TaskDetail, Artifact and App passed 10 cases including expiry, handoff and empty states. Root checks, NSH check and build passed. Live delivery and smaller screens remain open. Next priority is preventing accidental loss of saved notes.

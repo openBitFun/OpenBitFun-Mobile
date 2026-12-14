@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deliveryBlocks, deliveryInfo } from "./delivery.ts";
+import { deliveryBlocks, deliveryInfo, deliveryTime } from "./delivery.ts";
 import { createCleanState, reduce } from "./model.ts";
 
 test("match metadata by delivery even when a space is reused", () => {
@@ -22,4 +22,11 @@ test("keep paragraphs, headings and literal hashtags, skip only a repeated leadi
     { heading: false, text: "步行" }, { heading: false, text: "乘车" },
   ]);
   assert.deepEqual(deliveryBlocks({ title: "路线", body: "  " }), []);
+});
+
+test("delivery time disambiguates years and never presents missing dates as 1970", () => {
+  const date = new Date(2026, 11, 31, 9, 5).getTime();
+  assert.equal(deliveryTime(date, date), "12/31  09:05");
+  assert.equal(deliveryTime(date, new Date(2027, 0, 1).getTime()), "2026/12/31  09:05");
+  assert.equal(deliveryTime(0), "");
 });
