@@ -227,6 +227,10 @@ struct RemoteListSessionsArgs {
     /// Optional device_id to filter sessions for one specific computer.
     #[serde(default)]
     device_id: Option<String>,
+    /// Keywords from the user's goal to match in title and workspace locally.
+    /// Omit only when the user explicitly requests the full list.
+    #[serde(default)]
+    query: Option<String>,
     /// Set true to fetch fresh `@host/catalog` snapshots from online hosts.
     #[serde(default)]
     refresh: bool,
@@ -235,7 +239,39 @@ struct RemoteListSessionsArgs {
 #[derive(Serialize)]
 struct RemoteListSessionsOutput {
     signed_in: bool,
-    sessions: Vec<ProjectedRemoteSession>,
+    sessions: Vec<SessionReference>,
+    more_matches: bool,
+}
+
+// A title lookup must not forward message previews or host filesystem paths.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionReference {
+    id: String,
+    device_id: String,
+    workspace_name: String,
+    title: String,
+}
+
+fn session_references(rows: Vec<ProjectedRemoteSession>, query: Option<&str>) -> RemoteListSessionsOutput {
+    let keywords: Vec<_> = query.unwrap_or_default().split_whitespace()
+        .map(str::to_lowercase).collect();
+    let mut sessions = Vec::new();
+    let mut more_matches = false;
+    for row in rows {
+        let workspace_name = row.workspace_name.rsplit(['/', '\\'])
+            .find(|name| !name.is_empty()).unwrap_or_default().to_string();
+        let text = format!("{} {}", row.title, workspace_name).to_lowercase();
+        if query.is_some() && (keywords.is_empty() || !keywords.iter().all(|word| text.contains(word))) {
+            continue;
+        }
+        if query.is_some() && sessions.len() == 3 {
+            more_matches = true;
+            break;
+        }
+        sessions.push(SessionReference { id: row.id, device_id: row.device_id, workspace_name, title: row.title });
+    }
+    RemoteListSessionsOutput { signed_in: true, sessions, more_matches }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -564,7 +600,7 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
     let env_sess = env.clone();
     let remote_list_sessions = Tool::new(
         "remote_list_sessions",
-        "Read-only: Read session titles on demand. Use device_id when the user names a computer. Never call for a device presence question.",
+        "Read-only: Locate requested desktop work by title or workspace keywords using query. Scope by device_id when specified. Ask when ambiguous. Never call for a presence question.",
         move |args: RemoteListSessionsArgs, _ctx: ToolContext| {
             let remote = env_sess.remote.clone();
             async move {
@@ -573,6 +609,7 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                     return Ok(RemoteListSessionsOutput {
                         signed_in: false,
                         sessions: Vec::new(),
+                        more_matches: false,
                     });
                 }
                 anyhow::ensure!(!auth.requires_device_authorization, crate::remote::link::REAUTHORIZE);
@@ -582,10 +619,7 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                 let sessions = remote
                     .list_sessions(args.device_id.as_deref())
                     .await?;
-                Ok(RemoteListSessionsOutput {
-                    signed_in: true,
-                    sessions,
-                })
+                Ok(session_references(sessions, args.query.as_deref()))
             }
         },
     )?;
@@ -832,4 +866,28 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
         remote_control_session,
         remote_create_session,
     ])
+}
+
+#[test]
+fn goal_lookup_returns_only_relevant_titles_and_safe_workspace_names() {
+    let rows = (0..5).map(|index| ProjectedRemoteSession {
+        id: index.to_string(),
+        device_id: "desk".into(),
+        workspace_name: r"C:\private\移动端".into(),
+        title: if index == 0 { "访谈".into() } else { format!("Release {index}") },
+        status: "idle".into(),
+        headline: "hidden preview".into(),
+        recent_steps: vec!["private activity".into()],
+        updated_label: "now".into(),
+    }).collect::<Vec<_>>();
+    for query in [" ", "访谈 release", "private", "hidden"] {
+        assert!(session_references(rows.clone(), Some(query)).sessions.is_empty());
+    }
+    let result = session_references(rows.clone(), Some("移动端 release"));
+    assert_eq!(result.sessions.len(), 3);
+    assert!(result.more_matches);
+    assert_eq!(result.sessions[0].id, "1");
+    let json = serde_json::to_string(&result).unwrap();
+    assert!(!json.contains("private") && !json.contains("hidden"));
+    assert_eq!(session_references(rows, None).sessions.len(), 5);
 }
