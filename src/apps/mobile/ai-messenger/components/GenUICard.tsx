@@ -1,8 +1,8 @@
-import { signal, View } from "nsh";
-import { validateGenUIPayload, type GenUIActionItem, type GenUIBlock, type GenUITone } from "../domain/genui";
-import { dispatch, hapticSelection, hapticSuccess } from "../store";
+import { fontScale, signal, View } from "nsh";
+import { checklistItems, validateGenUIPayload, type GenUIActionItem, type GenUIBlock, type GenUITone } from "../domain/genui";
+import { appState, dispatch, hapticSelection, hapticSuccess } from "../store";
 import { navigation } from "../navigation";
-import { Copy } from "../ui";
+import { Action, ControlIcon, Copy } from "../ui";
 
 function toneContainer(tone: GenUITone): string {
   if (tone === "accent") return "bg-accent";
@@ -23,13 +23,13 @@ export function GenUICard(p: {
   fallbackText: string;
   checklistState?: Record<string, boolean>;
 }) {
-  const handledActions = signal<Record<string, boolean>>({});
+  const failed = signal<string | null>(null);
 
   const validated = () => validateGenUIPayload(p.payloadJson, p.fallbackText);
   const checklistProgress = () => {
     const payload = validated();
     if (!payload.ok) return null;
-    const items = payload.payload.blocks.flatMap(block => block.type === "checklist" ? block.items : []);
+    const items = checklistItems(payload.payload.blocks);
     if (!items.length) return null;
     const checked = items.filter(item => p.checklistState?.[item.id] ?? item.checked).length;
     return { checked, total: items.length };
@@ -41,10 +41,33 @@ export function GenUICard(p: {
     dispatch({ type: "set_genui_checklist_item", cardId: p.cardId, itemId, checked: !checked });
   }
 
+  function recordId(action: GenUIActionItem) {
+    return (action.intent === "save_memory" ? "mem-genui-" : "prop-genui-") + p.cardId + "-" + action.id;
+  }
+
+  function actionStatus(action: GenUIActionItem) {
+    const state = appState();
+    if (action.intent === "open_artifact") {
+      return state.artifacts.some(a => a.id === action.payload.artifactId && a.conversationId === p.conversationId)
+        ? "" : "交付物不可用";
+    }
+    const id = recordId(action);
+    if (action.intent === "save_memory") {
+      return state.memories.some(m => m.id === id) ? "已加入记忆列表" : "";
+    }
+    const proposal = state.proposals.find(item => item.id === id && item.conversationId === p.conversationId);
+    if (!proposal) return "";
+    if (proposal.status === "dismissed") return "提案已暂缓";
+    return proposal.taskId ? "已保存任务草稿" : "已生成提案";
+  }
+
   function runTypedIntent(action: GenUIActionItem) {
-    if (handledActions()[action.id]) return;
-    hapticSuccess();
-    handledActions.set({ ...handledActions(), [action.id]: true });
+    if (actionStatus(action)) return;
+    if (action.intent === "open_artifact") {
+      hapticSelection();
+      navigation.push({ name: "artifact", id: action.payload.artifactId });
+      return;
+    }
     if (action.intent === "save_memory") {
       const scopeRaw = action.payload.scope;
       const scope = (scopeRaw === "偏好" || scopeRaw === "工作" || scopeRaw === "边界" || scopeRaw === "备忘")
@@ -54,24 +77,28 @@ export function GenUICard(p: {
       dispatch({
         type: "add_memory",
         conversationId: p.conversationId,
-        id: "mem-genui-" + p.cardId + "-" + action.id,
+        id: recordId(action),
         scope,
         text,
-        source: "结构化卡片 · 刚刚",
+        source: "对话卡片",
       });
     } else if (action.intent === "propose_task") {
       dispatch({
         type: "propose_task",
-        id: "prop-genui-" + p.cardId + "-" + action.id,
+        id: recordId(action),
         conversationId: p.conversationId,
         title: action.payload.title || action.label,
         objective: action.payload.objective || action.label,
         suggestedTarget: action.payload.target === "connected" ? "connected" : "mobile",
         now: Date.now(),
       });
-    } else if (action.intent === "open_artifact" && action.payload.artifactId) {
-      navigation.push({ name: "artifact", id: action.payload.artifactId });
     }
+    if (!actionStatus(action)) {
+      failed.set(action.id);
+      return;
+    }
+    failed.set(null);
+    hapticSuccess();
   }
 
   function renderBlock(block: GenUIBlock): any {
@@ -96,17 +123,17 @@ export function GenUICard(p: {
         return <View class="gap-1.5">
           {block.items.map(item => {
             const isChecked = () => p.checklistState?.[item.id] ?? item.checked;
-            return <View role="checkbox" testID={"check-" + p.cardId + "-" + item.id} focusable accessibilityState={{ checked: isChecked() }}
+            return <View role="checkbox" testID={"check-" + p.cardId + "-" + item.id} focusable accessibilityLabel={item.label} accessibilityState={{ checked: isChecked() }}
               onPress={() => toggleChecklist(item.id, item.checked)}
               class="min-h-12 flex-row items-center gap-2 rounded-xl px-2 active:bg-secondary">
               <View class="h-12 w-12 shrink-0 items-center justify-center">
                 <View class={`h-6 w-6 items-center justify-center rounded-md border ${isChecked() ? "border-primary bg-primary" : "border-muted-foreground bg-background"}`}>
-                  {isChecked() ? <Copy size={17} bold class="text-primary-foreground">✓</Copy> : null}
+                  {isChecked() ? <ControlIcon name="check" size={18} inverted/> : null}
                 </View>
               </View>
               <View class="min-w-0 flex-1 gap-0.5">
-                <Copy size={13} bold={!isChecked()} muted={isChecked()}>{item.label}</Copy>
-                {item.detail ? <Copy size={11} muted>{item.detail}</Copy> : null}
+                <Copy size={15} bold={!isChecked()} muted={isChecked()}>{item.label}</Copy>
+                {item.detail ? <Copy size={13} muted>{item.detail}</Copy> : null}
               </View>
             </View>;
           })}
@@ -124,31 +151,27 @@ export function GenUICard(p: {
           <Copy size={12} class={toneText(block.tone)}>{block.text}</Copy>
         </View>;
       case "action_bar":
-        return <View class="flex-row flex-wrap gap-2 pt-1">
-          {block.actions.map(act => {
-            const done = () => !!handledActions()[act.id];
-            return <View role="button" focusable disabled={done()} onPress={() => runTypedIntent(act)}
-              class={`min-h-9 items-center justify-center rounded-2xl px-3 py-1.5 ${done() ? "bg-secondary opacity-60" : "bg-primary"}`}>
-              <Copy size={12} bold class={done() ? "text-muted-foreground" : "text-primary-foreground"}>
-                {done() ? "已执行" : act.label}
-              </Copy>
-            </View>;
-          })}
+        return <View class="gap-2 pt-1">
+          {block.actions.map(act =>
+            <Action testID={"card-" + p.cardId + "-" + act.id}
+              title={actionStatus(act) || (failed() === act.id ? "未能保存，点击重试" : act.label)}
+              disabled={!!actionStatus(act)} variant={actionStatus(act) ? "quiet" : "secondary"}
+              onPress={() => runTypedIntent(act)}/>
+          )}
         </View>;
     }
   }
 
   const res = validated();
   if (!res.ok) {
-    return <View class="w-full max-w-[356px] rounded-3xl border border-border bg-card p-4 gap-1.5">
+    return <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card p-4 gap-1.5">
       <Copy size={14}>{res.fallbackText}</Copy>
     </View>;
   }
 
-  return <View class="w-full max-w-[356px] rounded-3xl border border-border bg-card p-4 gap-3"
-    style={{ boxShadow: [{ x: 0, y: 6, blur: 18, color: "rgba(23, 23, 23, 0.06)" }] }}>
-    <View class="flex-row items-start justify-between gap-3">
-      <Copy bold size={16} class="min-w-0 flex-1">{res.payload.title}</Copy>
+  return <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card p-4 gap-3">
+    <View class={fontScale() > 1.2 ? "gap-1" : "flex-row items-start justify-between gap-3"}>
+      <Copy bold size={16} class={fontScale() > 1.2 ? "" : "min-w-0 flex-1"}>{res.payload.title}</Copy>
       {checklistProgress() ? <Copy size={12} bold muted>{checklistProgress()!.checked}/{checklistProgress()!.total} 已核对</Copy> : null}
     </View>
     <View class="gap-2.5">{res.payload.blocks.map(renderBlock)}</View>

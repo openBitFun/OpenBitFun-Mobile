@@ -92,3 +92,16 @@ test("rejects disallowed action intents and unsupported future renderer versions
     assert.equal(futureVer.fallbackText, "请升级客户端查看完整卡片");
   }
 });
+
+test("ambiguous checklist and action identifiers fall back across sections", () => {
+  for (const block of [
+    { type: "checklist", items: [{ id: "same", label: "核对", checked: false }] },
+    { type: "action_bar", actions: [{ id: "same", label: "查看", intent: "open_artifact" }] },
+  ]) {
+    const result = validateGenUIPayload(JSON.stringify({
+      schemaVersion: 1, title: "路线", blocks: [block, { type: "section", title: "交通", children: [block] }],
+    }), "路线摘要");
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.fallbackText, "路线摘要");
+  }
+});
