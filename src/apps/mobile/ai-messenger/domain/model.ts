@@ -1034,7 +1034,10 @@ export function reduce(state: State, action: Action): State {
                   isLiveIm: true,
                   peerUserId: action.peerUserId,
                   peerLogin: action.peerLogin,
-                  unreadCount: action.lastServerSeq < (c.lastServerSeq ?? 0) ? c.unreadCount : action.unreadCount,
+                  // For the same covered sequence, a read can only reduce the total.
+                  unreadCount: action.lastServerSeq < (c.lastServerSeq ?? 0) ? c.unreadCount
+                    : action.lastServerSeq > 0 && action.lastServerSeq === c.unreadCoveredThrough
+                      ? Math.min(action.unreadCount, c.unreadCount) : action.unreadCount,
                   unreadCoveredThrough: Math.max(c.unreadCoveredThrough ?? 0, action.lastServerSeq),
                   lastServerSeq: Math.max(c.lastServerSeq ?? 0, action.lastServerSeq),
                 }

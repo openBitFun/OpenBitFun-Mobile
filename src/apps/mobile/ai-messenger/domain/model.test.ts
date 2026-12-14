@@ -457,3 +457,14 @@ test("unread totals cover history without losing later arrivals or cross-device 
   receive(2);
   assert.equal(count(), 0);
 });
+
+test("stale unread snapshots cannot reopen a read conversation", () => {
+  const snapshot = { type: "upsert_live_im_thread" as const, threadId: "inbox", peerUserId: "peer",
+    peerDisplayName: "小林", peerLogin: "lin", unreadCount: 2, lastServerSeq: 4 };
+  let state = reduce(initialState(), snapshot);
+  state = reduce(state, { type: "mark_read", conversationId: "inbox" });
+  state = reduce(state, snapshot);
+  assert.equal(conversationById(state, "inbox")?.unreadCount, 0);
+  state = reduce(state, { ...snapshot, lastServerSeq: 5, unreadCount: 1 });
+  assert.equal(conversationById(state, "inbox")?.unreadCount, 1);
+});
