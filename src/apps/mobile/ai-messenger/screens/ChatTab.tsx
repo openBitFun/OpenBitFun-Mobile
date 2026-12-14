@@ -418,19 +418,26 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     </View>;
   }
 
+  // A native input can retain marked text even when its controlled value changes.
+  // Mount it with the thread and ignore edits delivered after a switch.
+  function composerForThread(id: string) {
+    return <View class="px-4 py-1.5">
+      <MessageComposer inputID="chat-message-input" value={chatDrafts()[id] ?? ""} recipient={direct() ? conversation().title : "毕方"}
+        onChange={value => { if (threadId() === id) editDraft(value); }}
+        onSend={() => { if (threadId() === id) send(); }} onStop={isStreamingHere() ? () => void cancelBifangTurn() : undefined}
+        leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="新建任务草稿"
+          onPress={() => { Keyboard.dismiss(); navigation.push({ name: "new_task", conversationId: id }); }}
+          class="h-11 w-11 items-center justify-center rounded-full active:bg-secondary">
+          <ControlIcon name="plus"/>
+        </Button> : null}/>
+    </View>;
+  }
+
   return <View class="flex-1 bg-background" style={{
     paddingTop: safeArea().top + p.headerHeight,
     paddingBottom: keyboardFrame().height || p.tabBarHeight,
   }}>
     {historyForThread(threadId())}
-    <View class="px-4 py-1.5">
-      <MessageComposer inputID="chat-message-input" value={draft()} recipient={direct() ? conversation().title : "毕方"}
-        onChange={editDraft} onSend={send} onStop={isStreamingHere() ? () => void cancelBifangTurn() : undefined}
-        leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="新建任务草稿"
-          onPress={() => { Keyboard.dismiss(); navigation.push({ name: "new_task", conversationId: conversation().id }); }}
-          class="h-11 w-11 items-center justify-center rounded-full active:bg-secondary">
-          <ControlIcon name="plus"/>
-        </Button> : null}/>
-    </View>
+    {composerForThread(threadId())}
   </View>;
 }

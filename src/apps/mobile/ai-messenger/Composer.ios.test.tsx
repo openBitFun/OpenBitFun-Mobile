@@ -47,3 +47,46 @@ test("the chat composer grows for multiline input and keeps Return from sending"
   await app.waitUntil(() => app.layout(input)!.height <= initialHeight + 2);
   expect(app.value(input)).toBe("");
 }, 120_000);
+
+test("switching topics while composing keeps each draft and input height separate", async () => {
+  const app = await open("./testing/ArtifactApp.tsx");
+  const input = "id:chat-message-input";
+  async function switchThread(id: string) {
+    await app.press("id:open-conversations");
+    await app.waitFor("id:thread-" + id);
+    await app.press("id:thread-" + id);
+    await app.waitFor("id:thread-" + id, { state: "gone" });
+    await app.waitFor(input);
+  }
+  await app.waitFor("id:welcome-skip-login");
+  await app.press("id:welcome-skip-login");
+  await app.waitFor(input);
+  const short = "主对话里的草稿";
+  const long = "周末路线\n第一站\n第二站\n第三站\n午饭\n下午\n返程";
+  await app.paste(input, { text: short });
+  const height = app.layout(input)!.height;
+  await switchThread("trip");
+  expect(app.value(input)).toBe("");
+  await app.paste(input, { text: long });
+  await app.compose(input, "mingtian");
+  expect(app.enabled("label:发给毕方")).toBe(false);
+  await app.screenshot(".nsh/review/composer-long.png");
+  await switchThread("primary");
+  await app.screenshot(".nsh/review/composer-short.png");
+  expect(app.value(input)).toBe(short);
+  expect(app.enabled("label:发给毕方")).toBe(true);
+  await app.waitUntil(() => app.layout(input)!.height <= height + 1);
+  await switchThread("trip");
+  // UIKit ends composition on dismissal and may commit the marked suffix.
+  // Only the original topic can receive it.
+  const restored = app.value(input);
+  expect(restored === long || restored === long + "mingtian").toBe(true);
+  expect(app.enabled("label:发给毕方")).toBe(true);
+  await app.clear(input);
+  await app.paste(input, { text: long + "已修改" });
+  await switchThread("primary");
+  expect(app.value(input)).toBe(short);
+  await switchThread("trip");
+  expect(app.value(input)).toBe(long + "已修改");
+  await app.waitUntil(() => app.layout(input)!.height >= 108);
+}, 60_000);
