@@ -250,6 +250,7 @@ function handleNativeEvent(ev: NativeEvent) {
     case "approval_requested":
       dispatch({
         type: "live_approval_requested",
+        toolCallId: ev.tool_call_id ?? undefined,
         conversationId: ev.conversation_id,
         approvalId: ev.approval_id,
         turnId: ev.turn_id,
@@ -481,7 +482,7 @@ export async function recoverInterruptedTurn(
   recovering.set(item);
   recoveryFailed.set(null);
   try {
-    const res = await recoverAgentTurn(item.conversationId, item.turnId, resolution);
+    const res = await recoverAgentTurn(item, resolution);
     if (recovering() !== item) return;
     recoveryItems.set(recoveryItems().filter(r => r !== item));
     dispatch({ type: "stream_start", conversationId: item.conversationId, turnId: res.turnId,

@@ -86,6 +86,7 @@ export interface OutboundDraftSuggestion {
   note?: string;
 }
 export interface LiveApprovalRequest {
+  toolCallId?: string;
   approvalId: string;
   turnId: string;
   toolName: string;

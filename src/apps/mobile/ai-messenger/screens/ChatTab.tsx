@@ -1,3 +1,4 @@
+import { recoveryApproval } from "../domain/recovery";
 import { RecoveryCard } from "../components/RecoveryCard";
 import { computed, effect, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
@@ -21,7 +22,18 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   const conversation = () => p.state.conversations.find(c => c.id === activeConversationId()) ?? p.state.conversations[0];
   const direct = () => conversation().kind === "direct";
   const threadId = computed(() => conversation().id);
-  const messages = computed(() => latestMessages(p.state, threadId()));
+  const interruptions = computed(() => recoveryItems().filter(item => item.conversationId === threadId() && !direct()));
+  const messages = computed(() => {
+    const history = latestMessages(p.state, threadId());
+    if (!interruptions().length) return history;
+    // The footer owns the matching receipt while it is unresolved. Keep all other history intact.
+    const approvals = interruptions().map(item => recoveryApproval(p.state, item));
+    return history.filter(message => {
+      if (message.liveApproval && approvals.includes(message.liveApproval)) return false;
+      if (message.kind !== "text" || message.authorId !== "bifang" || message.text || !message.error) return true;
+      return !interruptions().some(item => item.turnId === message.turnId);
+    });
+  });
   const draft = () => chatDrafts()[conversation().id] ?? "";
   const blockedDraft = signal<string | null>(null);
   const showSetup = () => !direct() && !modelConfig().ready && blockedDraft() === conversation().id && !!draft().trim();
@@ -394,7 +406,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           </View> : null}
         </View>}
         footer={() => <View class="gap-2">
-          {recoveryItems().filter(item => item.conversationId === id && !direct()).map(item =>
+          {interruptions().map(item =>
             <RecoveryCard item={item}/>)}
 
           {showSetup() || runtimeNotice() ? <View class="rounded-2xl bg-obf-warning px-3.5 py-2.5 flex-row items-center justify-between gap-2">

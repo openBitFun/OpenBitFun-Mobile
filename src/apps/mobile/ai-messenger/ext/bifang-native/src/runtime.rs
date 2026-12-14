@@ -8,7 +8,8 @@ use crate::events::{EventHub, NativeEvent, SequencedEvent};
 use crate::remote::im::ImManager;
 use crate::remote::manager::RemoteManager;
 use crate::secret_store::{SandboxSecretStore, SecretStore};
-use crate::storage::{LocalStore, StoredMemory};
+use crate::storage::{LocalStore, StoredMemory, WriteJournalEntry};
+use obf_agent_core::ports::InterruptedCall;
 use crate::tools::{build_bifang_tools, is_auto_approved_tool, ToolEnv};
 use anyhow::{anyhow, ensure, Context, Result};
 use obf_agent_core::ModelProvider;
@@ -109,6 +110,7 @@ pub struct RecoveryItem {
     pub reconciliation_call_id: Option<String>,
     pub reconciliation_tool_name: Option<String>,
     pub reconciliation_journal_status: Option<String>,
+    pub recorded_at: Option<i64>,
 }
 
 pub struct BifangRuntime {
@@ -535,6 +537,7 @@ impl BifangRuntime {
                                 },
                             );
                             this.events.push(NativeEvent::ApprovalRequested {
+                                tool_call_id: req.tool_call_id.clone(),
                                 approval_id: approval_id.clone(),
                                 conversation_id: conv_clone.clone(),
                                 turn_id: turn_clone.clone(),
@@ -726,32 +729,21 @@ impl BifangRuntime {
         for (conversation_id, session_id) in mappings {
             if let Ok(session) = agent.restore_session(&session_id).await {
                 if let Ok(Some(recovery)) = session.tool_recovery().await {
-                    let (call_id, tool_name, journal_status) = match &recovery.reconciliation_required {
-                        Some(call) => {
-                            let j_status = self
-                                .remote
-                                .get_write_journal(&call.tool_call_id)
-                                .ok()
-                                .flatten()
-                                .map(|entry| entry.status)
-                                .unwrap_or_else(|| "unknown".to_string());
-                            (
-                                Some(call.tool_call_id.clone()),
-                                Some(call.tool_name.clone()),
-                                Some(j_status),
-                            )
-                        }
-                        None => (None, None, None),
-                    };
+                    let call = recovery.reconciliation_required.as_ref();
+                    let entry = call.and_then(|call| {
+                        self.remote.get_write_journal(&call.tool_call_id).ok().flatten()
+                            .filter(|entry| matches_interrupted_write(call, entry))
+                    });
                     items.push(RecoveryItem {
                         conversation_id,
                         session_id,
                         turn_id: recovery.turn_id,
                         reconciliation_required: usize::from(recovery.reconciliation_required.is_some()),
                         awaiting_approval: recovery.awaiting_approval.len(),
-                        reconciliation_call_id: call_id,
-                        reconciliation_tool_name: tool_name,
-                        reconciliation_journal_status: journal_status,
+                        reconciliation_call_id: call.map(|c| c.tool_call_id.clone()),
+                        reconciliation_tool_name: call.map(|c| c.tool_name.clone()),
+                        reconciliation_journal_status: entry.as_ref().map(|j| j.status.clone()),
+                        recorded_at: entry.map(|j| j.updated_at),
                     });
                 }
             }
@@ -765,10 +757,17 @@ impl BifangRuntime {
         self: &Arc<Self>,
         conversation_id: String,
         turn_id: String,
+        session_id: String,
+        call_id: Option<String>,
         resolution: Option<String>,
     ) -> Result<SendMessageResult> {
+        ensure!(self.store.get_session_id(&conversation_id)?.as_deref() == Some(session_id.as_str()),
+            "原对话已变化，请重新核对");
         let agent = self.open_agent(&conversation_id)?;
-        let session = self.open_or_create_session(&agent, &conversation_id).await?;
+        // Recovery must never replace a missing or unreadable original with a new session.
+        let session = agent.restore_session(&session_id).await?;
+        self.session_conversations.write().expect("session_conversations lock")
+            .insert(session.id().to_string(), conversation_id.clone());
         let Some(recovery) = session.tool_recovery().await? else {
             return Err(anyhow!("该会话没有待恢复的中断回合"));
         };
@@ -779,8 +778,12 @@ impl BifangRuntime {
             turn_id
         );
 
+        ensure!(recovery.session_id == session_id &&
+            recovery.reconciliation_required.as_ref().map(|call| &call.tool_call_id) == call_id.as_ref(),
+            "待核对的操作已变化，请重新查看");
         if let Some(call) = &recovery.reconciliation_required {
-            let journal = self.remote.get_write_journal(&call.tool_call_id)?;
+            let journal = self.remote.get_write_journal(&call.tool_call_id)?
+                .filter(|entry| matches_interrupted_write(call, entry));
             match (journal.as_ref().map(|j| j.status.as_str()), resolution.as_deref()) {
                 (Some("succeeded"), _) => {
                     let val = journal
@@ -800,7 +803,12 @@ impl BifangRuntime {
                     session
                         .reconcile_tool_result(
                             call,
-                            serde_json::json!({ "ok": true, "reconciled_by_user": true }),
+                            if call.tool_name == "remote_send_session_input" {
+                                serde_json::json!({ "accepted": true, "reconciled_by_user": true,
+                                    "note": "用户仅确认电脑收到指令，工作进展和完成情况尚未核实。" })
+                            } else {
+                                serde_json::json!({ "ok": true, "reconciled_by_user": true })
+                            },
                             false,
                         )
                         .await?;
@@ -809,7 +817,9 @@ impl BifangRuntime {
                     session
                         .reconcile_tool_result(
                             call,
-                            serde_json::json!({ "error": "用户确认按未完成处理，未重复下发" }),
+                            serde_json::json!({ "error": if call.tool_name == "remote_send_session_input" {
+                                "用户确认电脑未收到指令，未重复发送"
+                            } else { "用户确认按未完成处理，未重复下发" } }),
                             true,
                         )
                         .await?;
@@ -833,6 +843,31 @@ impl BifangRuntime {
             turn_id,
             message_id,
         })
+    }
+}
+
+// A matching call ID alone cannot identify which computer and action produced a receipt.
+fn matches_interrupted_write(call: &InterruptedCall, entry: &WriteJournalEntry) -> bool {
+    let args = &call.arguments;
+    let field = |key: &str| args[key].as_str().map(str::trim).filter(|v| !v.is_empty());
+    if entry.invocation_id != call.tool_call_id || field("device_id") != Some(&entry.device_id) {
+        return false;
+    }
+    if call.tool_name == "remote_create_session" {
+        return entry.command_name == "create_session" && entry.session_id.is_none();
+    }
+    if entry.session_id.is_none() || field("session_id") != entry.session_id.as_deref() {
+        return false;
+    }
+    match call.tool_name.as_str() {
+        "remote_send_session_input" => entry.command_name == "send_message",
+        "remote_control_session" => field("action") == Some("cancel") && entry.command_name == "cancel_turn",
+        "remote_decide_host_permission" => match crate::remote::commands::host_decision(field("decision").unwrap_or("")) {
+            Ok(true) => entry.command_name == "confirm_tool",
+            Ok(false) => entry.command_name == "deny_tool",
+            Err(_) => false,
+        },
+        _ => false,
     }
 }
 
@@ -1533,6 +1568,87 @@ mod tests {
         }
     }
 
+    struct PendingWrite(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl crate::remote::host_stream::RemoteHostTransport for PendingWrite {
+        async fn invoke_device_command(
+            &self, _: &str, _: serde_json::Value, _: Duration,
+        ) -> Result<serde_json::Value> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::future::pending().await
+        }
+    }
+
+    #[test]
+    fn interrupted_delivery_survives_restart_and_cannot_be_replayed_or_redirected() {
+        let dir = tempfile::tempdir().unwrap();
+        let writes = Arc::new(AtomicUsize::new(0));
+        let step = Arc::new(AtomicUsize::new(0));
+        let open = || {
+            let base = BifangRuntime::open(dir.path()).unwrap();
+            let transport = Arc::new(PendingWrite(writes.clone()));
+            let remote = RemoteManager::new(base.store.clone(), base.secrets.clone(), base.events.clone())
+                .unwrap().with_override_transport(transport);
+            let step = step.clone();
+            Arc::new(base.with_override_remote(Arc::new(remote)).with_override_provider(move || {
+                Box::new(RemoteWriteToolProvider { step: step.clone() })
+            }))
+        };
+        let executor = || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // Drop all running futures after dispatch. Reopen the same on-disk SDK and local journal.
+        let turn = executor().block_on(async {
+            let rt = open();
+            let sent = rt.send_message("primary".into(), "检查深色模式".into()).await.unwrap();
+            let mut seq = 0;
+            for _ in 0..20 {
+                for e in rt.next_events(seq, 100).await {
+                    seq = e.seq;
+                    if let NativeEvent::ApprovalRequested { approval_id, .. } = e.event {
+                        rt.decide_approval(&approval_id, "approve").await.unwrap();
+                    }
+                }
+                if writes.load(Ordering::SeqCst) == 1 { break; }
+            }
+            assert_eq!(writes.load(Ordering::SeqCst), 1);
+            sent.turn_id
+        });
+        executor().block_on(async {
+            let rt = open();
+            let mut items = rt.reconcile_recovery().await.unwrap();
+            assert_eq!(items.len(), 1);
+            let item = items.pop().unwrap();
+            assert_eq!(item.turn_id, turn);
+            assert_eq!(item.reconciliation_journal_status.as_deref(), Some("dispatched"));
+            assert!(item.recorded_at.is_some());
+            let id = item.reconciliation_call_id.clone();
+            assert_eq!(id.as_deref(), Some("call_write_42"));
+            let resume = |session, call, decision| rt.recover_turn("primary".into(), turn.clone(), session, call, decision);
+            let yes = Some("mark_succeeded".to_owned());
+            assert!(resume("stale".into(), id.clone(), yes.clone()).await.is_err());
+            assert!(resume(item.session_id.clone(), Some("stale".into()), yes.clone()).await.is_err());
+            assert!(resume(item.session_id.clone(), id.clone(), None).await.is_err());
+            assert_eq!(rt.reconcile_recovery().await.unwrap().len(), 1);
+            let resumed = resume(item.session_id, id, yes).await.unwrap();
+            assert_eq!(resumed.turn_id, turn);
+            let mut seq = 0;
+            let mut completed = false;
+            for _ in 0..20 {
+                for e in rt.next_events(seq, 100).await {
+                    seq = e.seq;
+                    if let NativeEvent::TurnFinished { status, .. } = e.event {
+                        assert_eq!(status, "completed");
+                        completed = true;
+                    }
+                }
+                if completed { break; }
+            }
+            assert!(completed);
+            assert_eq!(writes.load(Ordering::SeqCst), 1);
+            assert!(rt.reconcile_recovery().await.unwrap().is_empty());
+        });
+    }
+
     struct CountingWriteTransport {
         write_count: Arc<AtomicUsize>,
         fail_with_reply_lost: bool,
@@ -1595,10 +1711,12 @@ mod tests {
                     seq = item.seq;
                     if let NativeEvent::ApprovalRequested {
                         approval_id: id,
+                        tool_call_id,
                         operation,
                         ..
                     } = item.event
                     {
+                        assert_eq!(tool_call_id.as_deref(), Some("call_write_42"));
                         assert_eq!(operation, "write");
                         approval_id = Some(id);
                     }

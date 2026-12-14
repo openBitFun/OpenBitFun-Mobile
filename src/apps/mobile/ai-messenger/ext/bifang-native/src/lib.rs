@@ -288,11 +288,13 @@ impl Agent {
     pub async fn recover_turn(
         conversation_id: String,
         turn_id: String,
+        session_id: String,
+        call_id: Option<String>,
         resolution: Option<String>,
     ) -> Result<String, String> {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (conversation_id, turn_id, resolution);
+            let _ = (conversation_id, turn_id, session_id, call_id, resolution);
             return Err("web_unsupported".to_string());
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -300,7 +302,7 @@ impl Agent {
             let rt = bridge::runtime()?;
             bridge::run_on_tokio(async move {
                 let res = rt
-                    .recover_turn(conversation_id, turn_id, resolution)
+                    .recover_turn(conversation_id, turn_id, session_id, call_id, resolution)
                     .await
                     .map_err(|e| e.to_string())?;
                 serde_json::to_string(&res).map_err(|e| e.to_string())

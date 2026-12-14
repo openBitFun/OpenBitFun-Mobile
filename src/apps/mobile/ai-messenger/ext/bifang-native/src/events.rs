@@ -84,6 +84,7 @@ pub enum NativeEvent {
     },
     ApprovalRequested {
         approval_id: String,
+        tool_call_id: Option<String>,
         conversation_id: String,
         turn_id: String,
         tool_name: String,

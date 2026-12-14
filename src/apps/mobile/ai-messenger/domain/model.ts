@@ -60,6 +60,7 @@ export type Action =
   | { type: "sync_remote_devices"; devices: ConnectedDevice[]; sessions: RemoteSession[]; now: number }
   | {
       type: "live_approval_requested";
+      toolCallId?: string;
       conversationId: string;
       approvalId: string;
       turnId: string;
@@ -937,6 +938,7 @@ export function reduce(state: State, action: Action): State {
         kind: "live_approval",
         turnId: action.turnId,
         liveApproval: {
+          toolCallId: action.toolCallId,
           approvalId: action.approvalId,
           turnId: action.turnId,
           toolName: action.toolName,

@@ -49,7 +49,7 @@ export function currentWork(state: State, approvals: ReturnType<typeof pendingAp
   });
 }
 
-export function approvalGoal(state: State, thread: string, turn: string) {
+export function turnGoal(state: State, thread: string, turn: string) {
   const response = state.messages.find(m => m.conversationId === thread && m.turnId === turn &&
     m.kind === "text" && m.authorId === "bifang" && m.sourceMessageId);
   if (!response) return;

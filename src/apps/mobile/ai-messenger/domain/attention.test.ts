@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { approvalGoal, currentWork, companionPresence, pendingApprovals } from "./attention.ts";
+import { turnGoal, currentWork, companionPresence, pendingApprovals } from "./attention.ts";
 import { createDemoState } from "../fixtures/demo.ts";
 import { attentionCount, initialState, reduce } from "./model.ts";
 
@@ -90,9 +90,9 @@ test("approval context follows only the linked user request in the same conversa
   const requestId = sent.messages.at(-1)!.id;
   const active = reduce(sent, { type: "stream_start", conversationId: "primary", turnId: "live", messageId: "reply", requestId, now });
   const newer = reduce(active, { type: "send_message", conversationId: "primary", authorId: "user", text: "其他事情", now });
-  assert.equal(approvalGoal(newer, "primary", "live"), "整理进展");
-  assert.equal(approvalGoal(newer, "other", "live"), undefined);
-  assert.equal(approvalGoal(newer, "primary", "other"), undefined);
+  assert.equal(turnGoal(newer, "primary", "live"), "整理进展");
+  assert.equal(turnGoal(newer, "other", "live"), undefined);
+  assert.equal(turnGoal(newer, "primary", "other"), undefined);
   const moved = newer.messages.map(m => m.id === requestId ? { ...m, conversationId: "other" } : m);
-  assert.equal(approvalGoal({ ...newer, messages: moved }, "primary", "live"), undefined);
+  assert.equal(turnGoal({ ...newer, messages: moved }, "primary", "live"), undefined);
 });

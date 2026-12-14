@@ -1,4 +1,4 @@
-import { recoveryTitle } from "../domain/recovery";
+import { recoveryTitle, needsDecision } from "../domain/recovery";
 import { MemoryRow } from "../components/MemoryRow";
 import { DeliveryPreview } from "../components/DeliveryPreview";
 import { Button } from "nsh/base";
@@ -6,7 +6,7 @@ import { LocalReminders } from "../components/LocalReminders";
 import { computed, Scroll, signal, View } from "nsh";
 import { recoveryItems, removeChatReadingPosition, saveChatReadingPosition } from "../store";
 import { ApprovalCard } from "../components/ApprovalCard";
-import { approvalGoal, currentWork, type pendingApprovals } from "../domain/attention";
+import { turnGoal, currentWork, type pendingApprovals } from "../domain/attention";
 import { navigation, openChat } from "../navigation";
 import { conversationById } from "../domain/model";
 import { Copy } from "../ui";
@@ -50,7 +50,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     {p.approvals.length ? <View class="px-4 py-3 gap-3">
       {p.approvals.map(message =>
         <ApprovalCard request={message.liveApproval} clock={Date.now()}
-          goal={approvalGoal(p.state, message.conversationId, message.liveApproval.turnId)}
+          goal={turnGoal(p.state, message.conversationId, message.liveApproval.turnId)}
           source={conversationById(p.state, message.conversationId)?.title ?? "毕方"}
           onSource={() => openMessage(message.conversationId, message.id)}/>
       )}
@@ -63,8 +63,11 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
           openChat(item.conversationId);
         }}>
         <View class="min-w-0 flex-1 gap-1">
-          <Copy bold size={16}>{recoveryTitle(item)}</Copy>
-          <Copy size={14} muted lines={2}>回到「{conversationById(p.state, item.conversationId)?.title}」查看</Copy>
+          <Copy size={13} bold class={needsDecision(item) ? "text-obf-warning-ink" : "text-obf-link"}>
+            {needsDecision(item) ? "需要核对" : "可以继续"} · {conversationById(p.state, item.conversationId)?.title}
+          </Copy>
+          <Copy bold size={17} lines={2}>{turnGoal(p.state, item.conversationId, item.turnId) || recoveryTitle(item)}</Copy>
+          {turnGoal(p.state, item.conversationId, item.turnId) ? <Copy size={14} muted>{recoveryTitle(item)}</Copy> : null}
         </View>
         <Copy size={18} muted>›</Copy>
       </View>)}

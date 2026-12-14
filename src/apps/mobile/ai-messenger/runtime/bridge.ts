@@ -50,6 +50,7 @@ export interface RecoveryItem {
   reconciliationCallId?: string | null;
   reconciliationToolName?: string | null;
   reconciliationJournalStatus?: string | null;
+  recordedAt?: number | null;
 }
 
 export interface PublicAuthState {
@@ -168,6 +169,7 @@ export type NativeEvent =
   | { type: "outbound_draft_prepared"; conversation_id: string; recipient: string; body: string; note: string }
   | {
       type: "approval_requested";
+      tool_call_id?: string | null;
       approval_id: string;
       conversation_id: string;
       turn_id: string;
@@ -412,11 +414,10 @@ export async function reconcileAgentRecovery(): Promise<RecoveryItem[]> {
 }
 
 export async function recoverAgentTurn(
-  conversationId: string,
-  turnId: string,
+  item: RecoveryItem,
   resolution?: "mark_succeeded" | "mark_failed",
 ): Promise<SendMessageResult> {
-  const raw = await Agent.recoverTurn(conversationId, turnId, resolution ?? null);
+  const raw = await Agent.recoverTurn(item.conversationId, item.turnId, item.sessionId, item.reconciliationCallId ?? null, resolution ?? null);
   return JSON.parse(raw) as SendMessageResult;
 }
 
