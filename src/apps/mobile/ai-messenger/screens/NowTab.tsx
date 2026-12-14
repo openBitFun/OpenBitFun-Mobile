@@ -1,9 +1,10 @@
+import { MemoryRow } from "../components/MemoryRow";
 import { DeliveryPreview } from "../components/DeliveryPreview";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { LocalReminders } from "../components/LocalReminders";
 import { computed, Scroll, signal, View } from "nsh";
 import { isAvailable } from "nsh/mobile";
-import { authState, deviceListStatus, dispatch, hapticSelection, refreshAccountDevices } from "../store";
+import { authState, deviceListStatus, hapticSelection, refreshAccountDevices } from "../store";
 import { ApprovalCard } from "../components/ApprovalCard";
 import type { pendingApprovals } from "../domain/attention";
 import { navigation, openChat } from "../navigation";
@@ -72,21 +73,11 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
           <Copy bold size={16}>暂时没有待处理的事</Copy>
           <Copy size={13} muted class="text-center">有操作需要你确认时，我会在这里等你。</Copy>
         </View> : memos().length ? <View class="pt-4">
-          <View class="px-4 pb-2 flex-row items-center justify-between">
+          <View class="px-5 pb-2 flex-row items-center justify-between">
             <Copy size={13} bold muted>我的备忘</Copy>
             <Copy size={12} muted>{memos().length} 条</Copy>
           </View>
-          {memos().map(note =>
-            <View class="px-4 py-3.5 border-t border-border flex-row items-start justify-between gap-3">
-              <View class="min-w-0 flex-1 gap-0.5">
-                <Copy size={14}>{note.text}</Copy>
-                <Copy size={12} muted>{note.source}</Copy>
-              </View>
-              <View role="button" focusable onPress={() => dispatch({ type: "forget_memory", memoryId: note.id })}
-                class="min-h-9 justify-center px-2">
-                <Copy size={12} class="text-obf-link">删除</Copy>
-              </View>
-            </View>)}
+          {memos().map(note => <MemoryRow item={note} inNow/>)}
         </View> : null}
       </View> : null}
 

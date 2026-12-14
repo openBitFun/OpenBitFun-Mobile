@@ -1,3 +1,4 @@
+import { MemoryRow } from "../components/MemoryRow";
 import { PendingLoginPanel } from "../components/PendingLoginPanel";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { accountSignIn } from "./accountSignIn";
@@ -423,28 +424,17 @@ export function SettingsMemoryScreen() {
       {!memories().length ? <View class="px-6 py-16 items-center gap-1.5">
         <Copy bold size={15}>还没有记忆</Copy>
         <Copy size={13} muted>在对话里让毕方记住你的习惯，或在下方直接添加。</Copy>
-      </View> : memories().map(mem =>
-        <View class="px-4 py-3.5 border-b border-border flex-row items-start gap-3">
-          <View class="min-w-0 flex-1 gap-1">
-            <Copy size={11} muted>{mem.scope} · {mem.source}</Copy>
-            <Copy size={14}>{mem.text}</Copy>
-          </View>
-          <View role="button" focusable accessibilityLabel={"忘掉：" + mem.text}
-            onPress={() => { hapticSelection(); dispatch({ type: "forget_memory", memoryId: mem.id }); }}
-            class="min-h-9 items-center justify-center px-2 active:opacity-60">
-            <Copy size={12} muted>删除</Copy>
-          </View>
-        </View>)}
+      </View> : memories().map(mem => <MemoryRow item={mem}/>)}
     </Scroll>
 
     <View class="border-t border-border px-4 py-2.5 flex-row items-center gap-2">
       <View class="min-w-0 flex-1">
-        <Input value={draft()} onChange={({ value }) => draft.set(value)} onSubmit={addMemory}
-          placeholder="添加各专题都可使用的记忆…" class="min-h-10 rounded-xl bg-secondary px-3.5 text-foreground"/>
+        <Input testID="memory-input" value={draft()} onChange={({ value }) => draft.set(value)} onSubmit={addMemory}
+          placeholder={scopeFilter() === "备忘" ? "写一条备忘…" : "添加记忆…"} class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
       </View>
       <View role="button" focusable disabled={!draft().trim()} onPress={addMemory}
-        class="h-10 items-center justify-center rounded-xl bg-primary px-4 disabled:opacity-40 active:opacity-85">
-        <Copy size={13} bold class="text-primary-foreground">记住</Copy>
+        class="min-h-11 items-center justify-center rounded-xl bg-primary px-4 disabled:opacity-40 active:opacity-85">
+        <Copy size={14} bold class="text-primary-foreground">记住</Copy>
       </View>
     </View>
   </View>;
