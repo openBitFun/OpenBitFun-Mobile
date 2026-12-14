@@ -23,7 +23,7 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
   };
   function update(text: string) {
     if (!current() || busy()) return;
-    previewEdits.set({ ...previewEdits(), [key]: { attempt: edit()?.attempt, body: text, status: unknown() ? "unknown" : "editing" } });
+    previewEdits.set({ ...previewEdits(), [key]: { threadId: draft.threadId, attempt: edit()?.attempt, body: text, status: unknown() ? "unknown" : "editing" } });
   }
   const enabled = () => current() && !busy() && !composing() && !!body().trim() && edit()?.status !== "submitted";
   async function send() {
@@ -35,14 +35,16 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
       });
       if (result.action !== "retry" || !enabled() || !unknown()) return;
     }
-    const attempt = { attempt: messageAttempt(body().trim(), edit()?.attempt), body: body(), status: "sending" as const };
+    const attempt = { threadId: draft.threadId, attempt: messageAttempt(body().trim(), edit()?.attempt), body: body(), status: "sending" as const };
     previewEdits.set({ ...previewEdits(), [key]: attempt });
     let submitted = false;
     try {
       await directTransport.send(draft.threadId, attempt.body.trim(), draft.replyToId, attempt.attempt.clientId);
       submitted = true;
     } catch {
-      // A lost acknowledgement doesn't establish whether delivery failed.
+      // The native event can arrive before the transport promise rejects.
+      submitted = appState().messages.some(m => m.conversationId === draft.threadId &&
+        m.authorId === "user" && m.clientMsgId === attempt.attempt.clientId && (m.deliveryStatus === "delivered" || m.deliveryStatus === "queued_offline"));
     }
     if (edit() !== attempt) return;
     previewEdits.set({ ...previewEdits(), [key]: { ...attempt, status: submitted ? "submitted" : "unknown" } });
@@ -70,7 +72,9 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
         {draft.login ? <Copy size={14} muted>@{draft.login}</Copy> : null}
       </View>
     </View>
-    {!current() ? <Copy size={14} class="px-5 pt-3 text-obf-warning-ink">账号或联系人已变更，请返回重新核对。</Copy>
+    {edit()?.status === "submitted" && current() ? <View role="button" focusable class="mx-5 min-h-11 justify-center" onPress={() => openChat(draft.threadId)}>
+      <Copy size={14} class="text-obf-link">已提交，查看会话 ›</Copy>
+    </View> : !current() ? <Copy size={14} class="px-5 pt-3 text-obf-warning-ink">账号或联系人已变更，请返回重新核对。</Copy>
       : unknown() ? <View role="button" focusable class="mx-5 min-h-11 justify-center" onPress={() => openChat(draft.threadId)}>
         <Copy size={14} class="text-obf-warning-ink">发送结果未知，前往会话核对 ›</Copy>
       </View> : null}

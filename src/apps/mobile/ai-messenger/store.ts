@@ -65,11 +65,11 @@ const readingArchive = chatReadingArchive(Storage, message => {
 
 export const directSendState = signal<Record<string, "sending" | "unknown" | "signedOut" | undefined>>({});
 type Attempt = { text: string; clientId: string };
-const directAttempts = new Map<string, Attempt>();
+const directAttempts = new Map<string, Attempt & { original: string }>();
 export function messageAttempt(text: string, previous?: Attempt): Attempt {
   return previous?.text === text ? previous : { text, clientId: "im-" + crypto.randomUUID() };
 }
-type PreviewEdit = { attempt?: Attempt; body: string; status: "editing" | "sending" | "unknown" | "submitted" };
+type PreviewEdit = { threadId?: string; attempt?: Attempt; body: string; status: "editing" | "sending" | "unknown" | "submitted" };
 export const previewEdits = signal<Record<string, PreviewEdit | undefined>>({});
 export const directTransport = { send: sendDirectImMessage };
 let chatSession = 0;
@@ -361,6 +361,18 @@ export function dispatch(action: Action) {
   if (next === previous) return;
   void archive.save(next, wardrobe());
   appState.set(next);
+  if (action.type === "receive_live_im_message" && action.isMine && action.deliveryStatus !== "failed") {
+    const attempt = directAttempts.get(action.threadId);
+    if (attempt && attempt.clientId === action.clientMsgId && attempt.text === action.body) {
+      settleDirectAttempt(action.threadId, attempt.original);
+    }
+    for (const [key, edit] of Object.entries(previewEdits())) {
+      if (edit?.status !== "unknown" || edit.attempt?.clientId !== action.clientMsgId ||
+          edit.attempt.text !== action.body || edit.threadId !== action.threadId) continue;
+      previewEdits.set({ ...previewEdits(), [key]: { ...edit,
+        status: edit.body.trim() === action.body ? "submitted" : "editing" } });
+    }
+  }
 }
 
 type MemoryChange = Extract<Action, { type: "add_memory" | "forget_memory" | "decide_memory_proposal" }>;
@@ -679,7 +691,13 @@ export async function sendDirectImMessage(
   }
   applyImMessage(res.message);
   if (res.message.deliveryStatus === "failed") throw new Error("Delivery failed");
-  if (res.notice) runtimeNotice.set(res.notice);
+  if (res.notice && !res.queuedOffline) runtimeNotice.set(res.notice);
+}
+
+function settleDirectAttempt(id: string, original: string) {
+  directAttempts.delete(id);
+  if (chatDrafts()[id] === original) chatDrafts.set({ ...chatDrafts(), [id]: "" });
+  directSendState.set({ ...directSendState(), [id]: undefined });
 }
 
 export async function submitDirectDraft(id: string) {
@@ -692,15 +710,12 @@ export async function submitDirectDraft(id: string) {
   }
   directSendState.set({ ...directSendState(), [id]: "sending" });
   try {
-    const attempt = messageAttempt(original.trim(), directAttempts.get(id));
+    const attempt = { ...messageAttempt(original.trim(), directAttempts.get(id)), original };
     directAttempts.set(id, attempt);
     await directTransport.send(id, attempt.text, undefined, attempt.clientId);
-    if (session !== chatSession) return;
-    directAttempts.delete(id);
-    if (chatDrafts()[id] === original) chatDrafts.set({ ...chatDrafts(), [id]: "" });
-    directSendState.set({ ...directSendState(), [id]: undefined });
+    if (session === chatSession && directAttempts.get(id)?.clientId === attempt.clientId) settleDirectAttempt(id, original);
   } catch {
-    if (session === chatSession) directSendState.set({ ...directSendState(), [id]: "unknown" });
+    if (session === chatSession && directAttempts.get(id)?.original === original) directSendState.set({ ...directSendState(), [id]: "unknown" });
   }
 }
 

@@ -481,3 +481,16 @@ test("a complete native list reconciles stale confirmed rows and preserves legac
   assert.deepEqual(listed.memories.map(item => item.id), ["legacy"]);
   assert.deepEqual(reduce(listed, { type: "sync_memories", memories: [] }).memories, []);
 });
+
+test("stale local states cannot downgrade a delivered direct message", () => {
+  const state = reduce(initialState(), { type: "upsert_live_im_thread", threadId: "lin",
+    peerUserId: "lin", peerLogin: "lin", peerDisplayName: "小林", unreadCount: 0, lastServerSeq: 0 });
+  const receipt = { type: "receive_live_im_message", threadId: "lin", messageId: "server", seq: 4,
+    clientMsgId: "stable", body: "周五见", deliveryStatus: "delivered", authorId: "user", isMine: true, createdAt: 10 } as const;
+  const delivered = reduce(state, receipt);
+  for (const deliveryStatus of ["queued_offline", "failed"] as const) {
+    assert.equal(reduce(delivered, { ...receipt, messageId: "local", seq: 0, deliveryStatus }), delivered);
+  }
+  assert.equal(reduce(delivered, { ...receipt, seq: 3 }), delivered);
+  assert.equal(reduce(delivered, { ...receipt, seq: 5, isMine: false, authorId: "lin" }), delivered);
+});

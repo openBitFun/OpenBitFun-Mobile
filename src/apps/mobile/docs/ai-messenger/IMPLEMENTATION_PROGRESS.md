@@ -201,3 +201,9 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 
 - Both send paths now supply a stable client message ID to the bridge on unchanged retries. Edited message bodies receive a fresh ID. Ordinary direct chat asks for confirmation after an unknown result and keeps the draft on cancellation.
 - Outbound tests passed on both simulators with transport assertions for preserved and replaced IDs. Quote, root checks, NSH check and build passed. This covers client behavior only. Live server deduplication and reconnect ordering need separate evidence.
+
+## Late message receipts · 2026-12-14
+
+- Reproduced a delivered message reverting to queued while its draft still invited a retry. The reducer and SQLite now preserve delivered state and server sequence. A matching queued or delivered record clears the uncertain send prompt and only clears an unchanged draft. The source suggestion reflects submission. Queue status stays on its message, without a second global error banner.
+- Receipt.ios.test.tsx exercises a delayed confirmation followed by stale queue data, a queue update with intervening edits, and a delayed preview confirmation. Passed on both simulators. [Before](review-v2/implementation-2026-12-14/receipt-before.jpg), [after](review-v2/implementation-2026-12-14/receipt-light.jpg), [queued with new draft](review-v2/implementation-2026-12-14/receipt-queue.jpg). 排队 and 回执 are test controls injecting reducer events. The native in-memory SQLite regression passed separately. No live relay or physical reconnect was exercised.
+- Outbound, Quote, Threads, NSH check/build, root checks (20 + 58 + 3) and color audits passed. Next verify account changes during sync and remove remaining ambiguous send states.

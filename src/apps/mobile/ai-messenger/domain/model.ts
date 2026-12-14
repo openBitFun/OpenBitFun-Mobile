@@ -1075,6 +1075,10 @@ export function reduce(state: State, action: Action): State {
         m => m.id === action.messageId || (action.clientMsgId && m.clientMsgId === action.clientMsgId)
       );
       if (existing) {
+        if (existing.conversationId !== action.threadId ||
+            existing.authorId !== (action.isMine ? "user" : action.authorId)) return state;
+        if (existing.deliveryStatus === "delivered" &&
+            (action.deliveryStatus !== "delivered" || action.seq <= (existing.serverSeq ?? 0))) return state;
         return {
           ...state,
           messages: state.messages.map(m =>
@@ -1082,7 +1086,7 @@ export function reduce(state: State, action: Action): State {
               ? {
                   ...m,
                   deliveryStatus: action.deliveryStatus,
-                  serverSeq: action.seq > 0 ? action.seq : m.serverSeq,
+                  serverSeq: Math.max(action.seq, m.serverSeq ?? 0),
                 }
               : m
           ),

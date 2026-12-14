@@ -542,8 +542,10 @@ impl LocalStore {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(client_msg_id) DO UPDATE SET
                message_id = excluded.message_id,
-               seq = CASE WHEN excluded.seq > 0 THEN excluded.seq ELSE im_messages.seq END,
-               delivery_status = excluded.delivery_status",
+               seq = MAX(im_messages.seq, excluded.seq),
+               delivery_status = excluded.delivery_status
+             WHERE im_messages.thread_id = excluded.thread_id
+               AND (im_messages.delivery_status != 'delivered' OR excluded.delivery_status = 'delivered')",
             params![
                 msg.client_msg_id,
                 msg.message_id,
@@ -654,4 +656,24 @@ impl LocalStore {
         }
         Ok(out)
     }
+}
+
+#[test]
+fn im_receipt_survives_a_stale_queue_record() -> Result<()> {
+    let store = LocalStore::open(":memory:")?;
+    let mut row = StoredImMessage {
+        message_id: "local".into(), thread_id: "peer".into(), seq: 0,
+        client_msg_id: "client".into(), sender_user_id: "me".into(),
+        body: "hello".into(), reply_to_id: None, created_at: 1,
+        delivery_status: "queued_offline".into(),
+    };
+    store.upsert_im_message(&row)?;
+    let queued = row.clone();
+    row.message_id = "server".into();
+    row.seq = 5;
+    row.delivery_status = "delivered".into();
+    store.reconcile_delivered_im_message(&row)?;
+    store.upsert_im_message(&queued)?;
+    assert_eq!(store.list_im_messages("peer")?, vec![row]);
+    Ok(())
 }

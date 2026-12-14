@@ -259,7 +259,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         {message.toolNote ? <Copy size={11} bold class="text-obf-link">{message.toolNote}</Copy> : null}
         {message.text ? <Copy class={mine ? "text-accent-foreground" : ""}>{message.text}</Copy>
           : message.streaming && !message.toolNote ? <Copy muted>正在回复…</Copy> : null}
-        {message.deliveryStatus === "queued_offline" ? <Copy size={10} class={mine ? "text-accent-foreground" : "text-obf-warning-ink"}>离线发件箱排队中</Copy> : null}
+        {message.deliveryStatus === "queued_offline" ? <Copy size={12} class={mine ? "text-accent-foreground" : "text-obf-warning-ink"}>待发送 · 重新连接后自动重试</Copy> : null}
         {mine && message.deliveryStatus === "failed" ? <Copy size={12} class="text-accent-foreground">发送失败</Copy> : null}
         {message.error ? <Copy size={12} class="text-obf-warning-ink">{message.turnId ? "上次回复已中断" : message.error}</Copy> : null}
       </View> : null}
