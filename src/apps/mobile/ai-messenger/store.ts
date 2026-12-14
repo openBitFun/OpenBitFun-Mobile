@@ -71,7 +71,7 @@ export function messageAttempt(text: string, previous?: Attempt): Attempt {
 }
 type PreviewEdit = { threadId?: string; attempt?: Attempt; body: string; status: "editing" | "sending" | "unknown" | "submitted" };
 export const previewEdits = signal<Record<string, PreviewEdit | undefined>>({});
-export const directTransport = { send: sendDirectImMessage };
+export const directTransport = { send: sendDirectImMessage, open: openImDirectThread, pull: pullImMessages, threads: syncImThreads };
 let chatSession = 0;
 function clearChatSession() {
   chatSession++;
@@ -640,10 +640,19 @@ function applyImMessage(msg: StoredImMessage) {
   });
 }
 
+function currentImSession() {
+  const session = chatSession;
+  const owner = authState().userId;
+  return () => session === chatSession && authState().signedIn && authState().userId === owner;
+}
+
 export async function syncLiveImState(): Promise<void> {
+  const current = currentImSession();
+  if (!current()) return;
   try {
-    const threads = await syncImThreads();
+    const threads = await directTransport.threads();
     for (const t of threads) {
+      if (!current()) return;
       dispatch({
         type: "upsert_live_im_thread",
         threadId: t.threadId,
@@ -653,8 +662,9 @@ export async function syncLiveImState(): Promise<void> {
         unreadCount: t.unreadCount,
         lastServerSeq: t.lastSeq,
       });
-      const msgs = await pullImMessages(t.threadId).catch(() => []);
-      for (const m of msgs) applyImMessage(m);
+      const msgs = await directTransport.pull(t.threadId).catch(() => []);
+      if (!current()) return;
+      for (const m of msgs) if (m.threadId === t.threadId) applyImMessage(m);
     }
   } catch {
     // Non-fatal if Relay IM extension is not yet deployed on target server.
@@ -662,7 +672,12 @@ export async function syncLiveImState(): Promise<void> {
 }
 
 export async function openDirectContact(peerHandle: string): Promise<StoredImThread> {
-  const thread = await openImDirectThread(peerHandle);
+  const current = currentImSession();
+  if (!current()) throw new Error("Not signed in");
+  const thread = await directTransport.open(peerHandle);
+  if (!current()) throw new Error("Account changed");
+  const msgs = await directTransport.pull(thread.threadId).catch(() => []);
+  if (!current()) throw new Error("Account changed");
   dispatch({
     type: "upsert_live_im_thread",
     threadId: thread.threadId,
@@ -672,8 +687,7 @@ export async function openDirectContact(peerHandle: string): Promise<StoredImThr
     unreadCount: thread.unreadCount,
     lastServerSeq: thread.lastSeq,
   });
-  const msgs = await pullImMessages(thread.threadId).catch(() => []);
-  for (const m of msgs) applyImMessage(m);
+  for (const m of msgs) if (m.threadId === thread.threadId) applyImMessage(m);
   return thread;
 }
 

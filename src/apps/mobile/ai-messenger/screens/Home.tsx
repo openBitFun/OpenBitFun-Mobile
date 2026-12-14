@@ -17,6 +17,11 @@ const TABS: readonly Tab[] = ["对话", "此刻", "我的"];
 export function Home() {
   const state = () => appState();
   const drawer = signal(false);
+  let drawerRevision = 0;
+  function closeDrawer() {
+    drawerRevision++;
+    drawer.set(false);
+  }
   const current = () => conversationById(state(), activeConversationId());
   const peer = () => tab() === "对话" && current()?.kind === "direct";
   const title = () => tab() === "对话" && current()?.kind !== "primary" ? current()?.title : "毕方";
@@ -121,10 +126,10 @@ export function Home() {
     </View>}
     </View>}
     </View>
-    <Sheet open={drawer()} side="left" accessibilityLabel="会话" onOpenChange={e => drawer.set(e.open)}
+    <Sheet open={drawer()} side="left" accessibilityLabel="会话" onOpenChange={e => e.open ? drawer.set(true) : closeDrawer()}
       popupClass="bg-muted" popupStyle={{ width: drawerWidth() }}
       backdropStyle={{ backgroundColor: "transparent" }}>
-      <TopicsScreen close={() => drawer.set(false)}/>
+      <TopicsScreen close={closeDrawer} revision={() => drawerRevision}/>
     </Sheet>
   </View>;
 }

@@ -5,10 +5,11 @@ import { navigation, openChat } from "../navigation";
 import type { Conversation } from "../domain/types";
 import { ControlIcon, Copy } from "../ui";
 
-export function TopicsScreen(p: { close: () => void }) {
+export function TopicsScreen(p: { close: () => void; revision: () => number }) {
   const creating = signal<"topic" | "direct" | null>(null);
   const newTitle = signal("");
   const contactHandle = signal("");
+  let lookup = 0;
   const contactBusy = signal(false);
   const contactNotice = signal<string | null>(null);
   const state = () => appState();
@@ -22,17 +23,21 @@ export function TopicsScreen(p: { close: () => void }) {
   async function addContact() {
     const handle = contactHandle().trim();
     if (!handle || contactBusy()) return;
+    const revision = p.revision();
+    const request = ++lookup;
+    const current = () => request === lookup && revision === p.revision() && creating() === "direct";
     contactBusy.set(true);
     contactNotice.set(null);
     try {
       const thread = await openDirectContact(handle);
+      if (!current()) return;
       hapticSelection();
       contactHandle.set("");
       select(thread.threadId);
-    } catch (error) {
-      contactNotice.set(String(error));
+    } catch {
+      if (current()) contactNotice.set("未能打开私聊，请核对账号或稍后重试。");
     } finally {
-      contactBusy.set(false);
+      if (request === lookup) contactBusy.set(false);
     }
   }
 
@@ -89,6 +94,8 @@ export function TopicsScreen(p: { close: () => void }) {
       <Button accessibilityLabel={action} expanded={adding} onPress={() => {
         Keyboard.dismiss();
         contactNotice.set(null);
+        lookup++;
+        contactBusy.set(false);
         creating.set(adding ? null : kind);
       }} class="min-h-11 px-3 flex-row gap-3 items-center active:opacity-60">
         <View class="w-6 items-center"><ControlIcon name={adding ? "close" : "plus"} size={18}/></View>
@@ -101,17 +108,24 @@ export function TopicsScreen(p: { close: () => void }) {
         : <View class="flex-row items-center gap-2">
           <Input testID={direct ? "im-contact-handle-input" : "topic-title"}
             value={direct ? contactHandle() : newTitle()}
-            onChange={({ value }) => (direct ? contactHandle : newTitle).set(value)}
+            onChange={({ value }) => {
+              if (!direct) return newTitle.set(value);
+              if (value === contactHandle()) return;
+              lookup++;
+              contactNotice.set(null);
+              contactBusy.set(false);
+              contactHandle.set(value);
+            }}
             onSubmit={() => direct ? void addContact() : createTopic()}
             placeholder={direct ? "账号或邮箱" : "专题名称"} class="min-w-0 flex-1 h-11 rounded-xl bg-background px-3 text-foreground"/>
           <Button testID={direct ? "im-contact-open-button" : "topic-create"}
             disabled={direct ? !contactHandle().trim() || contactBusy() : !newTitle().trim()}
             onPress={() => direct ? void addContact() : createTopic()}
             class="h-11 justify-center px-3 rounded-xl bg-primary disabled:opacity-40">
-            <Copy size={14} bold class="text-primary-foreground">{direct ? "发起" : "创建"}</Copy>
+            <Copy size={14} bold class="text-primary-foreground">{direct ? contactBusy() ? "查找中" : contactNotice() ? "重试" : "发起" : "创建"}</Copy>
           </Button>
         </View>}
-        {direct && contactNotice() ? <Copy size={12} class="text-obf-warning-ink">{contactNotice()}</Copy> : null}
+        {direct && contactNotice() ? <Copy size={14} class="text-obf-warning-ink">{contactNotice()}</Copy> : null}
       </View> : null}
     </View>;
   }
