@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createCleanState, latestMessages, reduce } from "./model.ts";
-import { taskRequest } from "./task-draft.ts";
+import { computerIssue, taskContext, taskRequest } from "./task-draft.ts";
 import { liveArchive } from "./personal-storage.ts";
 import { defaultWardrobe } from "./appearance.ts";
 
@@ -51,4 +51,23 @@ test("saving a proposal preserves its source and can only link it once", () => {
   assert.equal(saved.proposals[0].taskId, save.id);
   assert.equal(saved.messages.length, 1);
   assert.equal(reduce(saved, { ...action, id: "another" }), saved);
+});
+
+test("discussion carries the original goal without changing the selected computer or redirecting a missing topic", () => {
+  const base = reduce({ ...createCleanState(), devices: [device] }, { ...save, deviceId: device.id });
+  const state = reduce(base, { type: "add_instruction", authorId: "user", id: "extra", taskId: save.id, text: "先列风险", now: 105 });
+  const task = state.tasks[0];
+  assert.equal(computerIssue(state, device.id, "ready"), undefined);
+  assert.equal(computerIssue(state, device.id, "ready", true), "正在保存访问设置");
+  assert.equal(taskContext(state, task, "failed"), "工作电脑 · 连接状态待确认");
+  for (const update of [{ online: false }, { compatible: false }, { awarenessEnabled: false }, { presenceUnknown: true }]) {
+    const changed = { ...state, devices: [{ ...device, ...update }, { ...device, id: "other" }] };
+    assert.equal(taskRequest(changed, task), undefined);
+    assert.equal(taskRequest(changed, task, true), "项目\n核对进展\n先列风险");
+  }
+  assert.equal(taskRequest(state, { ...task, conversationId: "gone" }, true), undefined);
+  assert.equal(taskRequest({ ...state, conversations: [{ ...state.conversations[0], kind: "direct" }] }, task, true), undefined);
+  assert.equal(taskRequest(state, { ...task, status: "running" }, true), undefined);
+  assert.equal(task.deviceId, device.id);
+  assert.match(taskRequest(state, task)!, /仅使用电脑「工作电脑」/);
 });

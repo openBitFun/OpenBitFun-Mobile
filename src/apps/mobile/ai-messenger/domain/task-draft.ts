@@ -1,9 +1,24 @@
 import type { State, Task } from "./types.ts";
 
-export function taskContext(state: State, task: Task) {
-  if (task.requestedTarget === "mobile") return "此手机";
-  const device = state.devices.find(item => item.id === task.deviceId);
-  return device ? device.name + (device.online ? "" : " · 离线") : "原电脑不可用";
+type Directory = "loading" | "ready" | "failed";
+
+export function computerIssue(state: State, id: string | undefined, directory: Directory, saving = false) {
+  const device = state.devices.find(item => item.id === id);
+  if (saving) return "正在保存访问设置";
+  if (device?.awarenessEnabled === false) return "已暂停访问";
+  if (directory !== "ready" || device?.presenceUnknown) return "连接状态待确认";
+  if (!device) return "原电脑不可用";
+  if (device.compatible === false) return "电脑端需要更新";
+  if (!device.online) return "离线";
+}
+
+export function taskContext(state: State, task: Task, directory: Directory, saving = false) {
+  if (task.requestedTarget === "mobile") {
+    const source = state.conversations.find(c => c.id === task.conversationId && c.kind !== "direct");
+    return source?.title || "原对话不可用";
+  }
+  const name = state.devices.find(item => item.id === task.deviceId)?.name;
+  return [name, computerIssue(state, task.deviceId, directory, saving)].filter(Boolean).join(" · ");
 }
 
 /** Only compose user-visible text. Sending and permission decisions remain separate. */
@@ -19,8 +34,9 @@ export function goalText(state: State, task: Pick<Task, "conversationId" | "titl
   return lines.join("\n");
 }
 
-export function taskRequest(state: State, task: Task) {
-  const goal = goalText(state, task);
+export function taskRequest(state: State, task: Task, discussion = false) {
+  if (discussion && (task.status !== "draft" || task.requestedTarget !== "connected")) return;
+  const goal = goalText(state, discussion ? { ...task, requestedTarget: "mobile" } : task);
   if (!goal) return;
   const lines = [goal];
   for (const id of task.instructionIds) {

@@ -56,6 +56,26 @@ export const activeTab = signal<Tab>("对话");
 export const activeConversationId = signal<string>("primary");
 // Keep drafts in memory across navigation without writing unsent text to the archive.
 export const chatDrafts = signal<Record<string, string>>({});
+// Scope follows the entire unsent message in its own topic. Never persist unsent text.
+type DiscussionDraft = { before: string; prepared: string; previous?: DiscussionDraft };
+export const discussions = signal<Record<string, DiscussionDraft | undefined>>({});
+
+export function prepareDiscussion(id: string, text: string) {
+  const before = chatDrafts()[id] ?? "";
+  const prepared = before === text || before.endsWith("\n\n" + text) ? before : before ? before + "\n\n" + text : text;
+  const previous = discussions()[id];
+  if (previous && before === prepared) return;
+  discussions.set({ ...discussions(), [id]: { before, prepared, previous } });
+  chatDrafts.set({ ...chatDrafts(), [id]: prepared });
+}
+
+export function clearDiscussion(id: string, undo = false) {
+  const current = discussions()[id];
+  if (!current || (undo && chatDrafts()[id] !== current.prepared)) return;
+  discussions.set({ ...discussions(), [id]: undo ? current.previous : undefined });
+  if (undo) chatDrafts.set({ ...chatDrafts(), [id]: current.before });
+}
+
 export const chatReadingPositions = new Map<string, ChatReadingPosition>();
 const readingArchive = chatReadingArchive(Storage, message => {
   if (message) archiveNotice.set(message);
@@ -83,6 +103,7 @@ function clearChatSession() {
   recoveryFailed.set(null);
   directSendState.set({});
   chatDrafts.set({});
+  discussions.set({});
   chatReadingPositions.clear();
   readingArchive.clear();
   approvalFeedback.set({});
@@ -419,17 +440,17 @@ export async function changeMemory(action: MemoryChange): Promise<boolean> {
 
 const startingRequests = signal(0);
 
-export async function sendToBifang(conversationId: string, text: string): Promise<void> {
+export async function sendToBifang(conversationId: string, text: string, discussionOnly = false): Promise<void> {
   const cfg = modelConfig();
   const model = cfg.mode === "managed" ? "托管模型" : cfg.model;
   const previous = appState();
-  dispatch({ type: "send_message", conversationId, authorId: "user", text, now: Date.now() });
+  dispatch({ type: "send_message", conversationId, authorId: "user", text, discussionOnly, now: Date.now() });
   const request = appState().messages.at(-1);
   if (!request || previous === appState() || request.conversationId !== conversationId || request.authorId !== "user") return;
   let result;
   startingRequests.set(startingRequests() + 1);
   try {
-    result = await sendAgentMessage(conversationId, text);
+    result = await sendAgentMessage(conversationId, text, discussionOnly);
   } catch {
     dispatch({ type: "request_start_failed", conversationId, requestId: request.id, model });
     return;

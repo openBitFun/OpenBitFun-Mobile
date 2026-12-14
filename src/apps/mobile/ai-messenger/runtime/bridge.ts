@@ -396,8 +396,8 @@ export async function testModelConnection(): Promise<ConnectionCheckResponse> {
   return JSON.parse(raw) as ConnectionCheckResponse;
 }
 
-export async function sendAgentMessage(conversationId: string, text: string): Promise<SendMessageResult> {
-  const raw = await Agent.sendMessage(conversationId, text);
+export async function sendAgentMessage(conversationId: string, text: string, discussionOnly = false): Promise<SendMessageResult> {
+  const raw = discussionOnly ? await Agent.discussMessage(conversationId, text) : await Agent.sendMessage(conversationId, text);
   return JSON.parse(raw) as SendMessageResult;
 }
 

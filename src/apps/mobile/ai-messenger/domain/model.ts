@@ -16,7 +16,7 @@ export type Action =
   | OutingAction
   | { type: "consult_work"; text?: string; sourceMessageId?: string; conversationId?: string; now: number }
   | { type: "send_work_reply"; summaryId: string; body: string; expectedSuggestion: string; threadRevision: number; now: number }
-  | { type: "send_message"; conversationId: string; authorId: string; text: string; now: number }
+  | { type: "send_message"; discussionOnly?: boolean; conversationId: string; authorId: string; text: string; now: number }
   | { type: "create_topic"; id: string; title: string; now: number }
   | { type: "propose_task"; id: string; conversationId: string; title: string; objective: string;
       suggestedTarget: ExecutionTarget; deviceId?: string; sessionId?: string;
@@ -138,7 +138,7 @@ function postMessage(
   text: string,
   now: number,
   kind: Message["kind"],
-  refs: Pick<Message, "proposalId" | "taskId" | "artifactId" | "sessionId" | "outingId" | "sourceMessageId" | "replyToId"> = {},
+  refs: Pick<Message, "discussionOnly" | "proposalId" | "taskId" | "artifactId" | "sessionId" | "outingId" | "sourceMessageId" | "replyToId"> = {},
   unread = true,
   messageId?: string
 ): State {
@@ -211,12 +211,12 @@ function createConnectedApproval(state: State, task: Task, approvalId: string,
   return recordActivity(next, updatedTask, "approval_required", `等待授权：${detail.resource}`, now);
 }
 
-function sendText(state: State, conversationId: string, authorId: string, body: string, now: number, outingId?: string): State {
+function sendText(state: State, conversationId: string, authorId: string, body: string, now: number, outingId?: string, discussionOnly?: boolean): State {
   const text = body.trim();
   const conversation = findConversation(state, conversationId);
   if (!text || !conversation) return state;
   if (conversation.kind === "direct" && !conversation.participantIds.includes(authorId)) return state;
-  return postMessage(state, conversationId, authorId, text, now, "text", outingId ? { outingId } : {}, authorId !== "user");
+  return postMessage(state, conversationId, authorId, text, now, "text", outingId ? { outingId } : discussionOnly ? { discussionOnly } : {}, authorId !== "user");
 }
 
 // Add the new example to a first launch or a persisted pre-example snapshot.
@@ -269,7 +269,7 @@ export function reduce(state: State, action: Action): State {
     case "close_outing":
       return reduceOuting(state, action, sendText);
     case "send_message":
-      return sendText(state, action.conversationId, action.authorId, action.text, action.now);
+      return sendText(state, action.conversationId, action.authorId, action.text, action.now, undefined, action.discussionOnly);
     case "mark_read":
       return { ...state, conversations: state.conversations.map(item =>
         item.id === action.conversationId ? {

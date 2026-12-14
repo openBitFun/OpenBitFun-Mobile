@@ -123,6 +123,7 @@ export interface Message {
   sessionId?: string;
   turnId?: string;
   streaming?: boolean;
+  discussionOnly?: boolean;
   replyFailure?: "start" | "failed" | "unknown";
   requestModel?: string;
   toolNote?: string;

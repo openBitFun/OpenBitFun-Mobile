@@ -10,6 +10,7 @@ type MessageComposerProps = {
   onChange: (value: string) => void;
   onSend: () => void;
   sending?: boolean;
+  expandedDraft?: boolean;
   onStop?: () => void;
 };
 
@@ -19,13 +20,13 @@ export function MessageComposer(p: MessageComposerProps) {
   // UIKit delivers the final edit before ending composition. Keep marked
   // text out of the conversation draft until that last edit has arrived.
   let pendingEdit: string | undefined;
-  const inputHeight = () => Math.min(116, Math.max(40, inputContentHeight()));
+  const inputHeight = () => Math.min(p.expandedDraft ? 142 : 116, Math.max(40, inputContentHeight()));
 
   function submit() {
     if (!p.sending && !composing() && !p.onStop && p.value.trim()) p.onSend();
   }
 
-  return <View class="min-h-12 max-h-[124px] flex-row items-end rounded-[24px] border border-border bg-background px-0.5 py-1"
+  return <View class="min-h-12 flex-row items-end rounded-[24px] border border-border bg-background px-0.5 py-1"
     style={{ glassEffect: "regular", overflow: "hidden" }}>
     {p.leadingAction ?? <View class="w-4"/>}
     <Input testID={p.inputID} value={p.value}
@@ -44,7 +45,7 @@ export function MessageComposer(p: MessageComposerProps) {
       onContentSizeChange={({ size }) => inputContentHeight.set(size.height)}
       accessibilityLabel={"发消息给" + p.recipient}
       placeholder="发消息" class="min-w-0 flex-1 text-foreground"
-      style={{ fontSize: 16, lineHeight: 22, height: inputHeight(), maxHeight: 116, textAlignVertical: "top", paddingTop: 9 }}/>
+      style={{ fontSize: 16, lineHeight: 22, height: inputHeight(), textAlignVertical: "top", paddingTop: 9 }}/>
     {p.onStop || p.value.trim() ? <Button
       accessibilityLabel={p.onStop ? "停止生成" : "发给" + p.recipient}
       disabled={!p.onStop && (p.sending || composing())}

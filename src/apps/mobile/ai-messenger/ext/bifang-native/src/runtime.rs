@@ -311,19 +311,29 @@ impl BifangRuntime {
     }
 
     fn open_agent(&self, conversation_id: &str) -> Result<(Agent, TurnLookup)> {
-        let memories = self.store.list_memories(Some(conversation_id))?;
-        let instructions = build_bifang_instructions(&memories);
-        let mut builder = if let Some(factory) = &self.override_provider {
-            AgentBuilder::from_provider(BoxedProvider(factory()))
+        self.agent_for_turn(conversation_id, false)
+    }
+
+    fn agent_for_turn(&self, conversation_id: &str, discussion: bool) -> Result<(Agent, TurnLookup)> {
+        let provider: Box<dyn ModelProvider> = if let Some(factory) = &self.override_provider {
+            factory()
         } else {
             let settings = self.store.load_model_settings()?;
-            let ai_config = settings.build_ai_config(self.secrets.as_ref())?;
+            let config = settings.build_ai_config(self.secrets.as_ref())?;
             match settings.mode {
-                ModelMode::Byo => AgentBuilder::new(ai_config),
-                ModelMode::Managed => AgentBuilder::from_provider(ManagedModelProvider::new(ai_config)),
+                ModelMode::Byo => Box::new(AIClient::new(config)),
+                ModelMode::Managed => Box::new(ManagedModelProvider::new(config)),
             }
         };
-        builder = builder.instructions(instructions);
+        if discussion {
+            let agent = AgentBuilder::from_provider(DiscussionProvider(provider))
+                .instructions("你是毕方。这一轮只讨论，结合当前对话和用户给出的要求，先给出有用的分析或建议，明确哪些信息还待核实。不要使用工具、执行操作或假定电脑上的最新进展。用用户的语言简洁回答。")
+                .open(&self.workspace_root, &self.data_root)?;
+            return Ok((agent, TurnLookup::default()));
+        }
+        let memories = self.store.list_memories(Some(conversation_id))?;
+        let instructions = build_bifang_instructions(&memories);
+        let mut builder = AgentBuilder::from_provider(BoxedProvider(provider)).instructions(instructions);
         let lookup = TurnLookup::default();
         let env = ToolEnv {
             lookup: lookup.clone(),
@@ -368,11 +378,20 @@ impl BifangRuntime {
         conversation_id: String,
         prompt: String,
     ) -> Result<SendMessageResult> {
+        self.start_message(conversation_id, prompt, false).await
+    }
+
+    pub async fn start_message(
+        self: &Arc<Self>,
+        conversation_id: String,
+        prompt: String,
+        discussion: bool,
+    ) -> Result<SendMessageResult> {
         let prompt = prompt.trim().to_string();
         ensure!(!prompt.is_empty(), "消息内容不能为空");
         ensure!(!conversation_id.trim().is_empty(), "会话 ID 不能为空");
 
-        let (agent, lookup) = self.open_agent(&conversation_id)?;
+        let (agent, lookup) = self.agent_for_turn(&conversation_id, discussion)?;
         let session = self.open_or_create_session(&agent, &conversation_id).await?;
         let cancel = CancellationToken::new();
         let handle = session.start_turn(prompt, cancel.clone()).await;
@@ -1013,10 +1032,37 @@ fn describe_approval_request(
     Ok((operation, resource, purpose, preview, host_decision))
 }
 
+// The SDK advertises a built-in Read even on an agent with no registered tools.
+// Keep discussion text-only at the provider boundary, including unexpected stream deltas.
+struct DiscussionProvider(Box<dyn ModelProvider>);
+
+#[async_trait::async_trait]
+impl ModelProvider for DiscussionProvider {
+    fn model_id(&self) -> &str { self.0.model_id() }
+
+    fn stream_idle_timeout(&self) -> Option<Duration> { self.0.stream_idle_timeout() }
+
+    async fn stream(
+        &self,
+        messages: Vec<obf_agent_core::Message>,
+        _tools: Vec<obf_agent_core::ToolDefinition>,
+    ) -> Result<obf_agent_core::ModelStream> {
+        use futures::TryStreamExt;
+        let mut response = self.0.stream(messages, Vec::new()).await?;
+        response.stream = Box::pin(response.stream.and_then(|delta| async move {
+            ensure!(delta.tool_call.is_none(), "本次仅讨论，无法使用工具");
+            Ok(delta)
+        }));
+        Ok(response)
+    }
+}
+
 struct BoxedProvider(Box<dyn ModelProvider>);
 
 #[async_trait::async_trait]
 impl ModelProvider for BoxedProvider {
+    fn stream_idle_timeout(&self) -> Option<Duration> { self.0.stream_idle_timeout() }
+
     fn model_id(&self) -> &str {
         self.0.model_id()
     }
@@ -1053,6 +1099,63 @@ mod tests {
         drop(rx);
         assert!(runtime.decide_approval("choice", "approve").await.is_err());
         assert_eq!(runtime.events.latest_seq(), start);
+    }
+
+    struct DiscussionProbe(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl ModelProvider for DiscussionProbe {
+        fn model_id(&self) -> &str { "discussion-test" }
+        async fn stream(&self, messages: Vec<ModelMessage>, tools: Vec<ToolDefinition>) -> Result<ModelStream> {
+            let step = self.0.fetch_add(1, Ordering::SeqCst);
+            if step == 1 {
+                assert!(tools.is_empty());
+                assert!(messages.iter().any(|m| m.content.as_deref() == Some("已有的发布计划")));
+            } else {
+                assert!(tools.iter().any(|t| t.name == "remote_list_sessions"));
+            }
+            Ok(ModelStream::new(futures::stream::iter([Ok(UnifiedResponse {
+                text: Some("讨论上线风险".into()), finish_reason: Some("stop".into()), ..Default::default()
+            })])))
+        }
+    }
+
+    #[tokio::test]
+    async fn discussion_reuses_history_and_excludes_all_tools_for_one_turn_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let steps = Arc::new(AtomicUsize::new(0));
+        let calls = steps.clone();
+        let rt = Arc::new(BifangRuntime::open(dir.path()).unwrap()
+            .with_override_provider(move || Box::new(DiscussionProbe(calls.clone()))));
+        let mut seq = 0;
+        for (prompt, discussion) in [("已有的发布计划", false), ("先讨论", true), ("继续", false)] {
+            rt.start_message("topic".into(), prompt.into(), discussion).await.unwrap();
+            let mut done = false;
+            for _ in 0..20 {
+                for e in rt.next_events(seq, 100).await {
+                    seq = e.seq;
+                    match e.event {
+                        NativeEvent::TurnFinished { status, .. } => {
+                            assert_eq!(status, "completed");
+                            done = true;
+                        }
+                        NativeEvent::ApprovalRequested { .. } | NativeEvent::ToolStarted { .. } => panic!(),
+                        _ => {}
+                    }
+                }
+                if done { break; }
+            }
+            assert!(done);
+        }
+        assert_eq!(steps.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn discussion_rejects_an_unexpected_tool_delta_before_dispatch() {
+        use futures::StreamExt;
+        let provider = DiscussionProvider(Box::new(LookupThenApprove(AtomicUsize::new(0))));
+        let mut response = provider.stream(Vec::new(), Vec::new()).await.unwrap();
+        assert!(response.stream.next().await.unwrap().is_err());
     }
 
     struct ScriptedStreamingProvider {

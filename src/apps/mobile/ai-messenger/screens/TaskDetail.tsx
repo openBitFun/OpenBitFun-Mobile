@@ -1,8 +1,8 @@
 import { Keyboard, keyboardFrame, Scroll, signal, View } from "nsh";
-import { appState, chatDrafts, dispatch, hapticSelection } from "../store";
+import { accessState, deviceListStatus, discussions, prepareDiscussion, appState, chatDrafts, dispatch, hapticSelection } from "../store";
 import { navigation, openChat } from "../navigation";
 import { conversationById, taskById } from "../domain/model";
-import { taskContext, taskRequest } from "../domain/task-draft";
+import { computerIssue, taskContext, taskRequest } from "../domain/task-draft";
 import { TaskStatusBadge } from "../components/TaskStatusBadge";
 import { Action, Copy, FormField, PageHeader } from "../ui";
 
@@ -17,15 +17,28 @@ export function TaskDetail(p: { id: string }) {
   const isDraft = () => current().status === "draft";
   const archived = () => current().archivedAt !== undefined;
   const existing = () => chatDrafts()[current().conversationId] ?? "";
-  const request = () => taskRequest(appState(), current());
+  const saving = () => !!current().deviceId && accessState(current().deviceId!)?.saving;
+  const discussion = () => isDraft() && current().requestedTarget === "connected" &&
+    (!!computerIssue(appState(), current().deviceId, deviceListStatus(), saving()) || !!discussions()[current().conversationId]);
+  const request = () => taskRequest(appState(), current(), discussion());
   const alreadyIncluded = () => !!request() && (existing() === request() || existing().endsWith("\n\n" + request()));
   const append = () => !!existing() && !alreadyIncluded();
+  function guidance() {
+    if (!request()) return "原对话不可用，草稿仍保留在本机。";
+    if (discussion()) {
+      if (alreadyIncluded()) return "内容已在输入框里，本次只讨论。";
+      return append() ? "追加到原草稿，整条消息仅用于讨论。" : "保留原电脑选择，先用已有信息讨论。";
+    }
+    if (alreadyIncluded()) return "这份内容已经在对话输入框里。";
+    return append() ? "原对话有未发送的内容，可以追加后一起检查。" : "回到对话后，由你确认发送。";
+  }
 
   function prepare() {
     const text = request();
     if (!text || addition().trim() || !isDraft()) return;
     const id = current().conversationId;
-    if (!alreadyIncluded()) chatDrafts.set({ ...chatDrafts(), [id]: append() ? existing() + "\n\n" + text : text });
+    if (discussion()) prepareDiscussion(id, text);
+    else if (!alreadyIncluded()) chatDrafts.set({ ...chatDrafts(), [id]: append() ? existing() + "\n\n" + text : text });
     Keyboard.dismiss();
     openChat(id);
   }
@@ -59,26 +72,22 @@ export function TaskDetail(p: { id: string }) {
         <View class="border-t border-border pt-4 gap-2">
           <Copy muted size={13}>来源对话</Copy>
           <Copy bold>{sourceAvailable() ? thread()?.title : "原对话不可用"}</Copy>
-          {current().requestedTarget === "connected" ? <Copy size={14}>关联电脑 · {taskContext(appState(), current())}</Copy> : null}
+          {current().requestedTarget === "connected" ? <Copy size={14}>关联电脑 · {taskContext(appState(), current(), deviceListStatus(), saving())}</Copy> : null}
         </View>
         {isDraft() && !archived() ? <View class="gap-2">
           <FormField testID="task-addition" label="补充要求" value={addition()} onChange={value => addition.set(value)}
             placeholder="例如，优先列出需要我决定的事"/>
         </View> : null}
-        {isDraft() ? <View class="gap-3">
-          <Copy size={14} muted>{!request() ? "请先检查来源对话和关联电脑。"
-            : alreadyIncluded() ? "这份内容已经在对话输入框里。"
-            : append() ? "原对话有未发送的内容。你可以把任务追加到末尾，一起检查后再发送。"
-            : "先在对话里检查内容，点发送后毕方才会收到。"}</Copy>
-        </View> : <View class="gap-3">
+        {!isDraft() ? <View class="gap-3">
           <Copy size={14} muted>旧版任务保留在本机。请回到原对话核对实际进展和授权。</Copy>
           {artifact() ? <Action title="查看历史文档" onPress={() => navigation.push({ name: "artifact", id: artifact()!.id })}/> : null}
-        </View>}
-        {sourceAvailable() && (!isDraft() || !!existing() || !request()) ? <Action title="回到原对话" variant="quiet" onPress={() => openChat(current().conversationId)}/> : null}
+        </View> : null}
+        {sourceAvailable() && (!isDraft() || (!!existing() && !alreadyIncluded())) ? <Action title="回到原对话" variant="quiet" onPress={() => openChat(current().conversationId)}/> : null}
       </Scroll>
-      {isDraft() ? <View class="px-5 py-3">
+      {isDraft() ? <View class="px-5 py-3 gap-2">
+        {!addition().trim() ? <Copy size={13} muted>{guidance()}</Copy> : null}
         {addition().trim() ? <Action title="加入草稿" testID="task-add" variant="primary" onPress={add}/>
-          : <Action testID="task-prepare" title={alreadyIncluded() ? "查看对话草稿" : append() ? "追加到对话草稿" : "带到对话"}
+          : <Action testID="task-prepare" title={alreadyIncluded() ? "查看对话草稿" : discussion() ? "先和毕方讨论" : append() ? "追加到对话草稿" : "带到对话"}
               variant="primary" disabled={!request()} onPress={prepare}/>}
       </View> : null}
     </View> : null}

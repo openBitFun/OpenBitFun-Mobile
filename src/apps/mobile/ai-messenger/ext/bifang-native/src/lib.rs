@@ -210,6 +210,23 @@ impl Agent {
         }
     }
 
+    /// Start a single text-only reply in the original conversation.
+    pub async fn discuss_message(conversation_id: String, text: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (conversation_id, text);
+            Err("web_unsupported".to_string())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let result = rt.start_message(conversation_id, text, true).await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&result).map_err(|e| e.to_string())
+            }).await
+        }
+    }
+
     /// Requests cancellation of an active streaming turn.
     pub async fn cancel_turn(turn_id: String) -> Result<bool, String> {
         #[cfg(target_arch = "wasm32")]

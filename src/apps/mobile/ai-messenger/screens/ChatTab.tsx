@@ -2,7 +2,7 @@ import { recoveryApproval } from "../domain/recovery";
 import { RecoveryCard } from "../components/RecoveryCard";
 import { computed, effect, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
-import { previewEdits, activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
+import { discussions, prepareDiscussion, clearDiscussion, previewEdits, activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -97,7 +97,10 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
 
   function editDraft(value: string) {
     chatDrafts.set({ ...chatDrafts(), [conversation().id]: value });
-    if (!value.trim()) blockedDraft.set(null);
+    if (!value.trim()) {
+      blockedDraft.set(null);
+      clearDiscussion(conversation().id);
+    }
   }
 
   async function send() {
@@ -127,8 +130,9 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       return;
     }
 
+    const discussionOnly = !!discussions()[id];
     editDraft("");
-    void sendToBifang(id, text);
+    void sendToBifang(id, text, discussionOnly);
   }
 
   function replyRecovery(message: Message) {
@@ -148,7 +152,8 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           onPress={() => {
             if (included() || message.conversationId !== threadId()) return;
             hapticSelection();
-            editDraft(draft() ? draft() + "\n\n" + prompt : prompt);
+            if (source?.discussionOnly) prepareDiscussion(message.conversationId, prompt);
+            else editDraft(draft() ? draft() + "\n\n" + prompt : prompt);
           }}>
           <Copy size={14} bold muted={included()} class={included() ? "" : "text-obf-link"}>
             {included() ? "已放入草稿" : draft() ? "追加到草稿" : "重新编辑"}
@@ -263,6 +268,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     const memoSaved = () => p.state.memories.some(m => m.id === "memo-" + message.id);
     const proposal = () => p.state.proposals.find(t => t.id === "proposal-from-" + message.id);
     return <View class={mine ? "items-end gap-1" : "items-start gap-1"}>
+      {message.discussionOnly ? <Copy muted size={12}>仅讨论</Copy> : null}
       {!message.replyFailure || message.text ? <View role={hasActions ? "button" : undefined} focusable={hasActions}
         testID={hasActions ? "message-actions-" + message.id : undefined}
         onPress={hasActions ? () => toggleMessage(message.id) : undefined}
@@ -440,7 +446,13 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         <Copy size={13} muted>{status() === "sending" ? "正在发送…" : status() === "signedOut"
           ? "请先登录，消息尚未发送。" : "未能确认发送结果，请先核对会话，避免重复发送。"}</Copy>
       </View> : null}
-      <MessageComposer sending={status() === "sending"} inputID="chat-message-input" value={chatDrafts()[id] ?? ""} recipient={direct() ? conversation().title : "毕方"}
+      {!direct() && discussions()[id] ? <View class="px-2 min-h-11 flex-row items-center gap-2">
+        <View class="min-w-0 flex-1"><Copy size={13} muted>本次仅讨论，不访问电脑或执行操作</Copy></View>
+        {discussions()[id]?.prepared === chatDrafts()[id] ? <Button testID="discussion-undo"
+          class="min-h-11 min-w-11 items-center justify-center active:opacity-60"
+          onPress={() => clearDiscussion(id, true)}><Copy size={14} class="text-obf-link">撤销</Copy></Button> : null}
+      </View> : null}
+      <MessageComposer expandedDraft={!!discussions()[id] && !keyboardFrame().height} sending={status() === "sending"} inputID="chat-message-input" value={chatDrafts()[id] ?? ""} recipient={direct() ? conversation().title : "毕方"}
         onChange={value => { if (threadId() === id) editDraft(value); }}
         onSend={() => { if (threadId() === id) send(); }} onStop={isStreamingHere() ? () => void cancelBifangTurn() : undefined}
         leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="委托毕方"
