@@ -33,7 +33,7 @@ The ongoing goal includes the [Agent Native page decisions and acceptance criter
 ## Current priorities
 
 1. P0 · Keep permission and delivery states consistent with actual actions. Verify the live desktop receipt and the schedule / cancel loop for local reminders. No connected desktop action has been exercised.
-2. P1 · Keep 此刻 current while it stays open. Show reminder read failures without presenting an empty inbox or stale instructions. Verify cancellation and return from system settings.
+2. P1 · Verify native notification timing, return from system settings and delayed cancellation. Check a denied notification permission with previously scheduled reminders.
 3. P1 · Improve source clarity and recovery. Show a verified work title when available. Keep precise scope visible for a write. Do not infer the target from adjacent messages.
 4. P1 · Check real keyboard candidate selection and continuity after authentication. Standard text and narrow-screen dark mode are the regular visual checks. Use increased text size for targeted overflow checks.
 
@@ -53,7 +53,7 @@ The ongoing goal includes the [Agent Native page decisions and acceptance criter
 
 ## Next iteration
 
-Verify in-place reminder updates after confirmation, cancellation and temporary read errors. Live hosted access, real device delivery and connected desktop approvals remain unverified.
+Verify the native notification lifecycle and improve desktop source clarity during interrupted work. Live hosted access, real device delivery and connected desktop approvals remain unverified.
 
 ## Production onboarding and model selection · 2026-12-12
 
@@ -256,3 +256,8 @@ Verify in-place reminder updates after confirmation, cancellation and temporary 
 - 清除本机对话记录 explains loss of unsynced drafts, tasks and local results. It keeps appearance, memory, device state and message sequence. Guard against interrupting active requests, pending decisions, in-progress sends, memory writes and visible recovery. This action does not clear model history or remote records.
 - [Before](review-v2/implementation-2026-12-14/notifications-before.jpg), [after](review-v2/implementation-2026-12-14/notifications-light.jpg), [SE dark](review-v2/implementation-2026-12-14/notifications-dark.jpg), [confirmation](review-v2/implementation-2026-12-14/notifications-confirm-light.jpg), [SE confirmation](review-v2/implementation-2026-12-14/notifications-confirm-dark.jpg). Both simulators reported 尚未申请 via the native settings API. Tested cancel and a fixture with pending recovery. No user records deleted. Data retention tested in domain code. Denied, authorized and notification delivery remain unverified.
 - Notifications passed on both simulators. App, Now, Recovery and ModelFailure passed on standard iOS. 26 native, 20 design, 63 domain, 3 theme/contract, color audit and NSH check/build passed.
+
+## Live reminders in 此刻 · 2026-12-14
+
+- The native reminder tool finishing invalidates the open feed. Re-read system requests even on failure. An approval alone never inserts a reminder. On read failure the previous items and empty-state reassurance are suppressed. A retry restores the current list. Cancellation always re-reads it.
+- Reminder.ios.test.tsx reproduced a contradictory error and empty state before the fix. With an isolated reminder source and revision trigger, verified failure → retry → empty → new reminder without switching tabs → failed cancellation → retry → empty on [standard iOS](review-v2/implementation-2026-12-14/reminder-light.jpg) and [dark SE](review-v2/implementation-2026-12-14/reminder-dark.jpg). The test does not deliver a notification or drive a live model. Now, Notifications, Decision, root checks and NSH check/build passed.

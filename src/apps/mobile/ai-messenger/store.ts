@@ -105,6 +105,7 @@ export const activeTurnConversationId = signal<string | null>(null);
 export const runtimeNotice = signal<string | null>(null);
 export const recovering = signal<RecoveryItem | null>(null);
 export const recoveryFailed = signal<RecoveryItem | null>(null);
+export const reminderRevision = signal(0);
 export const recoveryItems = signal<RecoveryItem[]>([]);
 const wardrobe = signal(defaultWardrobe);
 export const bifangColor = () => wardrobe().color;
@@ -187,6 +188,7 @@ function handleNativeEvent(ev: NativeEvent) {
       return;
     }
     case "tool_finished": {
+      if (ev.tool_name === "schedule_reminder") reminderRevision.set(reminderRevision() + 1);
       const msgId = turnMessages.get(ev.turn_id);
       if (msgId) dispatch({ type: "stream_tool_note", messageId: msgId, note: undefined });
       return;
