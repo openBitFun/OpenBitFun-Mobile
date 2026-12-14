@@ -7,7 +7,7 @@ import { BifangAvatar } from "../components/BifangCompanion";
 import { ControlIcon, Copy, ListRow } from "../ui";
 import type { State } from "../domain/types";
 
-export function MeTab(p: { state: State }) {
+export function MeTab(p: { state: State; topInset?: number; bottomInset?: number }) {
   const auth = () => authState();
   const cfg = () => modelConfig();
   const coat = () => BIFANG_COLORS.find(c => c.key === bifangColor()) ?? BIFANG_COLORS[0];
@@ -18,7 +18,8 @@ export function MeTab(p: { state: State }) {
   };
 
   return <View class="flex-1 bg-background">
-    <Scroll class="flex-1" contentClass={isAvailable ? "px-4 pt-4 pb-24 gap-4" : "px-4 pt-4 pb-10 gap-4"}>
+    <Scroll class="flex-1" contentClass="px-4 gap-4"
+      contentStyle={{ paddingTop: (p.topInset ?? 0) + 12, paddingBottom: (p.bottomInset ?? 0) + (isAvailable ? 28 : 20) }}>
       {/* User identity card */}
       <View class="rounded-3xl border border-border bg-card p-4 flex-row items-center justify-between gap-3">
         <View class="flex-row items-center gap-3.5 min-w-0 flex-1">

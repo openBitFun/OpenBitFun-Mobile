@@ -1,5 +1,5 @@
 import { TopicsScreen } from "./Topics";
-import { computed, createAnimatedValue, effect, Keyboard, keyboardFrame, reduceMotion, safeArea, signal, View, windowSize } from "nsh";
+import { computed, createAnimatedValue, effect, Keyboard, keyboardFrame, platform, reduceMotion, safeArea, signal, View, windowSize } from "nsh";
 import { Button, Sheet } from "nsh/base";
 import { isAvailable, TabBar } from "nsh/mobile";
 import { activeConversationId, activeTab, activeTurnFor, appState, hapticSelection, type Tab } from "../store";
@@ -65,8 +65,11 @@ export function Home() {
   }
 
   const drawerWidth = () => Math.min(360, Math.round(windowSize().width * 0.79));
-  const headerHeight = signal(78);
+  const headerHeight = signal(52);
   const tabBarHeight = signal(80);
+  const glassChrome = platform.os === "ios";
+  const floatingPillClass = glassChrome ? "" : "bg-card border border-border";
+  const floatingGlassStyle = glassChrome ? { glassEffect: "regular" as const } : undefined;
   effect(() => {
     const next = approvals()[0]?.liveApproval.expiresAt;
     if (!next) return;
@@ -79,47 +82,49 @@ export function Home() {
       borderRadius: drawer() ? 28 : 0, transitionProperty: "transform, border-radius",
       transitionDuration: reduceMotion() ? 0 : 240, transitionTimingFunction: "ease-out",
     }}>
-    <View class="flex-1" style={{ transform: [{ translateX: tabOffset }],
-      paddingTop: tab() === "对话" ? 0 : safeArea().top + headerHeight(),
-      paddingBottom: tab() === "对话" || keyboardFrame().height ? 0 : tabBarHeight(),
-    }}>
+    <View class="flex-1" style={{ transform: [{ translateX: tabOffset }] }}>
       {tab() === "对话" ? <ChatTab clock={attentionClock()} headerHeight={headerHeight()} tabBarHeight={tabBarHeight()} state={state()}/> : null}
-      {tab() === "此刻" ? <NowTab approvals={approvals()} clock={attentionClock()} state={state()}/> : null}
-      {tab() === "我的" ? <MeTab state={state()}/> : null}
+      {tab() === "此刻" ? <NowTab approvals={approvals()} clock={attentionClock()} state={state()} topInset={safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
+      {tab() === "我的" ? <MeTab state={state()} topInset={safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
     </View>
-    <View class="absolute left-0 right-0 bg-background border-b border-border" style={{ top: 0, paddingTop: safeArea().top + 4 }}
-      onLayout={e => headerHeight.set(Math.max(48, e.bounds.size.height - safeArea().top))}>
-      <View class="px-4 pb-2 flex-row items-center gap-2">
+    <View class="absolute left-0 right-0" style={{ top: safeArea().top + 4, pointerEvents: "box-none" }}
+      onLayout={e => headerHeight.set(Math.max(44, e.bounds.size.height))}>
+      <View class="px-4 pb-1 flex-row items-center gap-2" style={{ pointerEvents: "box-none" }}>
         <Button testID="open-conversations" accessibilityLabel={unread() ? "会话，有未读消息" : "打开会话列表"}
           onPress={openDrawer} expanded={drawer()} hasPopup
-          class="w-10 h-10 rounded-full bg-card border border-border items-center justify-center gap-1.5 active:opacity-60"
-          style={{ glassEffect: "regular" }}>
+          class={`w-10 h-10 rounded-full items-center justify-center gap-1.5 active:opacity-60 ${floatingPillClass}`}
+          style={floatingGlassStyle}>
           <View class="w-4 h-[1.8px] rounded-full bg-foreground"/>
           <View class="w-4 h-[1.8px] rounded-full bg-foreground"/>
           {unread() ? <View class="absolute top-0.5 right-0.5 h-2.5 w-2.5 rounded-full bg-obf-brand-dot border-2 border-card"/> : null}
         </Button>
-        {tab() === "对话" && !typing() ? <View class="flex-1 items-center min-w-0 gap-1">
-          {peer() ? <View class="flex-row items-center gap-2 min-h-10">
-            <View class="w-8 h-8 rounded-full bg-card border border-border items-center justify-center">
-              <Copy size={14} bold>{current()?.title.slice(0, 1)}</Copy>
+        <View class="flex-1 items-center min-w-0" style={{ pointerEvents: "box-none" }}>
+          {tab() === "对话" && !typing() ? (peer() ? <View
+            class={`min-h-10 rounded-full pl-1.5 pr-3.5 py-1 flex-row items-center gap-2 ${floatingPillClass}`}
+            style={floatingGlassStyle}>
+            <View class="w-7 h-7 rounded-full bg-secondary items-center justify-center">
+              <Copy size={13} bold>{current()?.title.slice(0, 1)}</Copy>
             </View>
-            <Copy size={16} bold lines={1}>{title()}</Copy>
-          </View> : <View class="items-center gap-1">
+            <Copy size={15} bold lines={1}>{title()}</Copy>
+          </View> : <View
+            class={`min-h-10 rounded-full pl-1.5 pr-3.5 py-1 flex-row items-center gap-2 ${floatingPillClass}`}
+            style={floatingGlassStyle}>
             <HeaderCompanion mood={presence().mood} visible={!drawer() && navigation.routes().length === 1}/>
-            <View class="flex-row items-center gap-1.5">
-              <Copy size={13} bold lines={1}>{title()}</Copy>
-              {presence().mood !== "idle" ? <View class={`rounded-full px-2 py-0.5 ${presence().mood === "awaiting" ? "bg-obf-warning" : "bg-accent"}`}>
-                <Copy size={11} bold class={presence().mood === "awaiting" ? "text-obf-warning-ink" : "text-accent-foreground"}>{presence().label}</Copy>
-              </View> : null}
-            </View>
+            <Copy size={15} bold lines={1}>{title()}</Copy>
+            {presence().mood !== "idle" ? <View class={`rounded-full px-2 py-0.5 ${presence().mood === "awaiting" ? "bg-obf-warning" : "bg-accent"}`}>
+              <Copy size={11} bold class={presence().mood === "awaiting" ? "text-obf-warning-ink" : "text-accent-foreground"}>{presence().label}</Copy>
+            </View> : null}
+          </View>) : <View
+            class={`min-h-10 rounded-full px-4 justify-center ${floatingPillClass}`}
+            style={floatingGlassStyle}>
+            <Copy bold size={16} lines={1}>{typing() ? title() : tab()}</Copy>
           </View>}
-        </View> : <View class="flex-1 min-h-10 items-center justify-center">
-          <Copy bold size={typing() ? 16 : 18} lines={1}>{typing() ? title() : tab()}</Copy>
-        </View>}
+        </View>
         {typing() ? <Button testID="dismiss-chat-keyboard" accessibilityLabel="收起键盘"
-          class="w-10 h-10 items-center justify-center rounded-full bg-card border border-border active:bg-secondary" onPress={() => Keyboard.dismiss()}>
+          class={`w-10 h-10 items-center justify-center rounded-full active:opacity-60 ${floatingPillClass}`}
+          style={floatingGlassStyle} onPress={() => Keyboard.dismiss()}>
           <ControlIcon name="down" size={18}/>
-        </Button> : <View class="w-10"/>}
+        </Button> : <View class="w-10" style={{ pointerEvents: "none" }}/>}
       </View>
     </View>
     {keyboardFrame().height > 0 ? null : <View class="absolute bottom-0 left-0 right-0"

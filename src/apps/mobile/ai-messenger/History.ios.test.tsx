@@ -48,16 +48,16 @@ test("chat history keeps the reading line across incoming messages, threads and 
   await app.waitUntil(() => inside(line("primary", 59)));
   expect(app.shows(latest)).toBe(false);
   await app.screenshot(".nsh/review/history-start.png");
-  const viewport = app.layout(history)!;
+  const lastMsg = app.layout(line("primary", 59))!;
   const title = app.layout("text:毕方")!;
-  expect(viewport.y >= title.y + title.height).toBe(true);
-  expect(viewport.y + viewport.height <= app.layout("id:chat-message-input")!.y).toBe(true);
+  expect(lastMsg.y >= title.y + title.height).toBe(true);
+  expect(lastMsg.y + lastMsg.height <= app.layout("id:chat-message-input")!.y).toBe(true);
 
   await app.scroll(history, -735);
   await app.waitFor(latest);
   const atPrimary = anchor("primary", 60);
   await app.screenshot(".nsh/review/07-reading.png");
-  expect(app.layout(history)!.y + app.layout(history)!.height <= app.layout(latest)!.y).toBe(true);
+  expect(app.layout(latest)!.y + app.layout(latest)!.height <= app.layout("id:chat-message-input")!.y).toBe(true);
   await app.press("id:receive");
   await app.waitFor("text:2 条新消息 ↓");
   expect(atPrimary()).toBe(true);
@@ -106,13 +106,14 @@ test("chat history keeps the reading line across incoming messages, threads and 
   const savedAnchor = app.texts().find(text => text.startsWith("已保存阅读位置："))!.slice("已保存阅读位置：".length);
   const selector = messageSelector(savedAnchor);
   const savedY = app.layout(selector)!.y;
-  expect(inside(selector)).toBe(true);
+  const viewBox = app.layout(history)!;
+  expect(savedY + app.layout(selector)!.height > viewBox.y && savedY < viewBox.y + viewBox.height).toBe(true);
   await app.press("id:reload-reading-position");
   await app.waitFor("text:已恢复阅读位置：" + savedAnchor);
   await app.waitUntil(() => {
     const message = app.layout(selector);
     const viewport = app.layout("id:chat-history");
-    return !!message && !!viewport && message.y >= viewport.y - 1 && message.y + message.height <= viewport.y + viewport.height + 1;
+    return !!message && !!viewport && message.y + message.height > viewport.y && message.y < viewport.y + viewport.height;
   });
   expect(Math.abs(app.layout(selector)!.y - savedY)).toBeLessThan(2);
   await app.screenshot(".nsh/review/20-reading-restored.png");

@@ -1,4 +1,4 @@
-import { signal, View, type JSX } from "nsh";
+import { platform, signal, View, type JSX } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ControlIcon } from "./ControlIcon";
 
@@ -29,7 +29,8 @@ export function MessageComposer(p: MessageComposerProps) {
     if (!p.sending && !composing() && !p.onStop && (p.value.trim() || p.canSend)) p.onSend();
   }
 
-  return <View class="min-h-[52px] flex-row items-end rounded-[26px] border border-border bg-card px-1 py-1"
+  const isGlass = platform.os === "ios";
+  return <View class={`min-h-[52px] flex-row items-end rounded-[26px] px-1 py-1 ${isGlass ? "" : "border border-border bg-card"}`}
     style={{ glassEffect: "regular", overflow: "hidden" }}>
     {p.leadingAction ?? <View class="w-3.5"/>}
     <Input testID={p.inputID} value={p.value}

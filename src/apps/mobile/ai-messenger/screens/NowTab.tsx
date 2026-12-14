@@ -20,7 +20,7 @@ const TASK_PRIORITY: Record<TaskStatus, number> = {
   draft: 6, completed: 7, cancelled: 8
 };
 
-export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingApprovals>; clock?: number }) {
+export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingApprovals>; clock?: number; topInset?: number; bottomInset?: number }) {
   const expanded = signal(false);
   const showSaved = signal(false);
   const reminders = signal(false);
@@ -50,7 +50,8 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     openChat(thread);
   }
 
-  return <Scroll testID="now-body" class="flex-1 bg-background" contentClass="pt-4 pb-20 gap-4">
+  return <Scroll testID="now-body" class="flex-1 bg-background" contentClass="gap-4"
+    contentStyle={{ paddingTop: (p.topInset ?? 0) + 12, paddingBottom: (p.bottomInset ?? 0) + 28 }}>
     {p.approvals.length ? <View class="px-4 gap-3">
       {p.approvals.map(message =>
         <ApprovalCard request={message.liveApproval} clock={p.clock ?? Date.now()}

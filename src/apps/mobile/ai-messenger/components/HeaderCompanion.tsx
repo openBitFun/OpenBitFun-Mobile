@@ -2,7 +2,7 @@ import { colorScheme, createMotion, effect, Image, lifecycle, reduceMotion, sign
 import { mascotImage } from "../assets";
 import { bifangColor, bifangFinish, hapticImpact } from "../store";
 
-const portrait = 50;
+const portrait = 32;
 // The antenna meets the shell one quarter of the way down every wardrobe sprite.
 const antennaHeight = portrait / 4;
 
@@ -66,16 +66,10 @@ export function HeaderCompanion(p: { mood?: "idle" | "running" | "awaiting"; run
   }
 
   return <View role="button" focusable testID="bifang-window" accessibilityLabel="摸摸毕方" onPress={greet}
-    class="items-center justify-center bg-card" style={{
-      width: 68, height: 54, borderRadius: 20, overflow: "hidden",
-      backgroundImage: dark() ? "linear-gradient(#242420, #2D2D28)" : "linear-gradient(#F3F5F4, #FFFFFF)",
+    class="items-center justify-center" style={{
+      width: 34, height: 34, borderRadius: 17, overflow: "hidden",
+      backgroundImage: dark() ? "linear-gradient(rgba(36,36,32,0.55), rgba(45,45,40,0.45))" : "linear-gradient(rgba(235,244,244,0.75), rgba(255,255,255,0.65))",
     }}>
-    <View class="absolute inset-0" style={{ borderRadius: 20,
-      boxShadow: [{ inset: true, x: 0, y: 1, blur: 3, color: "rgba(22,22,20,0.07)" }],
-    }}/>
-    <View style={{ position: "absolute", bottom: 2, width: 28, height: 4, borderRadius: 14,
-      backgroundImage: "radial-gradient(ellipse, rgba(22,22,20,0.16), transparent)",
-    }}/>
     <View style={{ width: portrait, height: portrait, transformOrigin: "50% 95%", ...breath.style }}>
       <View style={{ width: portrait, height: portrait, transformOrigin: "50% 95%", ...greeting.style }}>
         <View style={{ width: portrait, height: antennaHeight, overflow: "hidden",
@@ -93,7 +87,6 @@ export function HeaderCompanion(p: { mood?: "idle" | "running" | "awaiting"; run
         </View>
       </View>
     </View>
-    {effective() !== "idle" ? <View class={`absolute right-1.5 bottom-1.5 h-2.5 w-2.5 rounded-full border-2 border-card ${effective() === "awaiting" ? "bg-obf-warning-ink" : "bg-obf-brand-dot"}`}/> : null}
-    <View class="pointer-events-none absolute inset-0 border border-border" style={{ borderRadius: 20 }}/>
+    {effective() !== "idle" ? <View class={`absolute right-0.5 bottom-0.5 h-2 w-2 rounded-full border border-card ${effective() === "awaiting" ? "bg-obf-warning-ink" : "bg-obf-brand-dot"}`}/> : null}
   </View>;
 }

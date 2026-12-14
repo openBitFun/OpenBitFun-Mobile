@@ -1,7 +1,7 @@
 import { recoveryApproval } from "../domain/recovery";
 import { RecoveryCard } from "../components/RecoveryCard";
 import { RichText } from "../components/RichText";
-import { Clipboard, computed, effect, Keyboard, keyboardFrame, List, Picker, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
+import { Clipboard, computed, effect, Keyboard, keyboardFrame, List, Picker, platform, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
 import { discussions, prepareDiscussion, clearDiscussion, previewEdits, activeConversationId, activeTab, activeTurnFor, addChatAttachment, attachmentsFor, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, clearChatAttachments, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatAttachment, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
 import { extractPublicHttpUrl, formatBytes, isReadableTextFile, MAX_ATTACHMENT_FILE_BYTES } from "../domain/attachments";
@@ -28,6 +28,8 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   const attachMenuOpen = signal(false);
   const attachNotice = signal<string | null>(null);
   const expandedCitations = signal<Record<string, boolean>>({});
+  const composerHeight = signal(68);
+  const bottomInset = () => keyboardFrame().height || p.tabBarHeight;
   let jumpToLatest = () => {};
 
   const conversation = () => p.state.conversations.find(c => c.id === activeConversationId()) ?? p.state.conversations[0];
@@ -531,7 +533,11 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     }
 
     return <View class="flex-1">
-      <List testID="chat-history" class="flex-1" contentClass="px-4 py-4 gap-3"
+      <List testID="chat-history" class="flex-1" contentClass="px-4 gap-3"
+        contentStyle={{
+          paddingTop: safeArea().top + p.headerHeight + 12,
+          paddingBottom: composerHeight() + bottomInset() + 12,
+        }}
         keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive"
         each={messages()} keyExtractor={item => item.id} estimatedItemSize={54}
         initialScrollAtEnd={initialIndex < 0}
@@ -617,9 +623,11 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         </View>}>
         {item => <View>{renderMessage(item())}</View>}
       </List>
-      {readingAfter() ? <View class="items-center pb-1">
+      {readingAfter() ? <View class="absolute left-0 right-0 items-center"
+        style={{ bottom: bottomInset() + composerHeight() + 8, pointerEvents: "box-none" }}>
         <Button testID="chat-latest" onPress={() => jumpToLatest()}
-          class="h-10 px-4 rounded-full border border-border bg-card items-center justify-center active:opacity-70">
+          class={`h-10 px-4 rounded-full items-center justify-center active:opacity-70 ${platform.os === "ios" ? "" : "border border-border bg-card"}`}
+          style={platform.os === "ios" ? { glassEffect: "regular" } : undefined}>
           <Copy size={13} bold class="text-obf-link">{updates() ? updates() + " 条新消息 ↓" : "回到最新 ↓"}</Copy>
         </Button>
       </View> : null}
@@ -630,7 +638,9 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   // Mount it with the thread and ignore edits delivered after a switch.
   function composerForThread(id: string) {
     const status = () => directSendState()[id];
-    return <View class="px-4 py-2 gap-1.5">
+    return <View class="absolute left-0 right-0 px-4 py-2 gap-1.5"
+      style={{ bottom: bottomInset(), pointerEvents: "box-none" }}
+      onLayout={e => composerHeight.set(Math.max(60, Math.round(e.bounds.size.height)))}>
       {status() ? <View class="px-3 py-1.5 rounded-xl bg-secondary">
         <Copy size={13} muted>{status() === "sending" ? "正在发送…" : status() === "signedOut"
           ? "请先登录，消息尚未发送。" : "未能确认发送结果，请先核对会话，避免重复发送。"}</Copy>
@@ -690,10 +700,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     </View>;
   }
 
-  return <View class="flex-1 bg-background" style={{
-    paddingTop: safeArea().top + p.headerHeight,
-    paddingBottom: keyboardFrame().height || p.tabBarHeight,
-  }}>
+  return <View class="flex-1 bg-background">
     {historyForThread(threadId())}
     {composerForThread(threadId())}
   </View>;
