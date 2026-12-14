@@ -171,6 +171,20 @@ pub async fn start(locale: Option<String>, events: Arc<EventHub>) -> Result<()> 
         let recognizer = SFSpeechRecognizer::initWithLocale(SFSpeechRecognizer::alloc(), &ns_locale)
             .or_else(|| SFSpeechRecognizer::init(SFSpeechRecognizer::alloc()))
             .ok_or_else(|| anyhow!("当前系统语音识别服务暂不可用"))?;
+        if !recognizer.isAvailable() {
+            return Err(anyhow!("当前设备的语音识别服务暂不可用，请检查网络或系统听写设置。"));
+        }
+
+        let engine = AVAudioEngine::new();
+        let input_node = engine.inputNode();
+        let format = input_node.outputFormatForBus(0);
+        if format.sampleRate() <= 0.0 || format.channelCount() == 0 {
+            let _ = session.setActive_withOptions_error(
+                false,
+                AVAudioSessionSetActiveOptions::NotifyOthersOnDeactivation,
+            );
+            return Err(anyhow!("未检测到可用的麦克风输入，请检查模拟器或设备的音频输入设置。"));
+        }
 
         let request = SFSpeechAudioBufferRecognitionRequest::new();
         request.setShouldReportPartialResults(true);
@@ -206,9 +220,6 @@ pub async fn start(locale: Option<String>, events: Arc<EventHub>) -> Result<()> 
         );
 
         let task = recognizer.recognitionTaskWithRequest_resultHandler(&request, &result_block);
-        let engine = AVAudioEngine::new();
-        let input_node = engine.inputNode();
-        let format = input_node.outputFormatForBus(0);
 
         let req_for_tap = SendRequest(request.clone());
         let tap_block = RcBlock::new(
@@ -223,9 +234,16 @@ pub async fn start(locale: Option<String>, events: Arc<EventHub>) -> Result<()> 
             &*tap_block as *const _ as *mut _,
         );
         engine.prepare();
-        engine
-            .startAndReturnError()
-            .map_err(|e| anyhow!("无法启动麦克风录音：{}", e.localizedDescription()))?;
+        if let Err(e) = engine.startAndReturnError() {
+            input_node.removeTapOnBus(0);
+            request.endAudio();
+            task.cancel();
+            let _ = session.setActive_withOptions_error(
+                false,
+                AVAudioSessionSetActiveOptions::NotifyOthersOnDeactivation,
+            );
+            return Err(anyhow!("无法启动麦克风录音：{}", e.localizedDescription()));
+        }
 
         ActiveSpeech {
             engine,
