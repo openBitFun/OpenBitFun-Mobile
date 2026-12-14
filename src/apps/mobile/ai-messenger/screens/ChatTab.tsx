@@ -1,10 +1,10 @@
-import { computed, effect, Image, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
+import { computed, effect, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { Button } from "nsh/base";
 import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, dispatch, hapticSelection, markLiveImRead, modelConfig, recoverInterruptedTurn, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, sendDirectImMessage, sendToBifang } from "../store";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
 import { ApprovalCard } from "../components/ApprovalCard";
-import { ART } from "../assets";
+import { DeliveryPreview } from "../components/DeliveryPreview";
 import { ControlIcon, Copy, MessageComposer } from "../ui";
 import { ProposalCard } from "../components/ProposalCard";
 import { TaskCard } from "../components/TaskCard";
@@ -224,6 +224,10 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       </View>;
     }
 
+    if (message.kind === "artifact" && message.artifactId) {
+      const item = p.state.artifacts.find(a => a.id === message.artifactId && a.conversationId === message.conversationId);
+      if (item) return <View class="items-start w-full"><DeliveryPreview state={p.state} item={item} inChat/></View>;
+    }
     const editable = !direct() && mine && message.kind === "text";
     const liveImQuotable = direct() && !mine && message.kind === "text";
     const hasActions = editable || liveImQuotable;
@@ -267,16 +271,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           <Copy size={12} bold>{proposal() ? "已生成提案" : "转为任务提案"}</Copy>
         </View>
       </View> : null}
-      {message.kind === "artifact" && message.artifactId ? <View role="button" focusable
-        onPress={() => navigation.push({ name: "artifact", id: message.artifactId! })}
-        class="w-full max-w-[356px] rounded-2xl border border-border bg-card overflow-hidden active:opacity-85">
-        <Image src={ART.coverBrief} style={{ width: "100%", height: 92, objectFit: "cover" }}/>
-        <View class="p-3.5 gap-0.5">
-          <Copy size={11} bold class="text-obf-link">毕方已交付</Copy>
-          <Copy bold size={15}>{p.state.artifacts.find(item => item.id === message.artifactId)?.title ?? "查看交付物"}</Copy>
-          <Copy size={12} muted>点此阅读 ›</Copy>
-        </View>
-      </View> : null}
+
     </View>;
   }
 

@@ -1,6 +1,6 @@
 # OpenBitFun Mobile implementation progress
 
-Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-messenger`. UI claims in this log distinguish simulator results from code that has not been verified in a running app.
+Updated 2026-12-14. The product implementation lives in `src/apps/mobile/ai-messenger`. UI claims in this log distinguish simulator results from code that has not been verified in a running app.
 
 ## Product baseline
 
@@ -9,6 +9,13 @@ Updated 2026-12-12. The product implementation lives in `src/apps/mobile/ai-mess
 - Carry desktop context into relevant conversations, updates, evidence, authorization, and task continuation. Keep the underlying agent runtime terminology out of routine user flows.
 - Do not make notes the main first-use path. Support managed setup and BYO setup, and keep useful local capabilities available while the model is unconfigured.
 - Express Bifang's personality through remembered preferences, consistent behavior, considered initiative, and a continuing relationship.
+
+## Delivery and conversation continuation · 2026-12-14
+
+- Chat and 此刻 share a delivery preview. It uses the published kind and summary when available. The default 动态 view shows one recent delivery after pending approvals. 交付 retains the full archive. This adds no unread or execution status.
+- The reading page opens with the document title and source conversation. It preserves paragraphs and headings, skips a repeated leading title, and keeps 继续对话 available in the header. Missing sources cannot be opened. Images and links in the body remain literal text.
+- Simulator path in `Artifact.ios.test.tsx`: open the topic, enter an unsent draft, read its delivery, return, switch to another conversation, then open the delivery from both 动态 and 交付. Scroll the document and use 继续对话 to restore the source conversation and its draft. Passed in light mode and dark accessibility-large on iOS 26.3 using the production UI and an isolated published-event fixture.
+- [Before and after screenshots](review-v2/implementation-2026-12-14). Automated layout assertions and screenshot text recognition verified the reading order, first-paragraph placement and the pinned action. Visual judgment and smaller-screen coverage remain open. The fixture does not verify hosted publication or desktop execution.
 
 ## Completed and verified
 

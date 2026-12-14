@@ -1,3 +1,4 @@
+import { DeliveryPreview } from "../components/DeliveryPreview";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { LocalReminders } from "../components/LocalReminders";
 import { Scroll, signal, View } from "nsh";
@@ -16,11 +17,11 @@ const TASK_PRIORITY: Record<TaskStatus, number> = {
   draft: 6, completed: 7, cancelled: 8
 };
 
-type NowSegment = "待处理" | "设备" | "交付";
-const NOW_SEGMENTS: readonly NowSegment[] = ["待处理", "设备", "交付"];
+type NowSegment = "动态" | "设备" | "交付";
+const NOW_SEGMENTS: readonly NowSegment[] = ["动态", "设备", "交付"];
 
 export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingApprovals> }) {
-  const segment = signal<NowSegment>("待处理");
+  const segment = signal<NowSegment>("动态");
   const refreshing = signal(false);
 
   const activeTasks = () => p.state.tasks
@@ -48,13 +49,17 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     </View>
 
     <Scroll class="flex-1" contentClass={isAvailable ? "pb-24" : "pb-10"}>
-      {segment() === "待处理" ? <View>
+      {segment() === "动态" ? <View>
         {p.approvals.length ? <View class="px-4 py-3 gap-3">
           {p.approvals.map(message =>
             <ApprovalCard request={message.liveApproval} clock={Date.now()}
               source={conversationById(p.state, message.conversationId)?.title ?? "毕方"}
               onSource={() => openChat(message.conversationId)}/>
           )}
+        </View> : null}
+        {artifacts().length ? <View class="pt-3">
+          <View class="px-4"><Copy size={13} bold muted>最近交付</Copy></View>
+          <DeliveryPreview state={p.state} item={artifacts()[0]}/>
         </View> : null}
         {activeTasks().length ? <View class="p-4 gap-3 border-b border-border">
           <Copy size={13} bold muted>任务草稿与记录</Copy>
@@ -63,7 +68,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
           )}
         </View> : null}
 
-        {!memos().length && !activeTasks().length && !p.approvals.length ? <View class="px-6 py-20 items-center gap-1.5">
+        {!artifacts().length && !memos().length && !activeTasks().length && !p.approvals.length ? <View class="px-6 py-20 items-center gap-1.5">
           <Copy bold size={16}>暂时没有待处理的事</Copy>
           <Copy size={13} muted class="text-center">有操作需要你确认时，我会在这里等你。</Copy>
         </View> : memos().length ? <View class="pt-4">
@@ -126,20 +131,11 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
       </View> : null}
 
       {segment() === "交付" ? <View>
-        {!artifacts().length && !p.state.spaces.length ? <View class="px-6 py-16 items-center gap-1.5 border-b border-border">
+        {!artifacts().length ? <View class="px-6 py-16 items-center gap-1.5 border-b border-border">
           <Copy bold size={16}>还没有交付结果</Copy>
-          <Copy size={13} muted class="text-center">任务完成后整理的简报与清单会保存在这里。</Copy>
+          <Copy size={13} muted class="text-center">我整理好的简报和清单会保存在这里。</Copy>
         </View> : <View>
-          {artifacts().map(artifact =>
-            <View role="button" focusable onPress={() => navigation.push({ name: "artifact", id: artifact.id })}
-              class="px-4 py-3.5 border-b border-border flex-row items-center justify-between gap-3 active:bg-secondary">
-              <View class="min-w-0 flex-1 gap-0.5">
-                <Copy size={11} bold class="text-obf-link">交付物 · 修订版 {artifact.revision}</Copy>
-                <Copy bold size={15}>{artifact.title}</Copy>
-                <Copy size={12} muted>来自「{conversationById(p.state, artifact.conversationId)?.title ?? "毕方"}」</Copy>
-              </View>
-              <Copy size={15} muted>›</Copy>
-            </View>)}
+          {artifacts().map(item => <DeliveryPreview state={p.state} item={item}/>)}
         </View>}
 
         <LocalReminders/>

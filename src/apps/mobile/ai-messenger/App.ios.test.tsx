@@ -49,7 +49,7 @@ test("skipping login enters a zero-mock 3-tab X-style workspace (对话 / 此刻
 
     // Switch to 此刻 tab and check segmented sub-tabs
     await selectMainTab(app, "此刻");
-    await app.waitFor("text:待处理");
+    await app.waitFor("text:动态");
     await app.waitFor("text:设备");
     await app.waitFor("text:交付");
     await app.screenshot(".nsh/review/03-now-tab.png");
