@@ -53,8 +53,9 @@ export function GenUICard(p: {
     }
     const id = recordId(action);
     if (action.intent === "save_memory") {
-      if (memoryWrites()[id] === "pending") return "保存中…";
-      return state.memories.some(m => m.id === id) ? "已加入记忆列表" : "";
+      const saved = state.memories.some(m => m.id === id);
+      if (memoryWrites()[id] === "pending") return saved ? "删除中…" : "保存中…";
+      return saved ? "已加入记忆列表" : "";
     }
     const proposal = state.proposals.find(item => item.id === id && item.conversationId === p.conversationId);
     if (!proposal) return "";

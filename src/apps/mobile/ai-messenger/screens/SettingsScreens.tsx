@@ -400,26 +400,29 @@ export function SettingsMemoryScreen() {
   };
 
   const saving = signal(false);
-  const failed = signal(false);
+  const targetScope = (): MemoryItem["scope"] => {
+    const scope = scopeFilter();
+    return scope === "全部" ? "偏好" : scope;
+  };
+  const failed = signal<{ id: string; text: string; scope: MemoryItem["scope"] } | null>(null);
+  const retry = () => {
+    const last = failed();
+    return last && last.text === draft().trim() && last.scope === targetScope() ? last : null;
+  };
   async function addMemory() {
     const original = draft();
     const text = original.trim();
     if (!text || saving()) return;
+    const attempt = retry() ?? { id: "mem-" + Date.now(), text, scope: targetScope() };
     saving.set(true);
-    failed.set(false);
+    failed.set(null);
     hapticSelection();
-    const targetScope = scopeFilter() === "全部" ? "偏好" : scopeFilter();
     const saved = await changeMemory({
-      type: "add_memory",
-      conversationId: null,
-      id: "mem-" + Date.now(),
-      scope: targetScope as MemoryItem["scope"],
-      text,
-      source: "手动添加",
+      type: "add_memory", conversationId: null, source: "手动添加", ...attempt,
     });
     saving.set(false);
-    failed.set(!saved);
-    if (saved && draft() === original) draft.set("");
+    if (!saved) failed.set(attempt);
+    if (saved && draft() === original && targetScope() === attempt.scope) draft.set("");
   }
 
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
@@ -434,15 +437,18 @@ export function SettingsMemoryScreen() {
       </View> : memories().map(mem => <MemoryRow item={mem}/>)}
     </Scroll>
 
-    {failed() ? <Copy size={14} class="px-4 py-2 text-obf-warning-ink">保存失败，请重试。</Copy> : null}
-    <View class="border-t border-border px-4 py-2.5 flex-row items-center gap-2">
+    <View class="border-t border-border px-4 pt-2.5 gap-1">
+      <Copy size={13} muted>{targetScope()} · 所有毕方对话均可使用</Copy>
+      {failed() ? <Copy size={14} class="text-obf-warning-ink">{retry() ? "保存失败，内容已保留。" : "上一条记忆未能保存。"}</Copy> : null}
+    </View>
+    <View class="px-4 py-2.5 flex-row items-center gap-2">
       <View class="min-w-0 flex-1">
         <Input testID="memory-input" value={draft()} onChange={({ value }) => draft.set(value)} onSubmit={addMemory}
           placeholder={scopeFilter() === "备忘" ? "写一条备忘…" : "添加记忆…"} class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
       </View>
       <View role="button" focusable disabled={saving() || !draft().trim()} onPress={addMemory}
         class="min-h-11 items-center justify-center rounded-xl bg-primary px-4 disabled:opacity-40 active:opacity-85">
-        <Copy size={14} bold class="text-primary-foreground">{saving() ? "保存中" : "记住"}</Copy>
+        <Copy size={14} bold class="text-primary-foreground">{saving() ? "保存中" : retry() ? "重试" : "记住"}</Copy>
       </View>
     </View>
   </View>;

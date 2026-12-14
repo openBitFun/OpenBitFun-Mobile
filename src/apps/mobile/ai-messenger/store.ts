@@ -354,6 +354,7 @@ export function dispatch(action: Action) {
 }
 
 type MemoryChange = Extract<Action, { type: "add_memory" | "forget_memory" | "decide_memory_proposal" }>;
+export const memoryPersistence = { save: saveNativeMemory, forget: forgetNativeMemory };
 export const memoryWrites = signal<Record<string, "pending" | "failed" | undefined>>({});
 
 // Commit the UI and archive only after native acknowledgement. Reapply the
@@ -372,11 +373,11 @@ export async function changeMemory(action: MemoryChange): Promise<boolean> {
   try {
     if (platform.os !== "web") {
       if (action.type === "forget_memory") {
-        await forgetNativeMemory(id);
+        await memoryPersistence.forget(id);
       } else if (action.type === "add_memory" || action.decision === "accept") {
         const item = next.memories.find(m => m.id === id);
         if (!item) throw new Error("Missing memory");
-        await saveNativeMemory(item, action.type === "add_memory" ? action.conversationId ?? "" : message!.conversationId);
+        await memoryPersistence.save(item, action.type === "add_memory" ? action.conversationId ?? "" : message!.conversationId);
       }
     }
     if (session !== chatSession) return false;
@@ -386,7 +387,13 @@ export async function changeMemory(action: MemoryChange): Promise<boolean> {
     memoryWrites.set(remaining);
     return true;
   } catch {
-    if (session === chatSession) memoryWrites.set({ ...memoryWrites(), [id]: "failed" });
+    if (session === chatSession) {
+      const writes = { ...memoryWrites() };
+      // Manual drafts own their retry state and may be discarded on leaving settings.
+      if (action.type === "add_memory" && action.conversationId === null) delete writes[id];
+      else writes[id] = "failed";
+      memoryWrites.set(writes);
+    }
     return false;
   }
 }
