@@ -21,14 +21,15 @@ export function MessageComposer(p: MessageComposerProps) {
   // text out of the conversation draft until that last edit has arrived.
   let pendingEdit: string | undefined;
   const inputHeight = () => Math.min(p.expandedDraft ? 142 : 116, Math.max(40, inputContentHeight()));
+  const placeholder = () => p.recipient === "毕方" ? "告诉毕方想做什么…" : "发给 " + p.recipient + "…";
 
   function submit() {
     if (!p.sending && !composing() && !p.onStop && p.value.trim()) p.onSend();
   }
 
-  return <View class="min-h-12 flex-row items-end rounded-[24px] border border-border bg-background px-0.5 py-1"
+  return <View class="min-h-[52px] flex-row items-end rounded-[26px] border border-border bg-card px-1 py-1"
     style={{ glassEffect: "regular", overflow: "hidden" }}>
-    {p.leadingAction ?? <View class="w-4"/>}
+    {p.leadingAction ?? <View class="w-3.5"/>}
     <Input testID={p.inputID} value={p.value}
       multiline submitBehavior="newline" onSubmit={submit}
       onChange={({ value }) => {
@@ -44,16 +45,16 @@ export function MessageComposer(p: MessageComposerProps) {
       }}
       onContentSizeChange={({ size }) => inputContentHeight.set(size.height)}
       accessibilityLabel={"发消息给" + p.recipient}
-      placeholder="发消息" class="min-w-0 flex-1 text-foreground"
+      placeholder={placeholder()} class="min-w-0 flex-1 text-foreground"
       style={{ fontSize: 16, lineHeight: 22, height: inputHeight(), textAlignVertical: "top", paddingTop: 9 }}/>
     {p.onStop || p.value.trim() ? <Button
       accessibilityLabel={p.onStop ? "停止生成" : "发给" + p.recipient}
       disabled={!p.onStop && (p.sending || composing())}
       onPress={() => { if (p.onStop) p.onStop(); else submit(); }}
       class="w-11 h-11 items-center justify-center active:opacity-60 disabled:opacity-40">
-      <View class="w-8 h-8 rounded-full bg-primary items-center justify-center">
-        <ControlIcon name={p.onStop ? "stop" : "send"} size={20} inverted/>
+      <View class="w-9 h-9 rounded-full bg-primary items-center justify-center">
+        <ControlIcon name={p.onStop ? "stop" : "send"} size={18} inverted/>
       </View>
-    </Button> : <View class="w-4"/>}
+    </Button> : <View class="w-3.5"/>}
   </View>;
 }

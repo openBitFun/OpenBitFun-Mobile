@@ -53,41 +53,48 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
   }
 
   return <View class="flex-1 bg-background">
-    <View class="min-h-14 flex-row items-center justify-between px-4 py-1">
+    <View class="min-h-14 flex-row items-center justify-between px-4 py-2">
       <View role="button" focusable accessibilityLabel="返回草稿" onPress={() => navigation.pop()}
         class="min-h-11 min-w-16 justify-center">
-        <Copy size={16} class="text-obf-link">返回</Copy>
+        <Copy size={15} bold class="text-obf-link">返回</Copy>
       </View>
       <Copy size={17} bold>站内单聊</Copy>
       <View role="button" focusable testID="send-outbound-preview" accessibilityLabel={"确认发给" + draft.recipient}
         disabled={!enabled()} onPress={() => void send()}
-        class="min-h-11 min-w-16 items-center justify-center rounded-full bg-primary px-3 disabled:opacity-40">
-        <Copy size={15} bold class="text-primary-foreground">{busy() ? "提交中" : unknown() ? "重发" : "发送"}</Copy>
+        class="min-h-10 min-w-16 items-center justify-center rounded-full bg-primary px-4 disabled:opacity-40 active:opacity-80">
+        <Copy size={14} bold class="text-primary-foreground">{busy() ? "提交中" : unknown() ? "重发" : "发送"}</Copy>
       </View>
     </View>
-    <View class="mx-5 flex-row gap-3 border-b border-border py-4">
-      <Copy size={16} muted>收件人</Copy>
-      <View class="flex-1 min-w-0 gap-1">
-        <Copy size={16} bold lines={2}>{draft.recipient}</Copy>
-        {draft.login ? <Copy size={14} muted>@{draft.login}</Copy> : null}
+    <View class="mx-4 mt-1 rounded-2xl border border-border bg-card px-4 py-3.5 flex-row items-center gap-3">
+      <View class="h-10 w-10 rounded-full bg-secondary items-center justify-center">
+        <Copy size={15} bold>{Array.from(draft.recipient)[0] ?? "人"}</Copy>
+      </View>
+      <View class="flex-1 min-w-0 gap-0.5">
+        <Copy size={12} muted>收件人</Copy>
+        <Copy size={16} bold lines={1}>{draft.recipient}</Copy>
+        {draft.login ? <Copy size={13} muted>@{draft.login}</Copy> : null}
       </View>
     </View>
-    {edit()?.status === "submitted" && current() ? <View role="button" focusable class="mx-5 min-h-11 justify-center" onPress={() => openChat(draft.threadId)}>
-      <Copy size={14} class="text-obf-link">已提交，查看会话 ›</Copy>
-    </View> : !current() ? <Copy size={14} class="px-5 pt-3 text-obf-warning-ink">账号或联系人已变更，请返回重新核对。</Copy>
-      : unknown() ? <View role="button" focusable class="mx-5 min-h-11 justify-center" onPress={() => openChat(draft.threadId)}>
-        <Copy size={14} class="text-obf-warning-ink">发送结果未知，前往会话核对 ›</Copy>
+    {edit()?.status === "submitted" && current() ? <View role="button" focusable class="mx-4 min-h-11 justify-center px-1" onPress={() => openChat(draft.threadId)}>
+      <Copy size={14} bold class="text-obf-link">已提交，查看会话 ›</Copy>
+    </View> : !current() ? <View class="mx-4 mt-3 rounded-2xl bg-obf-warning px-4 py-3">
+        <Copy size={13} class="text-obf-warning-ink">账号或联系人已变更，请返回重新核对。</Copy>
+      </View>
+      : unknown() ? <View role="button" focusable class="mx-4 mt-2 min-h-11 justify-center rounded-2xl bg-obf-warning px-4" onPress={() => openChat(draft.threadId)}>
+        <Copy size={13} bold class="text-obf-warning-ink">发送结果未知，前往会话核对 ›</Copy>
       </View> : null}
-    <View class="flex-1 px-5 pt-4" style={{ paddingBottom: keyboardFrame().height + 8 }}>
-      {!current() ? null : busy() || edit()?.status === "submitted" ? <Copy size={17}>{body()}</Copy> : <Input multiline testID="outbound-preview-body" accessibilityLabel="消息正文"
-        placeholder="输入消息正文" defaultValue={body()}
-        onChange={({ value }) => { if (composing()) pending = value; else update(value); }}
-        onCompositionChange={({ composing: active }) => {
-          if (!active && pending !== undefined) { update(pending); pending = undefined; }
-          composing.set(active);
-        }}
-        style={{ fontSize: 17, lineHeight: 26, textAlignVertical: "top" }}
-        class="flex-1 min-h-12 text-foreground"/>}
+    <View class="flex-1 px-4 pt-3" style={{ paddingBottom: keyboardFrame().height + 12 }}>
+      {!current() ? null : <View class="flex-1 rounded-3xl border border-border bg-card p-4">
+        {busy() || edit()?.status === "submitted" ? <Copy size={16}>{body()}</Copy> : <Input multiline testID="outbound-preview-body" accessibilityLabel="消息正文"
+          placeholder="输入消息正文" defaultValue={body()}
+          onChange={({ value }) => { if (composing()) pending = value; else update(value); }}
+          onCompositionChange={({ composing: active }) => {
+            if (!active && pending !== undefined) { update(pending); pending = undefined; }
+            composing.set(active);
+          }}
+          style={{ fontSize: 16, lineHeight: 25, textAlignVertical: "top" }}
+          class="flex-1 min-h-12 text-foreground"/>}
+      </View>}
     </View>
   </View>;
 }

@@ -15,7 +15,7 @@ import {
 import { navigation } from "../navigation";
 import { BIFANG_COLORS, type BifangMood } from "../assets";
 import { BifangSprite } from "../components/BifangCompanion";
-import { Action, Copy, Feedback, FormField, PageHeader, SegmentedControl } from "../ui";
+import { Action, ControlIcon, Copy, Feedback, FormField, PageHeader, SegmentedControl } from "../ui";
 import { activeModelSettings, modelSetupState } from "../domain/modelSetup";
 import { defaultPublicModelConfig } from "../runtime/bridge";
 import type { ModelMode, ProviderFormat } from "../runtime/bridge";
@@ -96,22 +96,29 @@ export function SettingsAccountScreen() {
 
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
     <PageHeader title="账号与电脑" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-10">
-      <View class="px-4 py-5 border-b border-border gap-3.5">
-        <View class="gap-1">
-          <Copy bold size={18}>{auth().signedIn ? (auth().login ?? "OpenBitFun 用户") : "尚未登录"}</Copy>
-          <Copy size={13} muted>
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="px-4 pt-2 pb-12 gap-4">
+      <View class="rounded-3xl border border-border bg-card p-5 gap-4">
+        <View class="flex-row items-center gap-3.5">
+          <View class={`h-12 w-12 shrink-0 rounded-full items-center justify-center ${auth().signedIn ? "bg-accent" : "bg-secondary"}`}>
             {auth().signedIn
-              ? "已登录"
-              : "支持 GitHub 或邮箱验证码，与电脑端保持一致即可自动同步"}
-          </Copy>
+              ? <Copy size={18} bold class="text-accent-foreground">{Array.from(auth().login?.trim() || "我")[0].toUpperCase()}</Copy>
+              : <ControlIcon name="person" size={22} tone="muted"/>}
+          </View>
+          <View class="min-w-0 flex-1 gap-0.5">
+            <Copy bold size={18} lines={1}>{auth().signedIn ? (auth().login ?? "OpenBitFun 用户") : "尚未登录"}</Copy>
+            <Copy size={13} muted>
+              {auth().signedIn
+                ? "已登录"
+                : "支持 GitHub 或邮箱验证码，与电脑端保持一致即可自动同步"}
+            </Copy>
+          </View>
         </View>
 
         {auth().requiresDeviceAuthorization && !pendingLogin() ? <View class="gap-2">
           <Copy size={13} muted>重新授权后，即可查看同一账号下的新版 OpenBitFun 电脑。</Copy>
           <Action title="重新授权" onPress={() => void startSignIn()}/>
         </View> : null}
-        {auth().retiredEndpointWarning ? <View class="rounded-xl bg-obf-warning px-3.5 py-2.5">
+        {auth().retiredEndpointWarning ? <View class="rounded-2xl bg-obf-warning px-3.5 py-2.5">
           <Copy size={12} class="text-obf-warning-ink">{auth().retiredEndpointWarning}</Copy>
         </View> : null}
 
@@ -127,64 +134,71 @@ export function SettingsAccountScreen() {
       </View>
 
       {/* Connected computers */}
-      <View class="border-b border-border">
-        <View class="px-4 pt-4 pb-2 flex-row items-center justify-between">
+      <View class="gap-2">
+        <View class="px-1 flex-row items-center justify-between">
           <Copy size={13} bold muted>关联电脑</Copy>
           <Copy size={12} muted>{auth().signedIn && deviceListStatus() !== "ready" ? "" : devices().length + " 台"}</Copy>
         </View>
-        {auth().signedIn && !auth().requiresDeviceAuthorization && devices().length ? <View class="px-4 pb-3 gap-2">
-          <Copy size={14} muted>毕方可以按需查找电脑上的工作，执行操作前会请你确认。</Copy>
-        </View> : null}
-        {auth().signedIn && !auth().requiresDeviceAuthorization && devices().length && deviceListStatus() === "failed" ? <View class="px-4 pb-3">
-          <Copy size={13} class="text-obf-warning-ink">刷新失败，以下是上次同步的电脑。</Copy>
-        </View> : null}
-        {!auth().signedIn ? <View class="px-4 pb-5 pt-1">
-          <Copy size={13} muted>登录账号后，在线的 Mac、Windows 或 Linux 电脑会自动显示在这里。</Copy>
-        </View> : auth().requiresDeviceAuthorization ? <View class="px-4 pb-5 pt-1"><Copy size={13} muted>授权后显示电脑列表。</Copy></View> : !devices().length ? <View class="px-4 pb-5 pt-1">
-          <Copy size={13} muted>{deviceListStatus() === "failed" ? "暂时无法读取电脑列表，请点刷新重试。" : deviceListStatus() === "loading" ? "正在查找电脑…" : "暂未发现关联的电脑。在桌面端或 CLI 登录同一账号后，点刷新查看。"}</Copy>
-        </View> : devices().map(dev =>
-          <View class="border-t border-border">
-            <View class="px-4 py-2 flex-row items-center gap-3">
-              <View class="min-w-0 flex-1 gap-1">
-                <Copy bold size={16}>{dev.name}</Copy>
-                <View class="flex-row flex-wrap gap-1.5">
-                  <Copy size={13} muted>{dev.platform}</Copy>
-                  <Copy size={13} muted>{computerPresence(dev)}</Copy>
-                  {dev.awarenessEnabled === false ? <Copy size={13}>已暂停访问</Copy> : null}
+        <View class="rounded-2xl border border-border bg-card overflow-hidden">
+          {auth().signedIn && !auth().requiresDeviceAuthorization && devices().length ? <View class="px-4 pt-3.5 pb-2.5 gap-1.5">
+            <Copy size={13} muted>毕方可以按需查找电脑上的工作，执行操作前会请你确认。</Copy>
+            {deviceListStatus() === "failed" ? <Copy size={13} class="text-obf-warning-ink">刷新失败，以下是上次同步的电脑。</Copy> : null}
+          </View> : null}
+          {!auth().signedIn ? <View class="px-4 py-4">
+            <Copy size={13} muted>登录账号后，在线的 Mac、Windows 或 Linux 电脑会自动显示在这里。</Copy>
+          </View> : auth().requiresDeviceAuthorization ? <View class="px-4 py-4"><Copy size={13} muted>授权后显示电脑列表。</Copy></View> : !devices().length ? <View class="px-4 py-4">
+            <Copy size={13} muted>{deviceListStatus() === "failed" ? "暂时无法读取电脑列表，请点刷新重试。" : deviceListStatus() === "loading" ? "正在查找电脑…" : "暂未发现关联的电脑。在桌面端或 CLI 登录同一账号后，点刷新查看。"}</Copy>
+          </View> : devices().map(dev => {
+            const presence = () => computerPresence(dev);
+            const paused = () => dev.awarenessEnabled === false;
+            return <View class="border-t border-border">
+              <View class="px-4 py-3 flex-row items-center gap-3">
+                <View class={`h-9 w-9 shrink-0 rounded-xl items-center justify-center ${paused() ? "bg-obf-warning" : presence() === "在线" ? "bg-accent" : "bg-secondary"}`}>
+                  <ControlIcon name="laptop" size={18} tone={paused() ? "warning" : presence() === "在线" ? "accent" : "muted"}/>
                 </View>
+                <View class="min-w-0 flex-1 gap-0.5">
+                  <Copy bold size={15} lines={1}>{dev.name}</Copy>
+                  <View class="flex-row flex-wrap items-center gap-1.5">
+                    <View class={`h-1.5 w-1.5 rounded-full ${paused() ? "bg-obf-warning-ink" : presence() === "在线" ? "bg-obf-success" : "bg-muted-foreground"}`}/>
+                    <Copy size={12} muted>{dev.platform}</Copy>
+                    <Copy size={12} muted>{presence()}</Copy>
+                    {paused() ? <Copy size={12} bold class="text-obf-warning-ink">已暂停访问</Copy> : null}
+                  </View>
+                </View>
+                <Button testID={"computer-access-" + dev.id} disabled={accessState(dev.id)?.saving}
+                  accessibilityLabel={(paused() ? "恢复访问 " : "暂停访问 ") + dev.name}
+                  onPress={() => void toggleDeviceAwareness(dev.id, paused())}
+                  class="min-h-11 justify-center px-2 active:opacity-60">
+                  <Copy size={13} bold class="text-obf-link">{accessState(dev.id)?.saving ? "保存中…" :
+                    paused() ? "恢复访问" : "暂停访问"}</Copy>
+                </Button>
               </View>
-              <Button testID={"computer-access-" + dev.id} disabled={accessState(dev.id)?.saving}
-                accessibilityLabel={(dev.awarenessEnabled === false ? "恢复访问 " : "暂停访问 ") + dev.name}
-                onPress={() => void toggleDeviceAwareness(dev.id, dev.awarenessEnabled === false)}
-                class="min-h-11 justify-center px-1 active:opacity-60">
-                <Copy size={14} class="text-obf-link">{accessState(dev.id)?.saving ? "保存中…" :
-                  dev.awarenessEnabled === false ? "恢复访问" : "暂停访问"}</Copy>
-              </Button>
-            </View>
-            {accessState(dev.id)?.failed ? <View class="px-4 pb-3">
-              <Copy size={14} class="text-destructive">{dev.awarenessEnabled === false
-                ? "未能恢复访问，请重试。" : "未能暂停，仍允许访问。请重试。"}</Copy>
-            </View> : null}
-            {deviceListStatus() === "ready" && dev.awarenessEnabled !== false && dev.summary && (dev.compatible === false || (dev.online && dev.summary !== "可按需查看会话"))
-              ? <View class="px-4 pb-2"><Copy size={13} muted>{dev.summary}</Copy></View> : null}
-            {computerPresence(dev) === "在线" && dev.awarenessEnabled !== false && !accessState(dev.id)?.saving ? <DeviceSessions deviceId={dev.id}/> : null}
-          </View>)}
+              {accessState(dev.id)?.failed ? <View class="px-4 pb-3">
+                <Copy size={13} class="text-destructive">{paused()
+                  ? "未能恢复访问，请重试。" : "未能暂停，仍允许访问。请重试。"}</Copy>
+              </View> : null}
+              {deviceListStatus() === "ready" && !paused() && dev.summary && (dev.compatible === false || (dev.online && dev.summary !== "可按需查看会话"))
+                ? <View class="px-4 pb-2"><Copy size={13} muted>{dev.summary}</Copy></View> : null}
+              {presence() === "在线" && !paused() && !accessState(dev.id)?.saving ? <DeviceSessions deviceId={dev.id}/> : null}
+            </View>;
+          })}
+        </View>
       </View>
 
       {/* Progressive disclosure for self-hosted server */}
-      <View>
+      <View class="rounded-2xl border border-border bg-card overflow-hidden">
         <View role="button" focusable testID="account-server-toggle"
           onPress={() => { hapticSelection(); showServer.set(!showServer()); }}
-          class="px-4 py-4 flex-row items-center justify-between active:bg-secondary">
+          class="px-4 min-h-12 py-3 flex-row items-center justify-between active:bg-secondary">
           <Copy size={14} muted>自定义服务器</Copy>
-          <Copy size={14} muted>{showServer() ? "收起" : "›"}</Copy>
+          {showServer() ? <Copy size={13} bold class="text-obf-link">收起</Copy> : <ControlIcon name="chevron" size={16} tone="muted"/>}
         </View>
-        {showServer() ? <View class="px-4 pb-4 gap-2">
+        {showServer() ? <View class="px-4 pb-4 pt-2 border-t border-border gap-2">
           <View class="flex-row items-center gap-2">
             <View class="min-w-0 flex-1">
               <Input testID="relay-url-input" value={relayUrlDraft()} onChange={({ value }) => relayUrlDraft.set(value)}
                 placeholder="https://remote.openbitfun.com/relay?v=1.0.10"
-                class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
+                class="min-h-11 rounded-xl border border-border bg-background px-3.5 text-foreground"/>
             </View>
             <View role="button" focusable testID="relay-url-save" disabled={busy()} onPress={() => void saveServer()}
               class="h-11 items-center justify-center rounded-xl bg-primary px-4 disabled:opacity-40 active:opacity-85">
@@ -317,30 +331,35 @@ export function SettingsModelScreen(p: { onboarding?: boolean; initialMode?: Mod
           }}
           class="flex-1 items-center pt-3">
           <Copy size={14} bold={active()} muted={!active()}>{opt.label}</Copy>
-          <View class={`mt-2.5 h-[3px] w-14 rounded-full ${active() ? "bg-primary" : "bg-transparent"}`}/>
+          <View class={`mt-2.5 h-[2.5px] w-14 rounded-full ${active() ? "bg-obf-link" : "bg-transparent"}`}/>
         </View>;
       })}
     </View>
 
     <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="px-4 py-4 gap-4 pb-10">
       {onboarding && modeDraft() === "byo" ? <View class="gap-1 pb-1">
-        <Copy size={15} bold>选择你正在使用的模型服务</Copy>
-        <Copy size={12} muted>密钥保存在这台设备上。你可以稍后调整连接细节。</Copy>
+        <Copy size={16} bold>选择你正在使用的模型服务</Copy>
+        <Copy size={13} muted>密钥保存在这台设备上。你可以稍后调整连接细节。</Copy>
       </View> : null}
-      <View class="flex-row items-center justify-between gap-3">
-        <Copy bold size={15} class="flex-1" lines={2}>{modeDraft() === "managed"
-          ? (customManaged() ? "自定义托管服务" : "OpenBitFun 托管")
-          : modelDraft().trim() || "填写模型名称"}</Copy>
-        <Copy size={13} muted={!state().configured} bold={state().configured}>{state().status}</Copy>
+      <View class="rounded-2xl border border-border bg-card px-4 py-3.5 flex-row items-center justify-between gap-3">
+        <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+          <ControlIcon name="cpu" size={18} tone={state().configured ? "link" : "muted"}/>
+          <Copy bold size={15} class="flex-1" lines={2}>{modeDraft() === "managed"
+            ? (customManaged() ? "自定义托管服务" : "OpenBitFun 托管")
+            : modelDraft().trim() || "填写模型名称"}</Copy>
+        </View>
+        <View class={`rounded-full px-2.5 py-0.5 ${state().configured ? "bg-accent" : "bg-secondary"}`}>
+          <Copy size={12} muted={!state().configured} bold={state().configured} class={state().configured ? "text-accent-foreground" : ""}>{state().status}</Copy>
+        </View>
       </View>
 
       {modeDraft() === "byo" ? <View class="gap-4">
-        <View class="flex-row flex-wrap rounded-xl bg-secondary p-1 gap-1">
+        <View class="flex-row flex-wrap rounded-2xl bg-secondary p-1 gap-1">
           {PROVIDER_PRESETS.map(preset => {
             const active = () => providerDraft() === preset.key;
             return <View role="radio" focusable testID={"provider-" + preset.key} accessibilityState={{ checked: active() }} onPress={() => selectPreset(preset)}
               style={{ width: Math.floor(presetWidth()) }}
-              class={`min-h-11 items-center justify-center rounded-lg ${active() ? "bg-background" : ""}`}>
+              class={`min-h-11 items-center justify-center rounded-xl ${active() ? "bg-card border border-border" : ""}`}>
               <Copy size={12} bold={active()} muted={!active()}>{preset.label}</Copy>
             </View>;
           })}
@@ -354,7 +373,9 @@ export function SettingsModelScreen(p: { onboarding?: boolean; initialMode?: Mod
         </> : null}
         <FormField masked label="API Key" testID="model-api-key" value={apiKeyDraft()} onChange={value => { edited(); apiKeyDraft.set(value); }}
           placeholder={cfg().maskedApiKey ? `已保存 ${cfg().maskedApiKey}（留空不变）` : "输入 API Key"}
-          action={cfg().hasApiKey ? <Action title="清除密钥" variant="quiet" onPress={() => void clearKey()}/> : null}/>
+          action={cfg().hasApiKey ? <Button onPress={() => void clearKey()} class="min-h-8 justify-center px-2 active:opacity-60">
+            <Copy size={13} muted>清除密钥</Copy>
+          </Button> : null}/>
         {onboarding ? <View role="button" focusable testID="model-advanced-toggle"
           accessibilityState={{ expanded: showAdvanced() }} onPress={() => { hapticSelection(); showAdvanced.set(!showAdvanced()); }}
           class="min-h-11 justify-center active:opacity-60">
@@ -445,24 +466,29 @@ export function SettingsMemoryScreen() {
     <SegmentedControl appearance="underline" options={MEMORY_SCOPES} value={scopeFilter()}
       onChange={scope => { hapticSelection(); scopeFilter.set(scope); }}/>
 
-    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pb-6">
-      {!memories().length ? <View class="px-6 py-16 items-center gap-1.5">
-        <Copy bold size={15}>还没有记忆</Copy>
-        <Copy size={13} muted>在对话里让毕方记住你的习惯，或在下方直接添加。</Copy>
-      </View> : memories().map(mem => <MemoryRow item={mem}/>)}
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="px-4 pt-3 pb-6">
+      {!memories().length ? <View class="rounded-3xl border border-border bg-card px-6 py-12 items-center gap-2.5">
+        <View class="h-11 w-11 rounded-2xl bg-secondary items-center justify-center">
+          <ControlIcon name="memory" size={20} tone="muted"/>
+        </View>
+        <Copy bold size={16}>还没有记忆</Copy>
+        <Copy size={13} muted class="text-center">在对话里让毕方记住你的习惯，或在下方直接添加。</Copy>
+      </View> : <View class="rounded-2xl border border-border bg-card overflow-hidden">
+        {memories().map(mem => <MemoryRow item={mem}/>)}
+      </View>}
     </Scroll>
 
-    <View class="border-t border-border px-4 pt-2.5 gap-1">
-      <Copy size={13} muted>{targetScope()} · 所有毕方对话均可使用</Copy>
-      {failed() ? <Copy size={14} class="text-obf-warning-ink">{retry() ? "保存失败，内容已保留。" : "上一条记忆未能保存。"}</Copy> : null}
+    <View class="border-t border-border bg-background px-4 pt-2.5 gap-1">
+      <Copy size={12} muted>{targetScope()} · 所有毕方对话均可使用</Copy>
+      {failed() ? <Copy size={13} class="text-obf-warning-ink">{retry() ? "保存失败，内容已保留。" : "上一条记忆未能保存。"}</Copy> : null}
     </View>
-    <View class="px-4 py-2.5 flex-row items-center gap-2">
+    <View class="bg-background px-4 py-2.5 flex-row items-center gap-2">
       <View class="min-w-0 flex-1">
         <Input testID="memory-input" value={draft()} onChange={({ value }) => draft.set(value)} onSubmit={addMemory}
-          placeholder={scopeFilter() === "备忘" ? "写一条备忘…" : "添加记忆…"} class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
+          placeholder={scopeFilter() === "备忘" ? "写一条备忘…" : "添加记忆…"} class="min-h-11 rounded-2xl border border-border bg-card px-3.5 text-foreground"/>
       </View>
       <View role="button" focusable disabled={saving() || !draft().trim()} onPress={addMemory}
-        class="min-h-11 items-center justify-center rounded-xl bg-primary px-4 disabled:opacity-40 active:opacity-85">
+        class="min-h-11 items-center justify-center rounded-2xl bg-primary px-4 disabled:opacity-40 active:opacity-85">
         <Copy size={14} bold class="text-primary-foreground">{saving() ? "保存中" : retry() ? "重试" : "记住"}</Copy>
       </View>
     </View>
@@ -478,23 +504,24 @@ export function SettingsWardrobeScreen() {
 
   return <View class="flex-1 bg-background">
     <PageHeader title="外观" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" contentClass="px-4 py-5 gap-6 pb-10">
-      <View class="items-center gap-2 py-4 border-b border-border">
+    <Scroll class="flex-1" contentClass="px-4 py-3 gap-5 pb-12">
+      <View class="rounded-3xl border border-border bg-card items-center gap-2 py-6">
         <BifangSprite mood={previewMood()} size={124} hopTrigger={wardrobeBounce()} interactive/>
         <View accessible accessibilityLabel={currentLook()} testID="wardrobe-current">
           <Copy bold size={18}>{currentLook()}</Copy>
         </View>
+        <Copy size={12} muted>点一点毕方试试看</Copy>
       </View>
 
       <View class="gap-2">
-        <Copy size={12} muted>材质</Copy>
-        <View class="flex-row flex-wrap rounded-xl bg-secondary p-1 gap-1">
+        <Copy size={13} bold muted class="px-1">材质</Copy>
+        <View class="flex-row flex-wrap rounded-2xl bg-secondary p-1 gap-1">
           {(["plush", "smooth"] as const).map(item => {
-            const active = bifangFinish() === item;
-            return <View role="radio" focusable testID={"wardrobe-finish-" + item} accessibilityState={{ checked: active }}
+            const active = () => bifangFinish() === item;
+            return <View role="radio" focusable testID={"wardrobe-finish-" + item} accessibilityState={{ checked: active() }}
               onPress={() => setBifangFinish(item)}
-              class={`flex-1 h-10 items-center justify-center rounded-lg ${active ? "bg-background" : ""}`}>
-              <Copy size={13} bold={active} muted={!active}>
+              class={`flex-1 min-h-11 items-center justify-center rounded-xl ${active() ? "bg-card border border-border" : ""}`}>
+              <Copy size={13} bold={active()} muted={!active()}>
                 {item === "plush" ? "3D 毛绒" : "3D 光滑"}
               </Copy>
             </View>;
@@ -503,28 +530,30 @@ export function SettingsWardrobeScreen() {
       </View>
 
       <View class="gap-2">
-        <Copy size={12} muted>配色</Copy>
+        <Copy size={13} bold muted class="px-1">配色</Copy>
         <View class="flex-row flex-wrap gap-2">
           {BIFANG_COLORS.map(opt => {
-            const active = bifangColor() === opt.key;
-            return <View role="radio" focusable testID={"wardrobe-color-" + opt.key} accessibilityState={{ checked: active }}
+            const active = () => bifangColor() === opt.key;
+            return <View role="radio" focusable testID={"wardrobe-color-" + opt.key} accessibilityState={{ checked: active() }}
               onPress={() => setBifangColor(opt.key)}
-              class={`flex-row items-center gap-2 rounded-xl px-3 py-2.5 ${active ? "bg-secondary border border-primary" : "bg-secondary"}`}
+              class={`min-h-11 flex-row items-center gap-2 rounded-2xl px-3 py-2.5 bg-card border ${active() ? "border-primary" : "border-border"}`}
               style={{ width: "31%" }}>
-              <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: opt.hex }}/>
-              <Copy size={12} bold={active}>{opt.name}</Copy>
+              <View class="items-center justify-center" style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: opt.hex }}>
+                {active() ? <View class="w-1.5 h-1.5 rounded-full bg-card"/> : null}
+              </View>
+              <Copy size={12} bold={active()} lines={1} class="flex-1">{opt.name}</Copy>
             </View>;
           })}
         </View>
       </View>
 
       <View class="gap-2">
-        <Copy size={12} muted>状态预览</Copy>
+        <Copy size={13} bold muted class="px-1">状态预览</Copy>
         <View class="flex-row flex-wrap gap-2">
           {PREVIEW_MOODS.map(m =>
             <View role="button" focusable onPress={() => { hapticSelection(); previewMood.set(m.key); }}
-              class={`rounded-xl px-3.5 py-2 ${previewMood() === m.key ? "bg-primary" : "bg-secondary"}`}>
-              <Copy size={12} bold={previewMood() === m.key} class={previewMood() === m.key ? "text-primary-foreground" : ""}>{m.label}</Copy>
+              class={`min-h-10 justify-center rounded-full px-4 py-1.5 border ${previewMood() === m.key ? "bg-primary border-primary" : "bg-card border-border"}`}>
+              <Copy size={13} bold={previewMood() === m.key} class={previewMood() === m.key ? "text-primary-foreground" : ""}>{m.label}</Copy>
             </View>)}
         </View>
       </View>
@@ -565,34 +594,42 @@ export function SettingsNotificationsScreen() {
 
   return <View class="flex-1 bg-background">
     <PageHeader title="通知与数据" back={() => navigation.pop()}/>
-    <Scroll testID="notifications-body" class="flex-1" contentClass="px-5 pb-10">
-      <View class="py-5 gap-2 border-b border-border">
+    <Scroll testID="notifications-body" class="flex-1" contentClass="px-4 pt-2 pb-12 gap-4">
+      <View class="rounded-2xl border border-border bg-card p-4 gap-2.5">
         <View class="flex-row items-center justify-between gap-3">
-          <Copy bold size={17} class="flex-1">本机提醒</Copy>
-          <Copy size={14} muted>{reminderAccess(permission())}</Copy>
+          <View class="flex-row items-center gap-2 flex-1">
+            <ControlIcon name="bell" size={17} tone="link"/>
+            <Copy bold size={16}>本机提醒</Copy>
+          </View>
+          <View class={`rounded-full px-2.5 py-0.5 ${permission() === "authorized" ? "bg-accent" : "bg-secondary"}`}>
+            <Copy size={12} bold={permission() === "authorized"} muted={permission() !== "authorized"} class={permission() === "authorized" ? "text-accent-foreground" : ""}>{reminderAccess(permission())}</Copy>
+          </View>
         </View>
-        {permission() !== "unsupported" ? <Copy size={15} muted>{permission() === "denied"
+        {permission() !== "unsupported" ? <Copy size={14} muted>{permission() === "denied"
           ? "请在 iPhone 的「设置」里允许通知，再请毕方设置提醒。"
           : permission() === "undetermined" ? "在对话里告诉毕方多久后提醒你。首次确认提醒时，iPhone 会询问是否允许通知。"
           : "在对话里设置一次性提醒，之后可以在「此刻」查看或取消。通知方式由 iPhone 设置控制。"}</Copy> : null}
         {permission() === "unknown" ? <Action title="重新读取" onPress={() => refresh.set(refresh() + 1)}/> : null}
       </View>
-      <View class="py-5 gap-2 border-b border-border">
-        <Copy bold size={17}>确认与交付</Copy>
-        <Copy size={15} muted>待确认的操作和交付结果会出现在「此刻」，目前没有系统推送。</Copy>
+
+      <View class="rounded-2xl border border-border bg-card p-4 gap-2">
+        <Copy bold size={16}>确认与交付</Copy>
+        <Copy size={14} muted>待确认的操作和交付结果会出现在「此刻」，目前没有系统推送。</Copy>
       </View>
 
-      <View class="py-5 gap-3">
-        <Copy size={17} bold>本机记录</Copy>
-        {chatClearBlocker() ? <Copy size={15} muted>{chatClearBlocker()}</Copy> : confirmingClear() ? <View class="gap-2">
-          <Copy size={15}>将清除本机显示的对话、草稿、委托和交付记录。未同步的内容无法恢复。</Copy>
-          <Copy size={14} muted>保留记忆、外观、账号和电脑连接。不会删除服务端或模型的历史记录。</Copy>
-          <Action title="取消" onPress={() => confirmingClear.set(false)}/>
-          <Action title="确认清除" variant="destructive" onPress={() => {
-            hapticSelection();
-            clearLocalChatCache();
-            confirmingClear.set(false);
-          }}/>
+      <View class="rounded-2xl border border-border bg-card p-4 gap-3">
+        <Copy size={16} bold>本机记录</Copy>
+        {chatClearBlocker() ? <Copy size={14} muted>{chatClearBlocker()}</Copy> : confirmingClear() ? <View class="gap-2.5">
+          <Copy size={14}>将清除本机显示的对话、草稿、委托和交付记录。未同步的内容无法恢复。</Copy>
+          <Copy size={13} muted>保留记忆、外观、账号和电脑连接。不会删除服务端或模型的历史记录。</Copy>
+          <View class="flex-row gap-2.5 pt-1">
+            <Action grow title="取消" onPress={() => confirmingClear.set(false)}/>
+            <Action grow title="确认清除" variant="destructive" onPress={() => {
+              hapticSelection();
+              clearLocalChatCache();
+              confirmingClear.set(false);
+            }}/>
+          </View>
         </View> : <Action title="清除本机对话记录" onPress={() => confirmingClear.set(true)}/>}
       </View>
     </Scroll>

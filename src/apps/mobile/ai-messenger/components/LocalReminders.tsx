@@ -1,7 +1,7 @@
 import { Reminders } from "bifang-native";
 import { effect, lifecycle, platform, signal, View } from "nsh";
 import { reminderRevision } from "../store";
-import { Copy } from "../ui";
+import { ControlIcon, Copy } from "../ui";
 
 export const reminderSource = {
   pending: () => Reminders.pending(),
@@ -69,22 +69,29 @@ export function LocalReminders(p: { onVisible: (visible: boolean) => void }) {
     }
   }
 
-  return <View>{items().length || notice() ? <View class="px-5 py-4 gap-2">
-    <Copy size={17} bold>接下来的提醒</Copy>
-    {notice() ? <Copy size={13} muted>{notice()}</Copy> : null}
-    {readFailed() ? <View role="button" focusable testID="retry-reminders"
-      onPress={() => reminderRevision.set(reminderRevision() + 1)} class="min-h-11 justify-center">
-      <Copy size={14} class="text-obf-link">重新读取</Copy>
-    </View> : null}
-    {items().map(item => <View class="min-h-12 flex-row items-center gap-3">
-      <View class="flex-1 py-2 gap-1">
-        <Copy size={16}>{item.text}</Copy>
-        <Copy size={13} muted>{reminderTime(item.dueAt)}</Copy>
-      </View>
-      <View role="button" focusable testID={"cancel-reminder-" + item.id} accessibilityLabel={"取消提醒：" + item.text}
-        onPress={() => cancel(item.id)} class="min-h-11 min-w-11 justify-center items-center">
-        <Copy size={14} muted>取消</Copy>
-      </View>
-    </View>)}
+  return <View>{items().length || notice() ? <View class="px-4 gap-2">
+    <View class="px-1 flex-row items-center gap-2">
+      <ControlIcon name="clock" size={16} tone="link"/>
+      <Copy size={16} bold>接下来的提醒</Copy>
+    </View>
+    <View class="rounded-2xl border border-border bg-card overflow-hidden">
+      {notice() ? <View class="px-4 py-3 gap-1">
+        <Copy size={13} muted>{notice()}</Copy>
+        {readFailed() ? <View role="button" focusable testID="retry-reminders"
+          onPress={() => reminderRevision.set(reminderRevision() + 1)} class="self-start min-h-11 justify-center">
+          <Copy size={14} bold class="text-obf-link">重新读取</Copy>
+        </View> : null}
+      </View> : null}
+      {items().map((item, idx) => <View class={`min-h-14 px-4 py-3 flex-row items-center gap-3 ${idx > 0 || notice() ? "border-t border-border" : ""}`}>
+        <View class="flex-1 gap-0.5">
+          <Copy size={15} bold>{item.text}</Copy>
+          <Copy size={13} class="text-obf-link">{reminderTime(item.dueAt)}</Copy>
+        </View>
+        <View role="button" focusable testID={"cancel-reminder-" + item.id} accessibilityLabel={"取消提醒：" + item.text}
+          onPress={() => cancel(item.id)} class="min-h-11 min-w-11 justify-center items-center rounded-xl active:bg-secondary">
+          <Copy size={13} muted>取消</Copy>
+        </View>
+      </View>)}
+    </View>
   </View> : null}</View>;
 }

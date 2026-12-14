@@ -22,7 +22,7 @@ test("save, amend and reopen a task without sending it or overwriting another dr
   await app.press("id:task-options");
   await app.waitFor("id:task-title");
   await app.type("id:task-title", title);
-  await app.type("id:task-objective", goal);
+  await app.paste("id:task-objective", { text: goal });
   await app.waitUntil(() => footerVisible("task-form-body", "task-create"));
   await app.screenshot(".nsh/review/12-task-form.png");
   await app.press("id:task-create");

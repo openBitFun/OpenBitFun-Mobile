@@ -3,7 +3,7 @@ import { AlertDialog, Button } from "nsh/base";
 import { needsDecision, recoveryApproval, recoveryChoice, recoveryTitle } from "../domain/recovery";
 import type { RecoveryItem } from "../runtime/bridge";
 import { appState, activeConversationId, activeTurnId, recovering, recoveryFailed, recoverInterruptedTurn } from "../store";
-import { Action, Copy } from "../ui";
+import { Action, ControlIcon, Copy } from "../ui";
 
 export function RecoveryCard(p: { item: RecoveryItem }) {
   const approval = computed(() => recoveryApproval(appState(), p.item));
@@ -49,25 +49,34 @@ export function RecoveryCard(p: { item: RecoveryItem }) {
     if (item.conversationId !== activeConversationId() || (action !== "done" && action !== "failed")) return;
     await recoverInterruptedTurn(item, action === "done" ? "mark_succeeded" : "mark_failed");
   }
-  return <View class="mt-2 rounded-2xl border border-border bg-card p-4 gap-2">
-    {source() ? <Copy size={13} muted>{source()}</Copy> : null}
+  return <View class="mt-2 rounded-3xl border border-border bg-card p-4 gap-2.5">
+    <View class="flex-row items-center gap-2">
+      <View class={`h-7 w-7 rounded-lg items-center justify-center ${needsDecision(p.item) ? "bg-obf-warning" : "bg-accent"}`}>
+        <ControlIcon name={needsDecision(p.item) ? "alert" : "now"} size={15} tone={needsDecision(p.item) ? "warning" : "accent"}/>
+      </View>
+      {source() ? <Copy size={12} muted class="flex-1">{source()}</Copy>
+        : <Copy size={12} bold class={needsDecision(p.item) ? "text-obf-warning-ink" : "text-obf-link"}>
+          {needsDecision(p.item) ? "待核对结果" : "可恢复进度"}
+        </Copy>}
+    </View>
     <Copy size={17} bold>{recoveryTitle(p.item)}</Copy>
-    {approval() ? <View>
-      {showPreview() && approval()?.argumentsPreview ? <View class="border-l-2 border-border pl-3 py-0.5">
-        <Copy size={15} lines={expanded() ? undefined : 3}>{approval()?.argumentsPreview}</Copy>
+    {approval() ? <View class="gap-1">
+      {showPreview() && approval()?.argumentsPreview ? <View class="rounded-2xl bg-secondary px-3.5 py-2.5 flex-row gap-2.5">
+        <View class="w-[3px] self-stretch rounded-full bg-obf-link"/>
+        <View class="min-w-0 flex-1"><Copy size={14} lines={expanded() ? undefined : 3}>{approval()?.argumentsPreview}</Copy></View>
       </View> : null}
       <Button testID={"recovery-source-" + p.item.turnId} expanded={expanded()}
-        onPress={() => expanded.set(!expanded())} class="min-h-11 justify-center active:opacity-60">
-        <Copy size={14} class="text-obf-link">{expanded() ? "收起授权记录" : "查看原授权 ›"}</Copy>
+        onPress={() => expanded.set(!expanded())} class="self-start min-h-11 justify-center active:opacity-60">
+        <Copy size={13} bold class="text-obf-link">{expanded() ? "收起授权记录" : "查看原授权 ›"}</Copy>
       </Button>
-      {expanded() ? <View class="gap-1 pb-2">
-        <Copy size={14} bold>已允许本次操作</Copy>
-        <Copy size={14}>{approval()?.resource}</Copy>
-        {approval()?.purpose ? <Copy size={14} muted>{approval()?.purpose}</Copy> : null}
+      {expanded() ? <View class="rounded-2xl bg-secondary px-3.5 py-2.5 gap-1">
+        <Copy size={13} bold>已允许本次操作</Copy>
+        <Copy size={13}>{approval()?.resource}</Copy>
+        {approval()?.purpose ? <Copy size={13} muted>{approval()?.purpose}</Copy> : null}
       </View> : null}
     </View> : null}
     <Copy size={14} class={recoveryFailed() === p.item ? "text-obf-warning-ink" : "text-muted-foreground"}>{detail()}</Copy>
-    <Action testID={"recover-" + p.item.turnId} disabled={!!recovering() || !!activeTurnId()} title={actionLabel()}
+    <Action testID={"recover-" + p.item.turnId} variant="primary" disabled={!!recovering() || !!activeTurnId()} title={actionLabel()}
       onPress={() => void resume()}/>
   </View>;
 }

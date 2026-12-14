@@ -1,6 +1,7 @@
 import { recoveryTitle, needsDecision } from "../domain/recovery";
 import { MemoryRow } from "../components/MemoryRow";
 import { DeliveryPreview } from "../components/DeliveryPreview";
+import { BifangSprite } from "../components/BifangCompanion";
 import { Button } from "nsh/base";
 import { LocalReminders } from "../components/LocalReminders";
 import { computed, Scroll, signal, View } from "nsh";
@@ -9,7 +10,7 @@ import { ApprovalCard } from "../components/ApprovalCard";
 import { turnGoal, currentWork, type pendingApprovals } from "../domain/attention";
 import { navigation, openChat } from "../navigation";
 import { conversationById } from "../domain/model";
-import { Copy } from "../ui";
+import { ControlIcon, Copy } from "../ui";
 import { TaskCard } from "../components/TaskCard";
 import type { State, TaskStatus } from "../domain/types";
 
@@ -18,7 +19,7 @@ const TASK_PRIORITY: Record<TaskStatus, number> = {
   draft: 6, completed: 7, cancelled: 8
 };
 
-export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingApprovals> }) {
+export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingApprovals>; clock?: number }) {
   const expanded = signal(false);
   const showSaved = signal(false);
   const reminders = signal(false);
@@ -33,6 +34,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
   const progress = computed(() => currentWork(p.state, p.approvals));
   const quiet = () => !interrupted().length && !artifacts().length && !p.approvals.length && !progress().length && !reminders();
   const savedCount = () => drafts().length + memos().length;
+  const onlineComputers = () => p.state.devices.filter(d => d.online && !d.presenceUnknown && d.awarenessEnabled !== false).length;
 
   // A source link targets a particular message even when history has an older bookmark.
   function openMessage(thread: string, messageId: string) {
@@ -46,67 +48,107 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     openChat(thread);
   }
 
-  return <Scroll testID="now-body" class="flex-1 bg-background" contentClass="pt-2 pb-16">
-    {p.approvals.length ? <View class="px-4 py-3 gap-3">
+  return <Scroll testID="now-body" class="flex-1 bg-background" contentClass="pt-4 pb-20 gap-4">
+    {p.approvals.length ? <View class="px-4 gap-3">
       {p.approvals.map(message =>
-        <ApprovalCard request={message.liveApproval} clock={Date.now()}
+        <ApprovalCard request={message.liveApproval} clock={p.clock ?? Date.now()}
           goal={turnGoal(p.state, message.conversationId, message.liveApproval.turnId)}
           source={conversationById(p.state, message.conversationId)?.title ?? "毕方"}
           onSource={() => openMessage(message.conversationId, message.id)}/>
       )}
     </View> : null}
-    {interrupted().map(item =>
-      <View role="button" focusable testID={"now-recover-" + item.turnId}
-        class="px-5 py-4 border-b border-border flex-row items-center gap-2 active:bg-secondary"
-        onPress={() => {
-          removeChatReadingPosition(item.conversationId);
-          openChat(item.conversationId);
-        }}>
-        <View class="min-w-0 flex-1 gap-1">
-          <Copy size={13} bold class={needsDecision(item) ? "text-obf-warning-ink" : "text-obf-link"}>
-            {needsDecision(item) ? "需要核对" : "可以继续"} · {conversationById(p.state, item.conversationId)?.title}
-          </Copy>
-          <Copy bold size={17} lines={2}>{turnGoal(p.state, item.conversationId, item.turnId) || recoveryTitle(item)}</Copy>
-          {turnGoal(p.state, item.conversationId, item.turnId) ? <Copy size={14} muted>{recoveryTitle(item)}</Copy> : null}
+
+    {interrupted().length ? <View class="px-4 gap-2.5">
+      {interrupted().map(item =>
+        <View role="button" focusable testID={"now-recover-" + item.turnId}
+          class="rounded-2xl border border-border bg-card px-4 py-3.5 flex-row items-center gap-3 active:bg-secondary"
+          onPress={() => {
+            removeChatReadingPosition(item.conversationId);
+            openChat(item.conversationId);
+          }}>
+          <View class={`h-9 w-9 shrink-0 rounded-xl items-center justify-center ${needsDecision(item) ? "bg-obf-warning" : "bg-accent"}`}>
+            <ControlIcon name={needsDecision(item) ? "alert" : "now"} size={18} tone={needsDecision(item) ? "warning" : "accent"}/>
+          </View>
+          <View class="min-w-0 flex-1 gap-1">
+            <Copy size={12} bold class={needsDecision(item) ? "text-obf-warning-ink" : "text-obf-link"}>
+              {needsDecision(item) ? "需要核对" : "可以继续"} · {conversationById(p.state, item.conversationId)?.title}
+            </Copy>
+            <Copy bold size={16} lines={2}>{turnGoal(p.state, item.conversationId, item.turnId) || recoveryTitle(item)}</Copy>
+            {turnGoal(p.state, item.conversationId, item.turnId) ? <Copy size={13} muted>{recoveryTitle(item)}</Copy> : null}
+          </View>
+          <ControlIcon name="chevron" size={16} tone="muted"/>
+        </View>)}
+    </View> : null}
+
+    {progress().length ? <View class="px-4 gap-2.5">
+      {progress().map(item => <Button testID={"now-progress-" + item.id}
+        class="rounded-2xl border border-border bg-card px-4 py-3.5 gap-2 active:bg-secondary"
+        onPress={() => openMessage(item.thread, item.id)}>
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center gap-2 rounded-full bg-accent px-2.5 py-0.5">
+            <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
+            <Copy size={12} bold class="text-accent-foreground">{item.activity}</Copy>
+          </View>
+          <ControlIcon name="chevron" size={16} tone="muted"/>
         </View>
-        <Copy size={18} muted>›</Copy>
-      </View>)}
-    {progress().map(item => <Button testID={"now-progress-" + item.id}
-      class="px-5 py-4 border-b border-border gap-1 active:bg-secondary"
-      onPress={() => openMessage(item.thread, item.id)}>
-      <Copy size={13} bold class="text-obf-link">{item.activity}</Copy>
-      <Copy size={17} bold lines={2}>{item.goal}</Copy>
-      <Copy size={13} muted>{item.source} ›</Copy>
-    </Button>)}
+        <Copy size={16} bold lines={2}>{item.goal}</Copy>
+        <Copy size={12} muted>{item.source}</Copy>
+      </Button>)}
+    </View> : null}
+
     <LocalReminders onVisible={visible => reminders.set(visible)}/>
-    {artifacts().length ? <View>
-      <View class="px-5 min-h-11 flex-row items-center justify-between">
-        <Copy size={18} bold>最近交付</Copy>
+
+    {artifacts().length ? <View class="px-4 gap-2.5">
+      <View class="px-1 min-h-10 flex-row items-center justify-between">
+        <Copy size={16} bold>最近交付</Copy>
         {artifacts().length > 2 ? <Button expanded={expanded()} onPress={() => expanded.set(!expanded())}
-          class="min-h-11 min-w-11 justify-center items-end">
-          <Copy size={14} class="text-obf-link">{expanded() ? "收起" : "查看全部"}</Copy>
+          class="min-h-11 min-w-11 justify-center items-end active:opacity-60">
+          <Copy size={13} bold class="text-obf-link">{expanded() ? "收起" : "查看全部"}</Copy>
         </Button> : null}
       </View>
-      {(expanded() ? artifacts() : artifacts().slice(0, 2)).map(item => <DeliveryPreview state={p.state} item={item}/>)}
+      <View class="gap-2.5">
+        {(expanded() ? artifacts() : artifacts().slice(0, 2)).map(item => <DeliveryPreview state={p.state} item={item}/>)}
+      </View>
     </View> : null}
-    {quiet() ? <View class="px-6 py-12 items-center gap-2">
-      <Copy bold size={18}>暂时没有待处理的事</Copy>
-      <Copy size={14} muted class="text-center">有结果或需要你决定时，我会在这里告诉你。</Copy>
-      <Button class="min-h-11 justify-center" onPress={() => openChat("primary")}>
-        <Copy size={15} class="text-obf-link">和毕方聊聊</Copy>
-      </Button>
+
+    {quiet() ? <View class="px-4 pt-6">
+      <View class="rounded-3xl border border-border bg-card px-6 py-8 items-center gap-3.5">
+        <BifangSprite mood="idle" size={72} interactive/>
+        <View class="items-center gap-1.5">
+          <Copy bold size={19}>暂时没有待处理的事</Copy>
+          <Copy size={14} muted class="text-center">有结果或需要你决定时，我会在这里告诉你。</Copy>
+        </View>
+        {onlineComputers() > 0 || p.state.memories.length > 0 ? <View class="flex-row flex-wrap justify-center gap-2 pt-0.5">
+          {onlineComputers() > 0 ? <View class="rounded-full bg-secondary px-3 py-1 flex-row items-center gap-1.5">
+            <View class="h-1.5 w-1.5 rounded-full bg-obf-success"/>
+            <Copy size={12} muted>{onlineComputers()} 台电脑在线</Copy>
+          </View> : null}
+          {p.state.memories.length > 0 ? <View class="rounded-full bg-secondary px-3 py-1">
+            <Copy size={12} muted>已记住 {p.state.memories.length} 条偏好</Copy>
+          </View> : null}
+        </View> : null}
+        <Button class="min-h-11 rounded-full bg-primary px-6 justify-center mt-1 active:opacity-80" onPress={() => openChat("primary")}>
+          <Copy size={14} bold class="text-primary-foreground">和毕方聊聊</Copy>
+        </Button>
+      </View>
     </View> : null}
-    {savedCount() ? <View class="pt-3">
-      <Button testID="now-saved" expanded={showSaved()} onPress={() => showSaved.set(!showSaved())}
-        class="px-5 min-h-12 flex-row items-center justify-between active:bg-secondary">
-        <Copy size={15} muted>留待继续 · {savedCount()}</Copy>
-        <Copy size={14} class="text-obf-link">{showSaved() ? "收起" : "展开"}</Copy>
-      </Button>
-      {showSaved() ? <View>
-        {drafts().map(task => <TaskCard compact state={p.state} task={task}
-          onPress={() => navigation.push({ name: "task", id: task.id })}/>)}
-        {memos().map(note => <MemoryRow item={note} inNow/>)}
-      </View> : null}
+
+    {savedCount() ? <View class="px-4">
+      <View class="rounded-2xl border border-border bg-card overflow-hidden">
+        <Button testID="now-saved" expanded={showSaved()} onPress={() => showSaved.set(!showSaved())}
+          class="px-4 min-h-12 flex-row items-center justify-between active:bg-secondary">
+          <View class="flex-row items-center gap-2">
+            <ControlIcon name="memory" size={16} tone="muted"/>
+            <Copy size={14} bold muted>留待继续 · {savedCount()}</Copy>
+          </View>
+          <Copy size={13} bold class="text-obf-link">{showSaved() ? "收起" : "展开"}</Copy>
+        </Button>
+        {showSaved() ? <View>
+          {drafts().map(task => <TaskCard compact state={p.state} task={task}
+            onPress={() => navigation.push({ name: "task", id: task.id })}/>)}
+          {memos().map(note => <MemoryRow item={note} inNow/>)}
+        </View> : null}
+      </View>
     </View> : null}
   </Scroll>;
 }

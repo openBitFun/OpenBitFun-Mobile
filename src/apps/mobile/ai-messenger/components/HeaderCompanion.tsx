@@ -2,18 +2,19 @@ import { colorScheme, createMotion, effect, Image, lifecycle, reduceMotion, sign
 import { mascotImage } from "../assets";
 import { bifangColor, bifangFinish, hapticImpact } from "../store";
 
-const portrait = 62;
+const portrait = 50;
 // The antenna meets the shell one quarter of the way down every wardrobe sprite.
 const antennaHeight = portrait / 4;
 
-export function HeaderCompanion(p: { running: boolean; visible: boolean }) {
+export function HeaderCompanion(p: { mood?: "idle" | "running" | "awaiting"; running?: boolean; visible: boolean }) {
   const breath = createMotion();
   const greeting = createMotion();
   const antenna = createMotion();
   const blinking = signal(false);
   const happy = signal(false);
   const awake = () => p.visible && lifecycle() === "active";
-  const mood = () => happy() ? "done" : p.running ? "running" : "idle";
+  const effective = () => p.mood ?? (p.running ? "running" : "idle");
+  const mood = () => happy() ? "done" : effective();
   const image = () => mascotImage(bifangColor(), bifangFinish(), mood());
   const dark = () => colorScheme() === "dark";
   let greetingTimer: ReturnType<typeof setTimeout>;
@@ -31,7 +32,7 @@ export function HeaderCompanion(p: { running: boolean; visible: boolean }) {
     }
     if (animated) {
       void breath.play({
-        keyframes: { scaleY: [1, 1.014, 1] }, duration: 5800, easing: "easeInOut", iterations: "infinite",
+        keyframes: { scaleY: [1, 1.016, 1] }, duration: 5400, easing: "easeInOut", iterations: "infinite",
       });
       blinkTimer = setTimeout(blink, 2200);
     }
@@ -53,7 +54,7 @@ export function HeaderCompanion(p: { running: boolean; visible: boolean }) {
     greetingTimer = setTimeout(() => happy.set(false), 850);
     if (reduceMotion()) return;
     void greeting.play({
-      keyframes: { rotate: [0, -3.2, .5, 0], scale: [1, 1.035, 1.008, 1] },
+      keyframes: { rotate: [0, -3.2, .5, 0], scale: [1, 1.04, 1.01, 1] },
       duration: 520, easing: "easeInOut",
     });
     void antenna.play({
@@ -65,15 +66,15 @@ export function HeaderCompanion(p: { running: boolean; visible: boolean }) {
   }
 
   return <View role="button" focusable testID="bifang-window" accessibilityLabel="摸摸毕方" onPress={greet}
-    class="items-center justify-center bg-secondary" style={{
-      width: 86, height: 68, borderRadius: 26, overflow: "hidden",
-      backgroundImage: dark() ? "linear-gradient(#292925, #343430)" : "linear-gradient(#f1f2f0, #fcfcfb)",
+    class="items-center justify-center bg-card" style={{
+      width: 68, height: 54, borderRadius: 20, overflow: "hidden",
+      backgroundImage: dark() ? "linear-gradient(#242420, #2D2D28)" : "linear-gradient(#F3F5F4, #FFFFFF)",
     }}>
-    <View class="absolute inset-0" style={{ borderRadius: 26,
-      boxShadow: [{ inset: true, x: 0, y: 1, blur: 4, color: "rgba(48,44,37,0.10)" }],
+    <View class="absolute inset-0" style={{ borderRadius: 20,
+      boxShadow: [{ inset: true, x: 0, y: 1, blur: 3, color: "rgba(22,22,20,0.07)" }],
     }}/>
-    <View style={{ position: "absolute", bottom: 3, width: 34, height: 5, borderRadius: 17,
-      backgroundImage: "radial-gradient(ellipse, rgba(42,47,44,0.19), transparent)",
+    <View style={{ position: "absolute", bottom: 2, width: 28, height: 4, borderRadius: 14,
+      backgroundImage: "radial-gradient(ellipse, rgba(22,22,20,0.16), transparent)",
     }}/>
     <View style={{ width: portrait, height: portrait, transformOrigin: "50% 95%", ...breath.style }}>
       <View style={{ width: portrait, height: portrait, transformOrigin: "50% 95%", ...greeting.style }}>
@@ -92,6 +93,7 @@ export function HeaderCompanion(p: { running: boolean; visible: boolean }) {
         </View>
       </View>
     </View>
-    <View class="pointer-events-none absolute inset-0 border border-border" style={{ borderRadius: 26 }}/>
+    {effective() !== "idle" ? <View class={`absolute right-1.5 bottom-1.5 h-2.5 w-2.5 rounded-full border-2 border-card ${effective() === "awaiting" ? "bg-obf-warning-ink" : "bg-obf-brand-dot"}`}/> : null}
+    <View class="pointer-events-none absolute inset-0 border border-border" style={{ borderRadius: 20 }}/>
   </View>;
 }

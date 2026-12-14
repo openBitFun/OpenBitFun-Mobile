@@ -1,5 +1,6 @@
 import { recoveryApproval } from "../domain/recovery";
 import { RecoveryCard } from "../components/RecoveryCard";
+import { RichText } from "../components/RichText";
 import { computed, effect, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
 import { discussions, prepareDiscussion, clearDiscussion, previewEdits, activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
@@ -12,6 +13,12 @@ import { ProposalCard } from "../components/ProposalCard";
 import { TaskCard } from "../components/TaskCard";
 import { GenUICard } from "../components/GenUICard";
 import type { Message, State } from "../domain/types";
+
+const STARTER_PROMPTS = [
+  { label: "看看电脑上最近的工作", prompt: "帮我看看电脑上最近正在进行的工作，列出值得先处理的。" },
+  { label: "整理今天要做的决定", prompt: "帮我梳理今天最需要做决定的几件事，按优先级列出来。" },
+  { label: "30 分钟后提醒我", prompt: "30 分钟后提醒我复核今天的进度。" },
+] as const;
 
 export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: number; state: State }) {
 
@@ -132,13 +139,16 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       item.id === message.sourceMessageId && item.conversationId === message.conversationId && item.authorId === "user");
     const prompt = source?.text;
     const included = () => draft() === prompt || draft().endsWith("\n\n" + prompt);
-    return <View class="max-w-[92%] gap-1 py-1">
-      <Copy size={14} bold>{uncertain ? "操作结果待核对" : message.replyFailure === "start"
-        ? "未能确认发送状态" : message.text ? "回复中断" : "暂时没有收到回复"}</Copy>
+    return <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card px-4 py-3 gap-1.5">
+      <View class="flex-row items-center gap-2">
+        <ControlIcon name="alert" size={16} tone="warning"/>
+        <Copy size={14} bold>{uncertain ? "操作结果待核对" : message.replyFailure === "start"
+          ? "未能确认发送状态" : message.text ? "回复中断" : "暂时没有收到回复"}</Copy>
+      </View>
       <Copy size={13} muted lines={3}>{uncertain
         ? "请先核对操作是否已完成，避免重复执行。"
         : "请检查网络和模型设置" + (message.requestModel ? " · " + message.requestModel : "")}</Copy>
-      {!uncertain ? <View class="flex-row flex-wrap gap-4">
+      {!uncertain ? <View class="flex-row flex-wrap gap-3 pt-0.5">
         {prompt ? <Button testID="reply-edit" disabled={included()} class="min-h-11 justify-center active:opacity-60"
           onPress={() => {
             if (included() || message.conversationId !== threadId()) return;
@@ -169,8 +179,8 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     }
 
     if (message.kind === "system") {
-      return <View class="items-center py-0.5">
-        <View class="max-w-[92%] rounded-2xl bg-muted px-3.5 py-2 gap-1">
+      return <View class="items-center py-1">
+        <View class="max-w-[92%] rounded-full bg-secondary px-3.5 py-1.5 gap-1">
           <Copy size={12} muted>{message.text}</Copy>
           {linkedTask ? <View role="button" focusable onPress={() => navigation.push({ name: "task", id: linkedTask.id })} class="self-start">
             <Copy size={12} bold class="text-obf-link">查看任务「{linkedTask.title}」 ›</Copy>
@@ -196,15 +206,24 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         void changeMemory({ type: "decide_memory_proposal", messageId: message.id, decision });
       }
       return <View class="items-start w-full">
-        <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card p-4 gap-2.5">
-          <Copy size={13} bold class="text-obf-link">记忆提议 · {prop.scope}</Copy>
-          <Copy size={16}>{prop.text}</Copy>
-          {prop.status === "pending" ? <View class="gap-1">
-            <Copy size={13} muted>仅用于当前对话</Copy>
-            {memoryWrites()[prop.id] === "failed" ? <Copy size={14} class="text-obf-warning-ink">保存失败，请重试。</Copy> : null}
-            <Action variant="primary" title={busy() ? "保存中…" : "在此会话记住"} disabled={busy()} onPress={() => decide("accept")}/>
-            <Action variant="quiet" title="不用" disabled={busy()} onPress={() => decide("dismiss")}/>
-          </View> : <Copy size={14} muted>{prop.status === "dismissed" ? "已忽略" :
+        <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card p-4 gap-3">
+          <View class="flex-row items-center gap-2">
+            <View class="h-7 w-7 rounded-lg bg-accent items-center justify-center">
+              <ControlIcon name="memory" size={15} tone="accent"/>
+            </View>
+            <Copy size={13} bold class="text-obf-link">记忆提议 · {prop.scope}</Copy>
+          </View>
+          <View class="rounded-xl bg-secondary px-3.5 py-2.5">
+            <Copy size={15}>{prop.text}</Copy>
+          </View>
+          {prop.status === "pending" ? <View class="gap-2">
+            <Copy size={12} muted>仅用于当前对话</Copy>
+            {memoryWrites()[prop.id] === "failed" ? <Copy size={13} class="text-obf-warning-ink">保存失败，请重试。</Copy> : null}
+            <View class="flex-row gap-2">
+              <Action grow variant="quiet" title="不用" disabled={busy()} onPress={() => decide("dismiss")}/>
+              <Action grow variant="primary" title={busy() ? "保存中…" : "在此会话记住"} disabled={busy()} onPress={() => decide("accept")}/>
+            </View>
+          </View> : <Copy size={13} muted>{prop.status === "dismissed" ? "已忽略" :
             saved() ? "已记住，仅用于当前对话" : "这条记忆已删除"}</Copy>}
         </View>
       </View>;
@@ -217,16 +236,22 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       const editKey = JSON.stringify([accountId, matchedThread?.id, matchedThread?.peerUserId, message.id]);
       const edit = () => previewEdits()[editKey];
       return <View class="items-start w-full">
-        <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card p-4 gap-2">
-          <Copy size={13} bold class={edit()?.status === "unknown" ? "text-obf-warning-ink" : "text-obf-link"}>给 {sug.recipient} · {edit()?.status === "unknown" ? "发送结果待核对" : edit()?.status === "sending" ? "发送中" : edit()?.status === "submitted" ? "已提交" : edit() ? "已编辑草稿" : "草稿"}</Copy>
-          <View testID={"draft-body-" + message.id}><Copy size={16}>{edit()?.body ?? sug.body}</Copy></View>
+        <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card p-4 gap-2.5">
+          <View class="flex-row items-center justify-between gap-2">
+            <Copy size={13} bold class={edit()?.status === "unknown" ? "text-obf-warning-ink" : "text-obf-link"}>
+              给 {sug.recipient} · {edit()?.status === "unknown" ? "发送结果待核对" : edit()?.status === "sending" ? "发送中" : edit()?.status === "submitted" ? "已提交" : edit() ? "已编辑草稿" : "草稿"}
+            </Copy>
+          </View>
+          <View testID={"draft-body-" + message.id} class="rounded-xl bg-secondary px-3.5 py-2.5">
+            <Copy size={15}>{edit()?.body ?? sug.body}</Copy>
+          </View>
           {sug.note ? <Copy size={12} muted>仅自己可见 · {sug.note}</Copy> : null}
           {matchedThread?.peerUserId && accountId ? <View role="button" focusable
             onPress={() => edit()?.status === "submitted" ? openChat(matchedThread.id) : navigation.push({
               name: "outbound_preview",
               draft: { kind: "direct_im", editKey, login: matchedThread.peerLogin, threadId: matchedThread.id, recipient: matchedThread.title, requestedRecipient: sug.recipient, peerUserId: matchedThread.peerUserId!, accountId, initialText: sug.body },
             })}
-            class="self-start min-h-11 justify-center rounded-full bg-primary px-4 mt-1">
+            class="self-start min-h-11 justify-center rounded-full bg-primary px-4 mt-0.5 active:opacity-80">
             <Copy size={14} bold class="text-primary-foreground">{edit()?.status === "submitted" ? "查看会话" : edit()?.status === "unknown" ? "核对发送结果" : "编辑并预览发送"}</Copy>
           </View> : <Copy size={12} muted>{accountId ? "请用联系人的完整账号核对收件人。" : "登录并关联联系人后可发送。"}</Copy>}
         </View>
@@ -256,6 +281,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     const editable = !direct() && mine && message.kind === "text";
     const liveImQuotable = direct() && !mine && message.kind === "text";
     const hasActions = editable || liveImQuotable;
+    const isAssistantProse = !direct() && !mine && message.kind === "text";
     const memoSaved = () => p.state.memories.some(m => m.id === "memo-" + message.id);
     const previous = () => p.state.proposals.find(t => t.id === "proposal-from-" + message.id &&
       t.conversationId === message.conversationId && t.status !== "dismissed");
@@ -263,23 +289,36 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       const id = message.taskId || previous()?.taskId;
       return id ? p.state.tasks.find(task => task.id === id && task.status === "draft" && task.conversationId === message.conversationId) : undefined;
     };
-    return <View class={mine ? "items-end gap-1" : "items-start gap-1"}>
-      {message.discussionOnly ? <Copy muted size={12}>仅讨论</Copy> : null}
-      {!message.replyFailure || message.text ? <View role={hasActions ? "button" : undefined} focusable={hasActions}
+    return <View class={mine ? "items-end gap-1.5" : "items-start gap-1.5"}>
+      {message.discussionOnly ? <View class="rounded-full bg-secondary px-2.5 py-0.5"><Copy muted size={11} bold>仅讨论</Copy></View> : null}
+      {!message.replyFailure || message.text ? (isAssistantProse ? <View class="w-full py-1.5 px-1 gap-2">
+        {message.toolNote ? <View class="self-start flex-row items-center gap-1.5 rounded-full bg-accent px-3 py-1">
+          <View class="h-1.5 w-1.5 rounded-full bg-obf-link"/>
+          <Copy size={12} bold class="text-accent-foreground">{message.toolNote}</Copy>
+        </View> : null}
+        {message.text ? <RichText text={message.text} compact bodySize={16}/>
+          : message.streaming && !message.toolNote ? <View class="flex-row items-center gap-2 py-1">
+            <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
+            <Copy size={15} muted>正在回复…</Copy>
+          </View> : null}
+        {message.error ? <Copy size={12} class="text-obf-warning-ink">{message.turnId ? "上次回复已中断" : message.error}</Copy> : null}
+      </View> : <View role={hasActions ? "button" : undefined} focusable={hasActions}
         testID={hasActions ? "message-actions-" + message.id : undefined}
         onPress={hasActions ? () => toggleMessage(message.id) : undefined}
         onLongPress={hasActions ? () => selectedMessageId.set(message.id) : undefined}
-        class={`max-w-[88%] rounded-2xl px-3.5 py-2.5 gap-1.5 ${mine ? "bg-accent" : "bg-secondary"}`}>
+        class={`max-w-[85%] px-4 py-2.5 gap-1.5 ${mine
+          ? "rounded-[20px] rounded-br-[6px] bg-accent"
+          : "rounded-[20px] rounded-bl-[6px] bg-card border border-border"}`}>
         {message.toolNote ? <Copy size={11} bold class="text-obf-link">{message.toolNote}</Copy> : null}
-        {message.text ? <Copy class={mine ? "text-accent-foreground" : ""}>{message.text}</Copy>
+        {message.text ? <Copy size={16} class={mine ? "text-accent-foreground" : ""}>{message.text}</Copy>
           : message.streaming && !message.toolNote ? <Copy muted>正在回复…</Copy> : null}
         {message.deliveryStatus === "queued_offline" ? <Copy size={12} class={mine ? "text-accent-foreground" : "text-obf-warning-ink"}>待发送 · 重新连接后自动重试</Copy> : null}
-        {mine && message.deliveryStatus === "failed" ? <Copy size={12} class="text-accent-foreground">发送失败</Copy> : null}
+        {mine && message.deliveryStatus === "failed" ? <Copy size={12} class="text-destructive">发送失败</Copy> : null}
         {message.error ? <Copy size={12} class="text-obf-warning-ink">{message.turnId ? "上次回复已中断" : message.error}</Copy> : null}
-      </View> : null}
+      </View>) : null}
       {!direct() && message.replyFailure ? replyRecovery(message) : null}
       {liveImQuotable && selectedMessageId() === message.id ? <View role="button" focusable
-        testID="quote-to-draft" class="min-h-11 justify-center rounded-xl bg-secondary px-3 active:opacity-60"
+        testID="quote-to-draft" class="min-h-11 justify-center rounded-full border border-border bg-card px-4 active:opacity-60"
         onPress={() => {
           if (!direct() || message.conversationId !== threadId()) return;
           const quoted = `帮我私下核对${conversation().title}发来的这条消息（不要回写给对方）：「${message.text}」`;
@@ -295,17 +334,17 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       </View> : null}
       {editable && saved() ? <Button testID={"saved-message-" + message.id}
         onPress={() => { const task = saved(); if (task) navigation.push({ name: "task", id: task.id }); }}
-        class="min-h-11 justify-center px-2 active:opacity-60">
-        <Copy size={13} class="text-obf-link">{saved()?.archivedAt !== undefined ? "查看已收起的草稿" : "查看草稿"} ›</Copy>
+        class="min-h-11 flex-row items-center gap-1 rounded-full bg-card border border-border px-3.5 active:opacity-60">
+        <Copy size={13} bold class="text-obf-link">{saved()?.archivedAt !== undefined ? "查看已收起的草稿" : "查看草稿"} ›</Copy>
       </Button> : null}
       {editable && selectedMessageId() === message.id ? <View class="flex-row gap-2">
-        <View role="button" focusable class="min-h-11 justify-center px-3 active:opacity-60"
+        <View role="button" focusable class="min-h-11 justify-center rounded-full bg-card border border-border px-3.5 active:opacity-60"
           disabled={memoryWrites()["memo-" + message.id] === "pending"} onPress={() => memoSaved() ? activeTab.set("此刻") : void saveMemo(message)}>
-          <Copy size={14} muted>{memoSaved() ? "已留作备忘" : memoryWrites()["memo-" + message.id] === "failed" ? "重试保存" : "留作备忘"}</Copy>
+          <Copy size={13} muted>{memoSaved() ? "已留作备忘" : memoryWrites()["memo-" + message.id] === "failed" ? "重试保存" : "留作备忘"}</Copy>
         </View>
         {!previous() && !saved() ? <Button testID={"save-message-" + message.id}
-          onPress={() => saveMessageDraft(message)} class="min-h-11 justify-center px-3 active:opacity-60">
-          <Copy size={14} class="text-obf-link">存为草稿</Copy>
+          onPress={() => saveMessageDraft(message)} class="min-h-11 justify-center rounded-full bg-card border border-border px-3.5 active:opacity-60">
+          <Copy size={13} bold class="text-obf-link">存为草稿</Copy>
         </Button> : null}
       </View> : null}
 
@@ -366,7 +405,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     }
 
     return <View class="flex-1">
-      <List testID="chat-history" class="flex-1" contentClass="px-4 py-3 gap-2"
+      <List testID="chat-history" class="flex-1" contentClass="px-4 py-4 gap-3"
         keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive"
         each={messages()} keyExtractor={item => item.id} estimatedItemSize={54}
         initialScrollAtEnd={initialIndex < 0}
@@ -401,38 +440,61 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         onScrollDragStart={() => { openingAtEnd = false; }}
         onScroll={remember}
         header={() => <View>
-          {!messages().length ? <View class="items-start gap-1 rounded-2xl bg-secondary px-4 py-3 self-start max-w-[88%]">
-            <Copy>{direct() ? "和" + conversation().title + "的私聊" : modelConfig().ready
-              ? "今天想聊点什么？" : authState().signedIn
-                ? "账号已登录，选择模型后就可以开始对话了。"
-                : "连接模型后，就可以开始和毕方对话了。"}</Copy>
-            {!direct() && !modelConfig().ready ? <View role="button" focusable testID="empty-configure-model"
-              onPress={() => navigation.push({ name: "model_setup" })} class="min-h-11 justify-center active:opacity-60">
-              <Copy size={14} bold class="text-obf-link">连接模型 ›</Copy>
-            </View> : null}
-          </View> : null}
+          {!messages().length ? (direct() ? <View class="items-center py-8">
+            <View class="rounded-full bg-card border border-border px-4 py-2">
+              <Copy size={14} muted>{"和" + conversation().title + "的私聊"}</Copy>
+            </View>
+          </View> : !modelConfig().ready ? <View class="my-4 rounded-3xl border border-border bg-card p-5 gap-3">
+            <View class="flex-row items-center gap-2">
+              <View class="h-8 w-8 rounded-xl bg-accent items-center justify-center">
+                <ControlIcon name="cpu" size={17} tone="accent"/>
+              </View>
+              <Copy size={16} bold>{authState().signedIn ? "选择模型即可开始对话" : "连接模型以唤醒毕方"}</Copy>
+            </View>
+            <Copy size={14} muted>{authState().signedIn
+              ? "账号已登录，选择模型后就可以开始对话了。"
+              : "连接模型后，就可以开始和毕方对话了。未配置前，也可以先用左下角 ＋ 写下想法草稿。"}</Copy>
+            <View role="button" focusable testID="empty-configure-model"
+              onPress={() => navigation.push({ name: "model_setup" })}
+              class="self-start min-h-11 rounded-full bg-primary px-5 justify-center active:opacity-80">
+              <Copy size={14} bold class="text-primary-foreground">连接模型 ›</Copy>
+            </View>
+          </View> : <View class="py-6 gap-4">
+            <View class="items-center gap-1.5 px-4">
+              <Copy size={20} bold>今天想聊点什么？</Copy>
+              <Copy size={13} muted class="text-center">直接说出你的目标，需要查电脑或发消息前都会先确认。</Copy>
+            </View>
+            <View class="gap-2">
+              {STARTER_PROMPTS.map(starter => <Button
+                onPress={() => { hapticSelection(); editDraft(starter.prompt); }}
+                class="min-h-12 rounded-2xl border border-border bg-card px-4 py-2.5 flex-row items-center justify-between gap-2 active:bg-secondary">
+                <Copy size={14} class="min-w-0 flex-1">{starter.label}</Copy>
+                <ControlIcon name="chevron" size={16} tone="muted"/>
+              </Button>)}
+            </View>
+          </View>) : null}
         </View>}
-        footer={() => <View class="gap-2">
+        footer={() => <View class="gap-2.5">
           {interruptions().map(item =>
             <RecoveryCard item={item}/>)}
 
-          {showSetup() || runtimeNotice() ? <View class="rounded-2xl bg-obf-warning px-3.5 py-2.5 flex-row items-center justify-between gap-2">
-            <Copy size={12} class="text-obf-warning-ink flex-1">{showSetup() ? "尚未配置模型。草稿已保留，设置后可继续发送。" : runtimeNotice()}</Copy>
+          {showSetup() || runtimeNotice() ? <View class="rounded-2xl bg-obf-warning px-4 py-3 flex-row items-center justify-between gap-2.5">
+            <Copy size={13} class="text-obf-warning-ink flex-1">{showSetup() ? "尚未配置模型。草稿已保留，设置后可继续发送。" : runtimeNotice()}</Copy>
             {showSetup() ? <View role="button" focusable testID="configure-model-from-chat"
-              onPress={() => navigation.push({ name: "model_setup" })} class="min-h-10 justify-center px-1">
-              <Copy size={12} bold class="text-obf-link">去设置</Copy>
+              onPress={() => navigation.push({ name: "model_setup" })} class="min-h-10 justify-center px-1.5">
+              <Copy size={13} bold class="text-obf-link">去设置</Copy>
             </View> : null}
             <View role="button" focusable onPress={() => showSetup() ? blockedDraft.set(null) : runtimeNotice.set(null)}>
-              <Copy size={12} bold class="text-obf-warning-ink">关闭</Copy>
+              <Copy size={13} bold class="text-obf-warning-ink">关闭</Copy>
             </View>
           </View> : null}
         </View>}>
         {item => <View>{renderMessage(item())}</View>}
       </List>
-      {readingAfter() ? <View class="items-center pt-1">
+      {readingAfter() ? <View class="items-center pb-1">
         <Button testID="chat-latest" onPress={() => jumpToLatest()}
-          class="h-11 px-4 rounded-full bg-secondary items-center justify-center active:opacity-70">
-          <Copy size={13} bold>{updates() ? updates() + " 条新消息 ↓" : "回到最新 ↓"}</Copy>
+          class="h-10 px-4 rounded-full border border-border bg-card items-center justify-center active:opacity-70">
+          <Copy size={13} bold class="text-obf-link">{updates() ? updates() + " 条新消息 ↓" : "回到最新 ↓"}</Copy>
         </Button>
       </View> : null}
     </View>;
@@ -442,16 +504,16 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   // Mount it with the thread and ignore edits delivered after a switch.
   function composerForThread(id: string) {
     const status = () => directSendState()[id];
-    return <View class="px-4 py-1.5">
-      {status() ? <View class="px-2 pb-2">
+    return <View class="px-4 py-2 gap-1.5">
+      {status() ? <View class="px-3 py-1.5 rounded-xl bg-secondary">
         <Copy size={13} muted>{status() === "sending" ? "正在发送…" : status() === "signedOut"
           ? "请先登录，消息尚未发送。" : "未能确认发送结果，请先核对会话，避免重复发送。"}</Copy>
       </View> : null}
-      {!direct() && discussions()[id] ? <View class="px-2 min-h-11 flex-row items-center gap-2">
+      {!direct() && discussions()[id] ? <View class="px-3 min-h-11 rounded-2xl bg-secondary border border-border flex-row items-center gap-2">
         <View class="min-w-0 flex-1"><Copy size={13} muted>本次仅讨论，不访问电脑或执行操作</Copy></View>
         {discussions()[id]?.prepared === chatDrafts()[id] ? <Button testID="discussion-undo"
           class="min-h-11 min-w-11 items-center justify-center active:opacity-60"
-          onPress={() => clearDiscussion(id, true)}><Copy size={14} class="text-obf-link">撤销</Copy></Button> : null}
+          onPress={() => clearDiscussion(id, true)}><Copy size={14} bold class="text-obf-link">撤销</Copy></Button> : null}
       </View> : null}
       <MessageComposer expandedDraft={!!discussions()[id] && !keyboardFrame().height} sending={status() === "sending"} inputID="chat-message-input" value={chatDrafts()[id] ?? ""} recipient={direct() ? conversation().title : "毕方"}
         onChange={value => { if (threadId() === id) editDraft(value); }}
@@ -459,7 +521,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="委托毕方"
           onPress={() => { Keyboard.dismiss(); navigation.push({ name: "new_task", conversationId: id }); }}
           class="h-11 w-11 items-center justify-center rounded-full active:bg-secondary">
-          <ControlIcon name="plus"/>
+          <ControlIcon name="plus" size={20}/>
         </Button> : null}/>
     </View>;
   }

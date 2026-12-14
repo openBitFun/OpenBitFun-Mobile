@@ -2,26 +2,52 @@ import { Canvas, Path2D, token } from "nsh";
 
 const paths = {
   chat: "M20.5 11.3c0 4.3-3.8 7.5-8.6 7.5-1.3 0-2.6-.2-3.7-.7L4 20l1.2-4c-1.2-1.3-1.8-2.9-1.8-4.7 0-4.3 3.8-7.5 8.5-7.5s8.6 3.2 8.6 7.5Z",
-  now: "M5 4h13a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 18 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 1-2ZM8 4v16m3-11h5m-5 4h4",
+  now: "M12 3.5l1.9 4.6 4.6 1.9-4.6 1.9-1.9 4.6-1.9-4.6-4.6-1.9 4.6-1.9L12 3.5ZM18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2Z",
   topic: "M9 4 6 20M17 4l-3 16M4 9h16M3 15h16",
   person: "M15.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM4.5 20c.5-4 3.1-6 7.5-6s7 2 7.5 6",
   check: "M4 12l5 5L20 6",
   down: "M5 9l7 7 7-7",
+  back: "M15 6l-6 6 6 6",
+  chevron: "M9 6l6 6-6 6",
   plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
   send: "M12 19V5m-6 6 6-6 6 6",
   close: "m7 7 10 10M17 7 7 17",
   stop: "M6 6h12v12H6Z",
+  laptop: "M4.5 6.5A1.5 1.5 0 0 1 6 5h12a1.5 1.5 0 0 1 1.5 1.5v8.5h-15V6.5ZM2.5 17.5h19",
+  shield: "M12 3.5l7 2.8v5.2c0 4.4-2.9 7.5-7 9-4.1-1.5-7-4.6-7-9V6.3l7-2.8Z",
+  clock: "M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM12 7.5v4.5l3 1.8",
+  doc: "M7 3.5h7l4 4V20a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1ZM14 3.5V8h4M9 12h6M9 15.5h4.5",
+  memory: "M6.5 4.5h11a1 1 0 0 1 1 1V20l-6.5-3.8L5.5 20V5.5a1 1 0 0 1 1-1Z",
+  palette: "M12 3.5a8.5 8.5 0 1 0 0 17h1.4a2.1 2.1 0 0 0 1.6-3.4 2.1 2.1 0 0 1 1.6-3.4h1.9A2 2 0 0 0 20.5 11.7 8.5 8.5 0 0 0 12 3.5ZM8.5 10.5h.01M11.5 8h.01M15 9.5h.01",
+  bell: "M18 15.5V11a6 6 0 1 0-12 0v4.5L4.5 17.5h15L18 15.5ZM10 20a2 2 0 0 0 4 0",
+  cpu: "M7.5 7.5h9v9h-9v-9ZM9.5 3.5v2M14.5 3.5v2M9.5 18.5v2M14.5 18.5v2M3.5 9.5h2M3.5 14.5h2M18.5 9.5h2M18.5 14.5h2",
+  alert: "M12 4L3.5 19h17L12 4ZM12 9.5v4.5M12 16.5h.01",
 } as const;
 
-export function ControlIcon(p: { name: keyof typeof paths; size?: number; inverted?: boolean }) {
+export type IconName = keyof typeof paths;
+export type IconTone = "default" | "inverted" | "muted" | "link" | "warning" | "danger" | "accent";
+
+const TONE_TOKEN = {
+  default: "foreground",
+  inverted: "primary-foreground",
+  muted: "muted-foreground",
+  link: "obf-link",
+  warning: "obf-warning-ink",
+  danger: "destructive",
+  accent: "accent-foreground",
+} as const;
+
+export function ControlIcon(p: { name: IconName; size?: number; inverted?: boolean; tone?: IconTone }) {
   const size = p.size ?? 22;
+  const resolvedTone = p.tone ?? (p.inverted ? "inverted" : "default");
   return <Canvas style={{ width: size, height: size, pointerEvents: "none" }} draw={(cx, bounds) => {
     cx.scale(bounds.width / 24, bounds.height / 24);
-    const ink = token(p.inverted ? "primary-foreground" : "foreground");
+    const ink = token(TONE_TOKEN[resolvedTone]);
     const path = new Path2D(paths[p.name]);
     cx.strokeStyle = ink;
     cx.fillStyle = ink;
-    cx.lineWidth = 1.8;
+    cx.lineWidth = 1.85;
     cx.lineJoin = "round";
     cx.lineCap = "round";
     if (p.name === "stop") cx.fill(path);

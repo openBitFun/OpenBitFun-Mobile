@@ -61,22 +61,22 @@ export function TopicsScreen(p: { close: () => void; revision: () => number }) {
     return <Button testID={"thread-" + conv.id} selected={active}
       accessibilityLabel={label + (conv.unreadCount ? "，" + conv.unreadCount + " 条未读" : "") + (hasDraft() ? "，有草稿" : "")}
       onPress={() => { hapticSelection(); select(conv.id); }}
-      class={`min-h-12 px-3 py-2 flex-row items-center gap-3 rounded-[14px] active:opacity-60 ${active ? "bg-border" : ""}`}>
+      class={`min-h-12 px-3 py-2 flex-row items-center gap-3 rounded-2xl active:opacity-60 ${active ? "bg-card border border-border" : ""}`}>
       <View class="w-6 items-center justify-center">
-        {direct ? <View class="rounded-full bg-background items-center justify-center" style={{ width: Math.max(28, 21 * fontScale()), height: Math.max(28, 21 * fontScale()) }}>
-          <Copy bold size={14}>{Array.from(label)[0]}</Copy>
-        </View> : <ControlIcon name={conv.kind === "primary" ? "chat" : "topic"}/>}
+        {direct ? <View class="rounded-full bg-card border border-border items-center justify-center" style={{ width: Math.max(28, 21 * fontScale()), height: Math.max(28, 21 * fontScale()) }}>
+          <Copy bold size={13}>{Array.from(label)[0]}</Copy>
+        </View> : <ControlIcon name={conv.kind === "primary" ? "chat" : "topic"} size={19} tone={active ? "link" : "default"}/>}
       </View>
       <View class="min-w-0 flex-1 gap-0.5">
         <View class="flex-row items-center gap-2">
-          <View class="min-w-0 flex-1"><Copy lines={1} size={16} bold={active || !!conv.unreadCount}>{label}</Copy></View>
-          {conv.unreadCount ? <View class="px-1 rounded-full bg-primary items-center justify-center" style={{ minWidth: Math.max(20, 18 * fontScale()), minHeight: Math.max(20, 18 * fontScale()) }}>
-            <Copy size={12} bold class="text-primary-foreground">{conv.unreadCount > 99 ? "99+" : conv.unreadCount}</Copy>
+          <View class="min-w-0 flex-1"><Copy lines={1} size={15} bold={active || !!conv.unreadCount}>{label}</Copy></View>
+          {conv.unreadCount ? <View class="px-1.5 rounded-full bg-primary items-center justify-center" style={{ minWidth: Math.max(20, 18 * fontScale()), minHeight: Math.max(20, 18 * fontScale()) }}>
+            <Copy size={11} bold class="text-primary-foreground">{conv.unreadCount > 99 ? "99+" : conv.unreadCount}</Copy>
           </View> : null}
         </View>
         {hasDraft() || preview ? <View class="flex-row items-center gap-2">
-          {hasDraft() ? <Copy size={13} bold class="text-obf-link">草稿</Copy> : null}
-          {preview ? <View class="min-w-0 flex-1"><Copy lines={1} muted size={13}>{preview}</Copy></View> : null}
+          {hasDraft() ? <Copy size={12} bold class="text-obf-link">草稿</Copy> : null}
+          {preview ? <View class="min-w-0 flex-1"><Copy lines={1} muted size={12}>{preview}</Copy></View> : null}
         </View> : null}
       </View>
     </Button>;
@@ -139,20 +139,23 @@ export function TopicsScreen(p: { close: () => void; revision: () => number }) {
         <ControlIcon name="close" size={18}/>
       </Button>
     </View>
-    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="px-3 pt-4 pb-4">
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="px-3 pt-2 pb-4 gap-0.5">
       {state().conversations.filter(c => c.kind === "primary").map(threadRow)}
       <Button selected={activeTab() === "此刻"} onPress={() => { hapticSelection(); p.close(); activeTab.set("此刻"); }}
-        class={`min-h-12 px-3 flex-row gap-3 items-center rounded-[14px] active:opacity-60 ${activeTab() === "此刻" ? "bg-border" : ""}`}>
-        <View class="w-6 items-center"><ControlIcon name="now"/></View><Copy size={16}>此刻</Copy>
+        class={`min-h-12 px-3 flex-row gap-3 items-center rounded-2xl active:opacity-60 ${activeTab() === "此刻" ? "bg-card border border-border" : ""}`}>
+        <View class="w-6 items-center"><ControlIcon name="now" size={19} tone={activeTab() === "此刻" ? "link" : "default"}/></View>
+        <Copy size={15} bold={activeTab() === "此刻"}>此刻</Copy>
       </Button>
       <View class="mx-3 mt-4 border-t border-border"/>
       {conversationGroup("direct")}
       {conversationGroup("topic")}
     </Scroll>
-    <Button onPress={() => { Keyboard.dismiss(); p.close(); activeTab.set("我的"); }}
-      class="mx-3 min-h-12 px-3 flex-row items-center gap-3 active:opacity-60">
-      <View class="w-6 items-center"><ControlIcon name="person"/></View>
-      <Copy size={15}>我的设置</Copy>
-    </Button>
+    <View class="border-t border-border px-3 py-1.5">
+      <Button onPress={() => { Keyboard.dismiss(); p.close(); activeTab.set("我的"); }}
+        class="min-h-12 px-3 flex-row items-center gap-3 rounded-2xl active:bg-card">
+        <View class="w-6 items-center"><ControlIcon name="person" size={19} tone="muted"/></View>
+        <Copy size={15}>我的设置</Copy>
+      </Button>
+    </View>
   </View>;
 }

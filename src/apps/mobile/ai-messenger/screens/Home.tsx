@@ -4,7 +4,7 @@ import { Button, Sheet } from "nsh/base";
 import { isAvailable, TabBar } from "nsh/mobile";
 import { activeConversationId, activeTab, activeTurnId, appState, hapticSelection, type Tab } from "../store";
 import { navigation } from "../navigation";
-import { pendingApprovals } from "../domain/attention";
+import { companionPresence, pendingApprovals } from "../domain/attention";
 import { conversationById } from "../domain/model";
 import { HeaderCompanion } from "../components/HeaderCompanion";
 import { ControlIcon, Copy } from "../ui";
@@ -37,6 +37,13 @@ export function Home() {
   const attentionClock = signal(Date.now());
   const approvals = computed(() => pendingApprovals(state(), Math.max(Date.now(), attentionClock())));
   const attention = () => approvals().length;
+  const presence = computed(() => {
+    const conv = current();
+    if (!conv || peer()) return { mood: "idle" as const, label: "" };
+    const p = companionPresence(state(), conv, Math.max(Date.now(), attentionClock()));
+    if (p.mood === "idle" && activeTurnId()) return { mood: "running" as const, label: "正在思考与回复" };
+    return p;
+  });
 
   const tabOffset = createAnimatedValue(0);
   let previousTab = selectedIndex();
@@ -58,7 +65,7 @@ export function Home() {
   }
 
   const drawerWidth = () => Math.min(360, Math.round(windowSize().width * 0.79));
-  const headerHeight = signal(88);
+  const headerHeight = signal(78);
   const tabBarHeight = signal(80);
   effect(() => {
     const next = approvals()[0]?.liveApproval.expiresAt;
@@ -77,31 +84,42 @@ export function Home() {
       paddingBottom: tab() === "对话" || keyboardFrame().height ? 0 : tabBarHeight(),
     }}>
       {tab() === "对话" ? <ChatTab clock={attentionClock()} headerHeight={headerHeight()} tabBarHeight={tabBarHeight()} state={state()}/> : null}
-      {tab() === "此刻" ? <NowTab approvals={approvals()} state={state()}/> : null}
+      {tab() === "此刻" ? <NowTab approvals={approvals()} clock={attentionClock()} state={state()}/> : null}
       {tab() === "我的" ? <MeTab state={state()}/> : null}
     </View>
-    <View class="absolute left-0 right-0" style={{ top: safeArea().top, pointerEvents: "box-none" }}
-      onLayout={e => headerHeight.set(e.bounds.size.height)}>
-      <View class="px-4 flex-row items-start" style={{ pointerEvents: "box-none" }}>
+    <View class="absolute left-0 right-0 bg-background border-b border-border" style={{ top: 0, paddingTop: safeArea().top + 4 }}
+      onLayout={e => headerHeight.set(Math.max(48, e.bounds.size.height - safeArea().top))}>
+      <View class="px-4 pb-2 flex-row items-center gap-2">
         <Button testID="open-conversations" accessibilityLabel={unread() ? "会话，有未读消息" : "打开会话列表"}
           onPress={openDrawer} expanded={drawer()} hasPopup
-          class="w-11 h-11 rounded-full bg-background items-center justify-center gap-1.5 active:opacity-60"
+          class="w-10 h-10 rounded-full bg-card border border-border items-center justify-center gap-1.5 active:opacity-60"
           style={{ glassEffect: "regular" }}>
-          <View class="w-5 h-[2px] rounded-full bg-foreground"/>
-          <View class="w-5 h-[2px] rounded-full bg-foreground"/>
-          {unread() ? <View class="absolute top-1 right-1 h-2 w-2 rounded-full bg-obf-brand-dot"/> : null}
+          <View class="w-4 h-[1.8px] rounded-full bg-foreground"/>
+          <View class="w-4 h-[1.8px] rounded-full bg-foreground"/>
+          {unread() ? <View class="absolute top-0.5 right-0.5 h-2.5 w-2.5 rounded-full bg-obf-brand-dot border-2 border-card"/> : null}
         </Button>
-        {tab() === "对话" && !typing() ? <View class="flex-1 items-center min-w-0 pb-1" style={{ pointerEvents: "box-none" }}>
-          {peer() ? <View class="w-11 h-11 rounded-full bg-secondary items-center justify-center"><Copy bold>{current()?.title.slice(0, 1)}</Copy></View>
-            : <HeaderCompanion running={Boolean(activeTurnId())} visible={!drawer() && navigation.routes().length === 1}/>}
-          <View class="rounded-lg bg-background px-1.5"><Copy size={13} bold lines={1}>{title()}</Copy></View>
-        </View> : <View class="flex-1 min-h-11 items-center justify-center">
+        {tab() === "对话" && !typing() ? <View class="flex-1 items-center min-w-0 gap-1">
+          {peer() ? <View class="flex-row items-center gap-2 min-h-10">
+            <View class="w-8 h-8 rounded-full bg-card border border-border items-center justify-center">
+              <Copy size={14} bold>{current()?.title.slice(0, 1)}</Copy>
+            </View>
+            <Copy size={16} bold lines={1}>{title()}</Copy>
+          </View> : <View class="items-center gap-1">
+            <HeaderCompanion mood={presence().mood} visible={!drawer() && navigation.routes().length === 1}/>
+            <View class="flex-row items-center gap-1.5">
+              <Copy size={13} bold lines={1}>{title()}</Copy>
+              {presence().mood !== "idle" ? <View class={`rounded-full px-2 py-0.5 ${presence().mood === "awaiting" ? "bg-obf-warning" : "bg-accent"}`}>
+                <Copy size={11} bold class={presence().mood === "awaiting" ? "text-obf-warning-ink" : "text-accent-foreground"}>{presence().label}</Copy>
+              </View> : null}
+            </View>
+          </View>}
+        </View> : <View class="flex-1 min-h-10 items-center justify-center">
           <Copy bold size={typing() ? 16 : 18} lines={1}>{typing() ? title() : tab()}</Copy>
         </View>}
         {typing() ? <Button testID="dismiss-chat-keyboard" accessibilityLabel="收起键盘"
-          class="w-11 h-11 items-center justify-center rounded-full active:bg-secondary" onPress={() => Keyboard.dismiss()}>
-          <ControlIcon name="down"/>
-        </Button> : <View class="w-11"/>}
+          class="w-10 h-10 items-center justify-center rounded-full bg-card border border-border active:bg-secondary" onPress={() => Keyboard.dismiss()}>
+          <ControlIcon name="down" size={18}/>
+        </Button> : <View class="w-10"/>}
       </View>
     </View>
     {keyboardFrame().height > 0 ? null : <View class="absolute bottom-0 left-0 right-0"
@@ -115,13 +133,19 @@ export function Home() {
         { title: "我的", icon: "person.crop.circle", badge: null }
       ]}
       onChange={({ index }) => switchTab(TABS[index] ?? "对话")}
-    /> : <View role="tablist" class="flex-row border-t border-border bg-background px-2">
+    /> : <View role="tablist" class="flex-row border-t border-border bg-card px-2">
       {TABS.map(item =>
         <View role="tab" focusable testID={"tab-" + item} accessibilityState={{ selected: tab() === item }}
           onPress={() => switchTab(item)}
           class="min-h-14 flex-1 items-center justify-center gap-1">
-          <Copy size={16} bold={tab() === item}>{item === "对话" ? "◉" : item === "此刻" ? "✦" : "○"}</Copy>
-          <Copy size={12} bold={tab() === item} muted={tab() !== item}>{item}</Copy>
+          <View class="relative">
+            <ControlIcon name={item === "对话" ? "chat" : item === "此刻" ? "now" : "person"} size={20}
+              tone={tab() === item ? "link" : "muted"}/>
+            {item === "此刻" && attention() > 0 ? <View class="absolute -top-1 -right-2 min-w-4 h-4 px-1 rounded-full bg-destructive items-center justify-center">
+              <Copy size={10} bold class="text-destructive-foreground">{attention()}</Copy>
+            </View> : null}
+          </View>
+          <Copy size={11} bold={tab() === item} class={tab() === item ? "text-obf-link" : "text-muted-foreground"}>{item}</Copy>
         </View>)}
     </View>}
     </View>}

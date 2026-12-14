@@ -91,22 +91,20 @@ export function BifangAvatar(p: {
   mood?: BifangMood;
   showOrb?: boolean;
 }) {
-  const size = p.size ?? 44;
-  const color = bifangColor();
-  const finish = bifangFinish();
-  const imgSize = Math.round(size * 0.92);
-  const orb = p.mood ? orbColorForMood(p.mood) : "#2FCFD8";
+  const size = () => p.size ?? 44;
+  const imgSize = () => Math.round(size() * 0.92);
+  const orb = () => p.mood ? orbColorForMood(p.mood) : "#2FCFD8";
 
-  return <View style={{ position: "relative", width: size, height: size, flexShrink: 0 }}>
+  return <View style={{ position: "relative", width: size(), height: size(), flexShrink: 0 }}>
     <View style={{
-      width: size,
-      height: size,
-      borderRadius: Math.round(size * 0.36),
-      backgroundColor: cushionForColor(color),
+      width: size(),
+      height: size(),
+      borderRadius: Math.round(size() * 0.36),
+      backgroundColor: cushionForColor(bifangColor()),
       alignItems: "center",
       justifyContent: "center"
     }}>
-      <Image src={mascotImage(color, finish, p.mood ?? "idle")} style={{ width: imgSize, height: imgSize, objectFit: "contain" }}/>
+      <Image src={mascotImage(bifangColor(), bifangFinish(), p.mood ?? "idle")} style={{ width: imgSize(), height: imgSize(), objectFit: "contain" }}/>
     </View>
     {p.showOrb ? <View class="border-card" style={{
       position: "absolute",
@@ -115,7 +113,7 @@ export function BifangAvatar(p: {
       width: 11,
       height: 11,
       borderRadius: 6,
-      backgroundColor: orb,
+      backgroundColor: orb(),
       borderWidth: 2
     }}/> : null}
   </View>;
