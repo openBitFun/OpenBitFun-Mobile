@@ -79,20 +79,11 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     if (saved && selectedMessageId() === message.id) selectedMessageId.set(null);
   }
 
-  function propose(message: Message) {
-    if (message.conversationId !== conversation().id || direct() || message.authorId !== "user") return;
-    const title = Array.from(message.text);
-    jumpToLatest();
-    dispatch({
-      type: "propose_task",
-      conversationId: message.conversationId,
-      id: "proposal-from-" + message.id,
-      title: title.length > 24 ? title.slice(0, 24).join("") + "…" : message.text,
-      objective: message.text,
-      suggestedTarget: "mobile",
-      now: Date.now(),
-    });
+  function saveMessageDraft(message: Message) {
+    if (message.conversationId !== threadId() || direct() || message.authorId !== "user") return;
+    dispatch({ type: "save_message_draft", conversationId: message.conversationId, messageId: message.id, now: Date.now() });
     selectedMessageId.set(null);
+    hapticSelection();
   }
 
   function editDraft(value: string) {
@@ -266,7 +257,12 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     const liveImQuotable = direct() && !mine && message.kind === "text";
     const hasActions = editable || liveImQuotable;
     const memoSaved = () => p.state.memories.some(m => m.id === "memo-" + message.id);
-    const proposal = () => p.state.proposals.find(t => t.id === "proposal-from-" + message.id);
+    const previous = () => p.state.proposals.find(t => t.id === "proposal-from-" + message.id &&
+      t.conversationId === message.conversationId && t.status !== "dismissed");
+    const saved = () => {
+      const id = message.taskId || previous()?.taskId;
+      return id ? p.state.tasks.find(task => task.id === id && task.status === "draft" && task.conversationId === message.conversationId) : undefined;
+    };
     return <View class={mine ? "items-end gap-1" : "items-start gap-1"}>
       {message.discussionOnly ? <Copy muted size={12}>仅讨论</Copy> : null}
       {!message.replyFailure || message.text ? <View role={hasActions ? "button" : undefined} focusable={hasActions}
@@ -297,15 +293,20 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         }}>
         <Copy size={14} bold class="text-obf-link">引用到毕方对话草稿 ›</Copy>
       </View> : null}
+      {editable && saved() ? <Button testID={"saved-message-" + message.id}
+        onPress={() => { const task = saved(); if (task) navigation.push({ name: "task", id: task.id }); }}
+        class="min-h-11 justify-center px-2 active:opacity-60">
+        <Copy size={13} class="text-obf-link">{saved()?.archivedAt !== undefined ? "查看已收起的草稿" : "查看草稿"} ›</Copy>
+      </Button> : null}
       {editable && selectedMessageId() === message.id ? <View class="flex-row gap-2">
-        <View role="button" focusable class="h-9 justify-center rounded-full border border-border bg-card px-3"
+        <View role="button" focusable class="min-h-11 justify-center px-3 active:opacity-60"
           disabled={memoryWrites()["memo-" + message.id] === "pending"} onPress={() => memoSaved() ? activeTab.set("此刻") : void saveMemo(message)}>
-          <Copy size={12} bold>{memoSaved() ? "已留作备忘" : memoryWrites()["memo-" + message.id] === "failed" ? "重试保存" : "留作备忘"}</Copy>
+          <Copy size={14} muted>{memoSaved() ? "已留作备忘" : memoryWrites()["memo-" + message.id] === "failed" ? "重试保存" : "留作备忘"}</Copy>
         </View>
-        <View role="button" focusable disabled={!!proposal()} class="h-9 justify-center rounded-full border border-border bg-card px-3 disabled:opacity-45"
-          onPress={() => propose(message)}>
-          <Copy size={12} bold>{proposal() ? "已生成提案" : "转为任务提案"}</Copy>
-        </View>
+        {!previous() && !saved() ? <Button testID={"save-message-" + message.id}
+          onPress={() => saveMessageDraft(message)} class="min-h-11 justify-center px-3 active:opacity-60">
+          <Copy size={14} class="text-obf-link">存为草稿</Copy>
+        </Button> : null}
       </View> : null}
 
     </View>;

@@ -72,7 +72,7 @@ test("save, amend and reopen a task without sending it or overwriting another dr
   expect(app.texts()).not.toContain(draft);
 }, 120_000);
 
-test("a proposal from a message stays in its topic and creates one local draft", async () => {
+test("saving a message once keeps the original topic, reading context and one draft", async () => {
   const app = await open("./testing/HistoryApp.tsx");
   await app.waitFor("id:welcome-skip-login");
   await app.press("id:welcome-skip-login");
@@ -81,16 +81,23 @@ test("a proposal from a message stays in its topic and creates one local draft",
   await app.press("id:thread-long");
   await app.waitFor("id:message-actions-long-499");
   await app.press("id:message-actions-long-499");
-  await app.waitFor("text:转为任务提案");
-  await app.press("text:转为任务提案");
-  await app.waitFor("label:存为草稿");
-  await app.press("label:存为草稿");
+  const save = "id:save-message-long-499";
+  const saved = "id:saved-message-long-499";
+  await app.waitFor(save);
+  expect(app.layout(save)!.height).toBeGreaterThanOrEqual(44);
+  await app.press(save);
+  await app.waitFor(saved);
+  expect(app.shows("text:建议下一步")).toBe(false);
+  await app.screenshot(".nsh/review/message-save-after.png");
+  await app.press("id:message-actions-long-499");
+  expect(app.shows(save)).toBe(false);
+  await app.press(saved);
   await app.waitFor("text:任务详情");
   await app.waitFor("text:项目进度");
   await app.press("id:task-prepare");
   await app.waitFor("id:chat-message-input");
-  await app.waitFor("text:本机草稿");
-  expect(app.texts().filter(t => t === "本机草稿").length).toBe(1);
+  await app.waitFor(saved);
+  expect(app.count(saved)).toBe(1);
   expect(app.value("id:chat-message-input")).toBe("第 499 条 · 进度已记录");
   expect(app.shows("label:存为草稿")).toBe(false);
 }, 120_000);

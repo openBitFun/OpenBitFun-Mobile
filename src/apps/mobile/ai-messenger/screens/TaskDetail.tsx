@@ -18,8 +18,12 @@ export function TaskDetail(p: { id: string }) {
   const archived = () => current().archivedAt !== undefined;
   const existing = () => chatDrafts()[current().conversationId] ?? "";
   const saving = () => !!current().deviceId && accessState(current().deviceId!)?.saving;
-  const discussion = () => isDraft() && current().requestedTarget === "connected" &&
-    (!!computerIssue(appState(), current().deviceId, deviceListStatus(), saving()) || !!discussions()[current().conversationId]);
+  const discussion = () => {
+    if (!isDraft()) return false;
+    if (current().discussionOnly) return true;
+    return current().requestedTarget === "connected" &&
+      (!!computerIssue(appState(), current().deviceId, deviceListStatus(), saving()) || !!discussions()[current().conversationId]);
+  };
   const request = () => taskRequest(appState(), current(), discussion());
   const alreadyIncluded = () => !!request() && (existing() === request() || existing().endsWith("\n\n" + request()));
   const append = () => !!existing() && !alreadyIncluded();
@@ -27,7 +31,8 @@ export function TaskDetail(p: { id: string }) {
     if (!request()) return "原对话不可用，草稿仍保留在本机。";
     if (discussion()) {
       if (alreadyIncluded()) return "内容已在输入框里，本次只讨论。";
-      return append() ? "追加到原草稿，整条消息仅用于讨论。" : "保留原电脑选择，先用已有信息讨论。";
+      if (append()) return "追加到原草稿，整条消息仅用于讨论。";
+      return current().discussionOnly ? "沿用原消息的仅讨论范围，不执行操作。" : "保留原电脑选择，先用已有信息讨论。";
     }
     if (alreadyIncluded()) return "这份内容已经在对话输入框里。";
     return append() ? "原对话有未发送的内容，可以追加后一起检查。" : "回到对话后，由你确认发送。";

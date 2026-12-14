@@ -35,7 +35,7 @@ export function goalText(state: State, task: Pick<Task, "conversationId" | "titl
 }
 
 export function taskRequest(state: State, task: Task, discussion = false) {
-  if (discussion && (task.status !== "draft" || task.requestedTarget !== "connected")) return;
+  if (discussion && (task.status !== "draft" || (task.requestedTarget !== "connected" && !task.discussionOnly))) return;
   const goal = goalText(state, discussion ? { ...task, requestedTarget: "mobile" } : task);
   if (!goal) return;
   const lines = [goal];

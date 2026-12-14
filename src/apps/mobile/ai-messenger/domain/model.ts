@@ -26,6 +26,7 @@ export type Action =
   | { type: "dismiss_proposal"; proposalId: string; now: number }
   | { type: "delegate_session_to_bifang"; sessionId: string; instruction: string; taskId: string;
       runId: string; approvalId: string; requiresApproval: boolean; now: number }
+  | { type: "save_message_draft"; conversationId: string; messageId: string; now: number }
   | { type: "save_task_draft"; id: string; conversationId: string; title: string; objective: string;
       deviceId?: string; proposalId?: string; now: number }
   | { type: "archive_task_draft"; taskId: string; archived: boolean; now: number }
@@ -387,6 +388,27 @@ export function reduce(state: State, action: Action): State {
         ...next,
         remoteSessions: next.remoteSessions.map(s =>
           s.id === session.id ? { ...s, linkedTaskId: action.taskId } : s)
+      };
+    }
+    case "save_message_draft": {
+      const thread = findConversation(state, action.conversationId);
+      const source = state.messages.find(m => m.id === action.messageId);
+      if (!thread || thread.kind === "direct" || !source || source.authorId !== "user" ||
+          source.kind !== "text" || source.conversationId !== thread.id || !thread.messageIds.includes(source.id) ||
+          source.taskId || !source.text.trim()) return state;
+      const id = "draft-from-" + source.id;
+      if (findTask(state, id)) return state;
+      const previous = findProposal(state, "proposal-from-" + source.id);
+      if (previous && previous.status !== "dismissed") return state;
+      const task: Task = {
+        id, conversationId: thread.id, title: source.text.trim(), objective: source.text.trim(),
+        ownerAgentId: "bifang", requestedTarget: "mobile", effectiveTarget: "mobile",
+        discussionOnly: source.discussionOnly, status: "draft", runIds: [], instructionIds: [],
+        createdAt: action.now, updatedAt: action.now,
+      };
+      return {
+        ...state, tasks: [task, ...state.tasks],
+        messages: state.messages.map(m => m === source ? { ...m, taskId: id } : m),
       };
     }
     case "save_task_draft": {

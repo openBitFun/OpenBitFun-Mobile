@@ -202,6 +202,7 @@ export interface Approval {
   decidedAt?: number;
 }
 export interface Task {
+  discussionOnly?: boolean;
   id: string;
   conversationId: string;
   title: string;

@@ -71,3 +71,31 @@ test("discussion carries the original goal without changing the selected compute
   assert.equal(task.deviceId, device.id);
   assert.match(taskRequest(state, task)!, /仅使用电脑「工作电脑」/);
 });
+
+test("a saved user message stays attached to its source across reload without fabricating a suggestion", async () => {
+  const text = "整理发布阻塞项，保留原始措辞。".repeat(5);
+  const source = reduce(createCleanState(), { type: "send_message", authorId: "user",
+    conversationId: "primary", discussionOnly: true, text, now: 1 });
+  const action = { type: "save_message_draft", conversationId: "primary", messageId: source.messages[0].id, now: 2 } as const;
+  const saved = reduce(source, action);
+  assert.equal(saved.messages.length, 1);
+  assert.deepEqual([saved.proposals, saved.approvals, saved.runs], [[], [], []]);
+  assert.equal(saved.conversations, source.conversations);
+  assert.equal(saved.tasks.length, 1);
+  assert.equal(saved.messages[0].taskId, saved.tasks[0].id);
+  let raw: string | null = null;
+  const disk = { async getItem() { return raw; }, async setItem(_key: string, value: string) { raw = value; } };
+  const archive = liveArchive(disk, () => {});
+  await archive.load();
+  await archive.save(saved, defaultWardrobe);
+  const reopened = (await liveArchive(disk, () => {}).load())!.state;
+  assert.equal(reopened.tasks[0].discussionOnly, true);
+  assert.equal(taskRequest(reopened, reopened.tasks[0], true), text);
+  assert.equal(reduce(reopened, action), reopened);
+  for (const state of [
+    { ...source, conversations: [{ ...source.conversations[0], kind: "direct" as const }] },
+    { ...source, messages: [{ ...source.messages[0], authorId: "bifang" }] },
+    { ...source, conversations: [{ ...source.conversations[0], messageIds: [] }] },
+    reduce(source, { ...save, type: "propose_task", id: "proposal-from-" + action.messageId, suggestedTarget: "mobile" }),
+  ]) assert.equal(reduce(state, action), state);
+});
