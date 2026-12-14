@@ -18,7 +18,7 @@ use obf_agent_runtime::{
     Agent, AgentBuilder, CancellationToken, PermissionReply, Session, ToolOutcome, TurnEvent,
     TurnOutcome,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once, RwLock};
@@ -84,6 +84,33 @@ pub struct RuntimeStatus {
     pub active_turns: usize,
     pub latest_seq: u64,
     pub pending_approvals: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAttachmentInput {
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
+fn validate_image_attachments(images: Vec<ImageAttachmentInput>) -> Result<Vec<ImageAttachmentInput>> {
+    ensure!(images.len() <= 4, "单条消息最多附带 4 张图片");
+    let mut clean = Vec::with_capacity(images.len());
+    for img in images {
+        let mime = img.mime_type.trim().to_lowercase();
+        ensure!(
+            matches!(mime.as_str(), "image/jpeg" | "image/png" | "image/webp" | "image/gif"),
+            "不支持的图片格式：{mime}"
+        );
+        let data = img.data_base64.trim().to_string();
+        ensure!(!data.is_empty(), "图片数据为空");
+        ensure!(data.len() <= 3_000_000, "单张图片过大，请压缩后再发送");
+        clean.push(ImageAttachmentInput {
+            mime_type: mime,
+            data_base64: data,
+        });
+    }
+    Ok(clean)
 }
 
 #[derive(Debug, Serialize)]
@@ -178,6 +205,11 @@ impl BifangRuntime {
 
     pub fn im(&self) -> &Arc<ImManager> {
         &self.im
+    }
+
+    #[allow(dead_code)]
+    pub fn events(&self) -> Arc<EventHub> {
+        self.events.clone()
     }
 
     #[cfg(test)]
@@ -323,11 +355,16 @@ impl BifangRuntime {
     }
 
     fn open_agent(&self, conversation_id: &str) -> Result<(Agent, TurnLookup)> {
-        self.agent_for_turn(conversation_id, false)
+        self.agent_for_turn(conversation_id, false, Vec::new())
     }
 
-    fn agent_for_turn(&self, conversation_id: &str, discussion: bool) -> Result<(Agent, TurnLookup)> {
-        let provider: Box<dyn ModelProvider> = if let Some(factory) = &self.override_provider {
+    fn agent_for_turn(
+        &self,
+        conversation_id: &str,
+        discussion: bool,
+        images: Vec<ImageAttachmentInput>,
+    ) -> Result<(Agent, TurnLookup)> {
+        let mut provider: Box<dyn ModelProvider> = if let Some(factory) = &self.override_provider {
             factory()
         } else {
             let settings = self.store.load_model_settings()?;
@@ -337,6 +374,12 @@ impl BifangRuntime {
                 ModelMode::Managed => Box::new(ManagedModelProvider::new(config)),
             }
         };
+        if !images.is_empty() {
+            provider = Box::new(MultimodalTurnProvider {
+                inner: provider,
+                images: std::sync::Mutex::new(Some(images)),
+            });
+        }
         if discussion {
             let agent = AgentBuilder::from_provider(DiscussionProvider(provider))
                 .instructions("你是毕方。这一轮只讨论，结合当前对话和用户给出的要求，先给出有用的分析或建议，明确哪些信息还待核实。不要使用工具、执行操作或假定电脑上的最新进展。用用户的语言简洁回答。")
@@ -401,14 +444,30 @@ impl BifangRuntime {
         prompt: String,
         discussion: bool,
     ) -> Result<SendMessageResult> {
+        self.start_message_with_images(conversation_id, prompt, discussion, Vec::new()).await
+    }
+
+    pub async fn start_message_with_images(
+        self: &Arc<Self>,
+        conversation_id: String,
+        prompt: String,
+        discussion: bool,
+        images: Vec<ImageAttachmentInput>,
+    ) -> Result<SendMessageResult> {
+        let images = validate_image_attachments(images)?;
         let prompt = prompt.trim().to_string();
-        ensure!(!prompt.is_empty(), "消息内容不能为空");
+        let effective_prompt = if prompt.is_empty() && !images.is_empty() {
+            "请查看我发送的图片并给出清晰说明。".to_string()
+        } else {
+            prompt
+        };
+        ensure!(!effective_prompt.is_empty(), "消息内容不能为空");
         ensure!(!conversation_id.trim().is_empty(), "会话 ID 不能为空");
 
-        let (agent, lookup) = self.agent_for_turn(&conversation_id, discussion)?;
+        let (agent, lookup) = self.agent_for_turn(&conversation_id, discussion, images)?;
         let session = self.open_or_create_session(&agent, &conversation_id).await?;
         let cancel = CancellationToken::new();
-        let handle = session.start_turn(prompt, cancel.clone()).await;
+        let handle = session.start_turn(effective_prompt, cancel.clone()).await;
         let turn_id = handle.id().to_string();
         let message_id = format!("msg-ai-{}", Uuid::new_v4());
 
@@ -1106,6 +1165,49 @@ impl ModelProvider for DiscussionProvider {
             Ok(delta)
         }));
         Ok(response)
+    }
+}
+
+struct MultimodalTurnProvider {
+    inner: Box<dyn ModelProvider>,
+    images: std::sync::Mutex<Option<Vec<ImageAttachmentInput>>>,
+}
+
+#[async_trait::async_trait]
+impl ModelProvider for MultimodalTurnProvider {
+    fn stream_idle_timeout(&self) -> Option<Duration> {
+        self.inner.stream_idle_timeout()
+    }
+
+    fn model_id(&self) -> &str {
+        self.inner.model_id()
+    }
+
+    async fn stream(
+        &self,
+        mut messages: Vec<obf_agent_core::Message>,
+        tools: Vec<obf_agent_core::ToolDefinition>,
+    ) -> Result<obf_agent_core::ModelStream> {
+        let pending = self.images.lock().unwrap().take();
+        if let Some(images) = pending {
+            if let Some(last_user) = messages.iter_mut().rev().find(|m| m.role == "user") {
+                let text = last_user.content.clone().unwrap_or_default();
+                let mut parts = Vec::with_capacity(images.len() + 1);
+                if !text.trim().is_empty() {
+                    parts.push(serde_json::json!({ "type": "text", "text": text }));
+                }
+                for img in images {
+                    parts.push(serde_json::json!({
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:{};base64,{}", img.mime_type, img.data_base64)
+                        }
+                    }));
+                }
+                last_user.content = Some(serde_json::Value::Array(parts).to_string());
+            }
+        }
+        self.inner.stream(messages, tools).await
     }
 }
 
@@ -2499,6 +2601,70 @@ mod tests {
         let (_, ev4) = run_turn(rt.clone(), "primary", "把那条汇报偏好忘掉", seq).await;
         assert!(ev4.iter().any(|e| matches!(e, NativeEvent::MemoryForgotten { memory_id, .. } if memory_id == &mem_id)));
         assert!(rt.list_memories().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sends_multimodal_images_to_model_provider_on_first_turn_call() {
+        struct ImageCaptureProvider(Arc<std::sync::Mutex<Vec<String>>>);
+
+        #[async_trait::async_trait]
+        impl ModelProvider for ImageCaptureProvider {
+            fn model_id(&self) -> &str { "vision-test" }
+            async fn stream(
+                &self,
+                messages: Vec<ModelMessage>,
+                _tools: Vec<ToolDefinition>,
+            ) -> Result<ModelStream> {
+                if let Some(last) = messages.iter().rev().find(|m| m.role == "user") {
+                    self.0.lock().unwrap().push(last.content.clone().unwrap_or_default());
+                }
+                Ok(ModelStream::new(futures::stream::iter([Ok(UnifiedResponse {
+                    text: Some("看到了你发的图片。".into()),
+                    finish_reason: Some("stop".into()),
+                    ..Default::default()
+                })])))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cap_ref = captured.clone();
+        let rt = Arc::new(
+            BifangRuntime::open(dir.path())
+                .unwrap()
+                .with_override_provider(move || Box::new(ImageCaptureProvider(cap_ref.clone()))),
+        );
+        rt.start_message_with_images(
+            "primary".into(),
+            "这张截图里报错是什么？".into(),
+            false,
+            vec![ImageAttachmentInput {
+                mime_type: "image/jpeg".into(),
+                data_base64: "AAAA".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+        let mut seq = 0;
+        let mut done = false;
+        for _ in 0..20 {
+            for item in rt.next_events(seq, 200).await {
+                seq = item.seq;
+                if matches!(item.event, NativeEvent::TurnFinished { .. }) {
+                    done = true;
+                }
+            }
+            if done { break; }
+        }
+        assert!(done);
+        let seen = captured.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        let parsed: serde_json::Value = serde_json::from_str(&seen[0]).expect("multimodal JSON array");
+        assert_eq!(parsed[0]["type"], "text");
+        assert_eq!(parsed[0]["text"], "这张截图里报错是什么？");
+        assert_eq!(parsed[1]["type"], "image_url");
+        assert_eq!(parsed[1]["image_url"]["url"], "data:image/jpeg;base64,AAAA");
     }
 }
 

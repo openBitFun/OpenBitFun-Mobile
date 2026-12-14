@@ -23,7 +23,7 @@ function eventTime(ev: CalendarEvent) {
   return `${day} ${fmt(start)}–${fmt(end)}`;
 }
 
-export function CalendarEvents(p: { onVisible: (visible: boolean) => void }) {
+export function CalendarEvents(p: { onVisible: (visible: boolean) => void; onCount?: (count: number) => void }) {
   if (platform.os !== "ios") return null;
   const items = signal<CalendarEvent[]>([]);
 
@@ -34,6 +34,7 @@ export function CalendarEvents(p: { onVisible: (visible: boolean) => void }) {
     if (calendarSource.permission() !== "authorized") {
       items.set([]);
       p.onVisible(false);
+      p.onCount?.(0);
       return;
     }
     const now = Date.now();
@@ -43,6 +44,7 @@ export function CalendarEvents(p: { onVisible: (visible: boolean) => void }) {
     const events = calendarSource.upcoming(now, endOfTomorrow.getTime()).slice(0, 4);
     items.set(events);
     p.onVisible(events.length > 0);
+    p.onCount?.(events.length);
   });
 
   function prepareEvent(ev: CalendarEvent) {

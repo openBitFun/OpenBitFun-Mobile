@@ -17,7 +17,7 @@ import { BIFANG_COLORS, type BifangMood } from "../assets";
 import { BifangSprite } from "../components/BifangCompanion";
 import { Action, ControlIcon, Copy, Feedback, FormField, PageHeader, SegmentedControl } from "../ui";
 import { activeModelSettings, modelSetupState } from "../domain/modelSetup";
-import { calendarPermission, defaultPublicModelConfig } from "../runtime/bridge";
+import { calendarPermission, defaultPublicModelConfig, speechPermission } from "../runtime/bridge";
 import type { ModelMode, ProviderFormat } from "../runtime/bridge";
 import type { MemoryItem } from "../domain/types";
 
@@ -589,22 +589,36 @@ function calendarAccess(status: string) {
   }
 }
 
+function speechAccess(status: string) {
+  switch (status) {
+    case "authorized": return "已允许";
+    case "undetermined": return "尚未申请";
+    case "denied": return "未允许";
+    case "restricted": return "受系统限制";
+    case "unsupported": return "暂不支持";
+    default: return "状态未知";
+  }
+}
+
 export function SettingsNotificationsScreen() {
   const confirmingClear = signal(false);
   const permission = signal("loading");
   const calendarStatus = signal("unsupported");
+  const speechStatus = signal("unsupported");
   const refresh = signal(0);
   effect(() => {
     refresh();
     if (platform.os !== "ios") {
       permission.set("unsupported");
       calendarStatus.set("unsupported");
+      speechStatus.set("unsupported");
       return;
     }
     if (lifecycle() !== "active") return;
     let active = true;
     permission.set("loading");
     calendarStatus.set(calendarPermission());
+    speechStatus.set(speechPermission());
     void Reminders.permission().then(value => {
       if (active) permission.set(value);
     }).catch(() => { if (active) permission.set("unknown"); });
@@ -646,6 +660,23 @@ export function SettingsNotificationsScreen() {
           : calendarStatus() === "authorized"
             ? "毕方可以读取你的日程，并在「此刻」展示近期安排；新建日程前仍会请你确认。"
             : "当你在对话里让毕方查看或新建日程时，iPhone 会询问是否允许访问日历。"}</Copy> : null}
+      </View>
+
+      <View class="rounded-2xl border border-border bg-card p-4 gap-2.5">
+        <View class="flex-row items-center justify-between gap-3">
+          <View class="flex-row items-center gap-2 flex-1">
+            <ControlIcon name="mic" size={17} tone="link"/>
+            <Copy bold size={16}>语音输入</Copy>
+          </View>
+          <View class={`rounded-full px-2.5 py-0.5 ${speechStatus() === "authorized" ? "bg-accent" : "bg-secondary"}`}>
+            <Copy size={12} bold={speechStatus() === "authorized"} muted={speechStatus() !== "authorized"} class={speechStatus() === "authorized" ? "text-accent-foreground" : ""}>{speechAccess(speechStatus())}</Copy>
+          </View>
+        </View>
+        {speechStatus() !== "unsupported" ? <Copy size={14} muted>{speechStatus() === "denied" || speechStatus() === "restricted"
+          ? "请在 iPhone 的「设置」里开启语音识别与麦克风权限，再在对话里点击麦克风转写文字。"
+          : speechStatus() === "authorized"
+            ? "点击对话输入框的麦克风即可实时语音转文字；识别内容只填入草稿，不会自动发送。"
+            : "在对话输入框首次点击麦克风时，iPhone 会询问语音识别和麦克风权限。"}</Copy> : null}
       </View>
 
       <View class="rounded-2xl border border-border bg-card p-4 gap-2">

@@ -614,3 +614,37 @@ test("auto-saved memories persist globally by default and attach an undoable not
   const undone = reduce(state, { type: "forget_memory", memoryId: "mem-auto-1" });
   assert.equal(undone.memories.length, 0);
 });
+
+test("rename_topic and delete_topic only affect topic conversations and keep memories intact", () => {
+  let state = reduce(initialState(), {
+    type: "create_topic",
+    id: "topic-sprint",
+    title: "发版冲刺",
+    now: 50,
+  });
+  state = reduce(state, {
+    type: "send_message",
+    conversationId: "topic-sprint",
+    authorId: "user",
+    text: "整理回归清单",
+    now: 60,
+  });
+  state = reduce(state, {
+    type: "add_memory",
+    id: "mem-global",
+    conversationId: null,
+    scope: "偏好",
+    text: "周报精简输出",
+    source: "手动添加",
+  });
+  const renamed = reduce(state, { type: "rename_topic", id: "topic-sprint", title: "v2.1 发布冲刺" });
+  assert.equal(renamed.conversations.find(c => c.id === "topic-sprint")?.title, "v2.1 发布冲刺");
+  // Primary and direct conversations cannot be renamed or deleted via topic actions.
+  assert.equal(reduce(renamed, { type: "rename_topic", id: "primary", title: "别的" }), renamed);
+  assert.equal(reduce(renamed, { type: "delete_topic", id: "primary" }), renamed);
+
+  const deleted = reduce(renamed, { type: "delete_topic", id: "topic-sprint" });
+  assert.equal(deleted.conversations.some(c => c.id === "topic-sprint"), false);
+  assert.equal(deleted.messages.some(m => m.conversationId === "topic-sprint"), false);
+  assert.equal(deleted.memories.some(m => m.id === "mem-global"), true);
+});

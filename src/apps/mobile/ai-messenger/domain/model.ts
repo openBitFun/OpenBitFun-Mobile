@@ -18,6 +18,8 @@ export type Action =
   | { type: "send_work_reply"; summaryId: string; body: string; expectedSuggestion: string; threadRevision: number; now: number }
   | { type: "send_message"; discussionOnly?: boolean; conversationId: string; authorId: string; text: string; attachments?: AttachmentRef[]; now: number }
   | { type: "create_topic"; id: string; title: string; now: number }
+  | { type: "rename_topic"; id: string; title: string }
+  | { type: "delete_topic"; id: string }
   | { type: "propose_task"; id: string; conversationId: string; title: string; objective: string;
       suggestedTarget: ExecutionTarget; deviceId?: string; sessionId?: string;
       approval?: ProposalApprovalTemplate; now: number }
@@ -293,6 +295,37 @@ export function reduce(state: State, action: Action): State {
         participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0
       };
       return { ...state, sequence: nextSequence(state), conversations: [...state.conversations, conversation] };
+    }
+    case "rename_topic": {
+      const target = findConversation(state, action.id);
+      const title = action.title.trim();
+      if (!target || target.kind !== "topic" || !title || target.title === title) return state;
+      return {
+        ...state,
+        conversations: state.conversations.map(item =>
+          item.id === target.id ? { ...item, title, revision: item.revision + 1 } : item),
+      };
+    }
+    case "delete_topic": {
+      const target = findConversation(state, action.id);
+      if (!target || target.kind !== "topic") return state;
+      const removedTaskIds = new Set(state.tasks.filter(t => t.conversationId === target.id).map(t => t.id));
+      const removedArtifactIds = new Set(state.artifacts.filter(a => a.conversationId === target.id).map(a => a.id));
+      return {
+        ...state,
+        conversations: state.conversations.filter(c => c.id !== target.id),
+        messages: state.messages.filter(m => m.conversationId !== target.id),
+        proposals: state.proposals.filter(p => p.conversationId !== target.id),
+        tasks: state.tasks.filter(t => t.conversationId !== target.id),
+        runs: state.runs.filter(r => !removedTaskIds.has(r.taskId)),
+        approvals: state.approvals.filter(a => !removedTaskIds.has(a.taskId)),
+        instructions: state.instructions.filter(i => !removedTaskIds.has(i.taskId)),
+        activities: state.activities.filter(a => a.conversationId !== target.id),
+        artifacts: state.artifacts.filter(a => a.conversationId !== target.id),
+        spaces: state.spaces.filter(s =>
+          (!s.linkedTaskId || !removedTaskIds.has(s.linkedTaskId)) &&
+          (!s.linkedArtifactId || !removedArtifactIds.has(s.linkedArtifactId))),
+      };
     }
     case "propose_task": {
       const conversation = findConversation(state, action.conversationId);

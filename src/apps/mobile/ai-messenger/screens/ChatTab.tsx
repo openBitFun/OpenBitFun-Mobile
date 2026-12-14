@@ -1,10 +1,10 @@
 import { recoveryApproval } from "../domain/recovery";
 import { RecoveryCard } from "../components/RecoveryCard";
 import { RichText } from "../components/RichText";
-import { Clipboard, computed, effect, Keyboard, keyboardFrame, List, Picker, platform, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
+import { Clipboard, computed, effect, Image, Keyboard, keyboardFrame, List, Picker, platform, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
-import { discussions, prepareDiscussion, clearDiscussion, previewEdits, activeConversationId, activeTab, activeTurnFor, addChatAttachment, attachmentsFor, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, clearChatAttachments, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatAttachment, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
-import { extractPublicHttpUrl, formatBytes, isReadableTextFile, MAX_ATTACHMENT_FILE_BYTES } from "../domain/attachments";
+import { discussions, prepareDiscussion, clearDiscussion, previewEdits, activeConversationId, activeTab, activeTurnFor, addChatAttachment, attachmentsFor, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, clearChatAttachments, imagePreviews, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatAttachment, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, speechState, stopVoiceInput, submitDirectDraft, sendToBifang, toggleVoiceInput } from "../store";
+import { arrayBufferToBase64, extractPublicHttpUrl, formatBytes, isReadableTextFile, MAX_ATTACHMENT_FILE_BYTES, MAX_IMAGE_ATTACHMENTS, MAX_IMAGE_FILE_BYTES } from "../domain/attachments";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -24,6 +24,7 @@ const STARTER_PROMPTS = [
 export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: number; state: State }) {
 
   const selectedMessageId = signal<string | null>(null);
+  const copiedMessageId = signal<string | null>(null);
   const menuThread = signal(activeConversationId());
   const attachMenuOpen = signal(false);
   const attachNotice = signal<string | null>(null);
@@ -31,6 +32,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   const composerHeight = signal(68);
   const bottomInset = () => keyboardFrame().height || p.tabBarHeight;
   let jumpToLatest = () => {};
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
   const conversation = () => p.state.conversations.find(c => c.id === activeConversationId()) ?? p.state.conversations[0];
   const direct = () => conversation().kind === "direct";
@@ -61,6 +63,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       selectedMessageId.set(null);
       attachMenuOpen.set(false);
       attachNotice.set(null);
+      if (speechState().active && speechState().conversationId !== id) stopVoiceInput();
     }
   });
 
@@ -107,6 +110,82 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     if (!value.trim()) {
       blockedDraft.set(null);
       clearDiscussion(conversation().id);
+    }
+  }
+
+  async function copyAssistantText(message: Message) {
+    if (!message.text.trim()) return;
+    hapticSelection();
+    await Clipboard.writeText(message.text).catch(() => {});
+    copiedMessageId.set(message.id);
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      if (copiedMessageId() === message.id) copiedMessageId.set(null);
+    }, 1600);
+  }
+
+  function findSourceUserMessage(message: Message): Message | undefined {
+    if (message.sourceMessageId) {
+      const linked = p.state.messages.find(item =>
+        item.id === message.sourceMessageId && item.conversationId === message.conversationId && item.authorId === "user" && item.kind === "text");
+      if (linked && linked.text.trim()) return linked;
+    }
+    const history = messages();
+    const index = history.findIndex(item => item.id === message.id);
+    for (let i = index - 1; i >= 0; i--) {
+      const candidate = history[i];
+      if (candidate.authorId === "user" && candidate.kind === "text" && candidate.text.trim()) return candidate;
+    }
+    return undefined;
+  }
+
+  function regenerateReply(message: Message) {
+    if (direct() || isStreamingHere() || !modelConfig().ready) return;
+    const source = findSourceUserMessage(message);
+    if (!source) return;
+    hapticSelection();
+    jumpToLatest();
+    void sendToBifang(message.conversationId, source.text, !!source.discussionOnly);
+  }
+
+  async function pickImage(id: string) {
+    attachNotice.set(null);
+    const currentImages = attachmentsFor(id).filter(item => item.kind === "image").length;
+    if (currentImages >= MAX_IMAGE_ATTACHMENTS) {
+      attachNotice.set(`每次最多附带 ${MAX_IMAGE_ATTACHMENTS} 张图片。`);
+      return;
+    }
+    try {
+      const picked = await Picker.pickImages({ multiple: false, maxDimension: 1280, quality: 0.78, format: "compatible" });
+      if (!picked.length || threadId() !== id) return;
+      const item = picked[0];
+      if (item.file.size > MAX_IMAGE_FILE_BYTES) {
+        attachNotice.set("图片压缩后仍超过 2 MB，请换一张再试。");
+        return;
+      }
+      const rawMime = (item.file.type || "").toLowerCase();
+      const mimeType = rawMime === "image/png" || rawMime === "image/webp" || rawMime === "image/gif"
+        ? rawMime : "image/jpeg";
+      const dataBase64 = arrayBufferToBase64(await item.file.arrayBuffer());
+      if (threadId() !== id) return;
+      const dims = item.size?.width && item.size?.height ? `${item.size.width}×${item.size.height}` : "";
+      const sizeText = formatBytes(item.file.size);
+      const preview = [dims, sizeText].filter(Boolean).join(" · ");
+      const localUri = `data:${mimeType};base64,${dataBase64}`;
+      addChatAttachment(id, {
+        id: "img-" + Date.now(),
+        kind: "image",
+        name: item.file.name || "图片.jpg",
+        size: item.file.size,
+        preview: preview || undefined,
+        mimeType,
+        dataBase64,
+        localUri,
+      });
+      attachMenuOpen.set(false);
+      hapticSelection();
+    } catch {
+      attachNotice.set("未能打开相册，请稍后重试。");
     }
   }
 
@@ -365,7 +444,12 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           <View class="h-1.5 w-1.5 rounded-full bg-obf-link"/>
           <Copy size={12} bold class="text-accent-foreground">{message.toolNote}</Copy>
         </View> : null}
-        {message.text ? <RichText text={message.text} compact bodySize={16}/>
+        {message.text ? <View role={!message.streaming ? "button" : undefined} focusable={!message.streaming}
+          testID={!message.streaming ? "assistant-reply-" + message.id : undefined}
+          onPress={!message.streaming ? () => toggleMessage(message.id) : undefined}
+          onLongPress={!message.streaming ? () => selectedMessageId.set(message.id) : undefined}>
+          <RichText text={message.text} compact bodySize={16}/>
+        </View>
           : message.streaming && !message.toolNote ? <View class="flex-row items-center gap-2 py-1">
             <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
             <Copy size={15} muted>正在回复…</Copy>
@@ -423,6 +507,23 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           </View> : null}
         </View> : null}
         {message.error ? <Copy size={12} class="text-obf-warning-ink">{message.turnId ? "上次回复已中断" : message.error}</Copy> : null}
+        {!message.streaming && message.text && selectedMessageId() === message.id ? <View class="flex-row items-center gap-2 pt-0.5">
+          <Button testID={"copy-reply-" + message.id} accessibilityLabel="复制回复"
+            onPress={() => void copyAssistantText(message)}
+            class="min-h-10 px-3.5 rounded-full bg-card border border-border flex-row items-center gap-1.5 active:bg-secondary">
+            <ControlIcon name={copiedMessageId() === message.id ? "check" : "copy"} size={14} tone={copiedMessageId() === message.id ? "link" : "muted"}/>
+            <Copy size={13} muted={copiedMessageId() !== message.id} bold={copiedMessageId() === message.id}
+              class={copiedMessageId() === message.id ? "text-obf-link" : ""}>
+              {copiedMessageId() === message.id ? "已复制" : "复制全文"}
+            </Copy>
+          </Button>
+          {!isStreamingHere() && modelConfig().ready && findSourceUserMessage(message) ? <Button testID={"regen-reply-" + message.id} accessibilityLabel="重新回答"
+            onPress={() => { selectedMessageId.set(null); regenerateReply(message); }}
+            class="min-h-10 px-3.5 rounded-full bg-card border border-border flex-row items-center gap-1.5 active:bg-secondary">
+            <ControlIcon name="refresh" size={14} tone="link"/>
+            <Copy size={13} bold class="text-obf-link">重新回答</Copy>
+          </Button> : null}
+        </View> : null}
       </View> : <View role={hasActions ? "button" : undefined} focusable={hasActions}
         testID={hasActions ? "message-actions-" + message.id : undefined}
         onPress={hasActions ? () => toggleMessage(message.id) : undefined}
@@ -431,12 +532,19 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           ? "rounded-[20px] rounded-br-[6px] bg-accent"
           : "rounded-[20px] rounded-bl-[6px] bg-card border border-border"}`}>
         {message.toolNote ? <Copy size={11} bold class="text-obf-link">{message.toolNote}</Copy> : null}
-        {message.attachments?.length ? <View class="flex-row flex-wrap gap-1.5">
-          {message.attachments.map(att => <View class="rounded-xl bg-card border border-border px-2.5 py-1 flex-row items-center gap-1.5">
-            <ControlIcon name={att.kind === "link" ? "link" : "paperclip"} size={13} tone="link"/>
-            <Copy size={12} bold lines={1}>{att.name}</Copy>
-            {att.kind === "file" && att.preview ? <Copy size={11} muted>{att.preview}</Copy> : null}
-          </View>)}
+        {message.attachments?.length ? <View class="gap-1.5">
+          {message.attachments.filter(att => att.kind === "image" && imagePreviews.has(att.id)).length ? <View class="flex-row flex-wrap gap-1.5">
+            {message.attachments.filter(att => att.kind === "image" && imagePreviews.has(att.id)).map(att =>
+              <Image src={imagePreviews.get(att.id)!} style={{ objectFit: "cover" }}
+                class="w-40 h-40 rounded-2xl border border-border"/>)}
+          </View> : null}
+          {message.attachments.filter(att => att.kind !== "image" || !imagePreviews.has(att.id)).length ? <View class="flex-row flex-wrap gap-1.5">
+            {message.attachments.filter(att => att.kind !== "image" || !imagePreviews.has(att.id)).map(att => <View class="rounded-xl bg-card border border-border px-2.5 py-1 flex-row items-center gap-1.5">
+              <ControlIcon name={att.kind === "link" ? "link" : att.kind === "image" ? "image" : "paperclip"} size={13} tone="link"/>
+              <Copy size={12} bold lines={1}>{att.name}</Copy>
+              {att.preview ? <Copy size={11} muted>{att.preview}</Copy> : null}
+            </View>)}
+          </View> : null}
         </View> : null}
         {message.text ? <Copy size={16} class={mine ? "text-accent-foreground" : ""}>{message.text}</Copy>
           : message.streaming && !message.toolNote ? <Copy muted>正在回复…</Copy> : null}
@@ -638,12 +746,30 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   // Mount it with the thread and ignore edits delivered after a switch.
   function composerForThread(id: string) {
     const status = () => directSendState()[id];
+    const listeningHere = () => speechState().active && speechState().conversationId === id;
+    const speechErrorHere = () => !speechState().active && speechState().conversationId === id ? speechState().error : null;
     return <View class="absolute left-0 right-0 px-4 py-2 gap-1.5"
       style={{ bottom: bottomInset(), pointerEvents: "box-none" }}
       onLayout={e => composerHeight.set(Math.max(60, Math.round(e.bounds.size.height)))}>
       {status() ? <View class="px-3 py-1.5 rounded-xl bg-secondary">
         <Copy size={13} muted>{status() === "sending" ? "正在发送…" : status() === "signedOut"
           ? "请先登录，消息尚未发送。" : "未能确认发送结果，请先核对会话，避免重复发送。"}</Copy>
+      </View> : null}
+      {!direct() && listeningHere() ? <View testID="speech-listening-bar" class="px-3.5 min-h-11 rounded-2xl bg-card border border-border flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-2 flex-1 min-w-0">
+          <View class="h-2.5 w-2.5 rounded-full bg-destructive"/>
+          <Copy size={13} bold lines={1} class="flex-1">正在聆听，说完点停止（不会自动发送）</Copy>
+        </View>
+        <Button testID="speech-stop" onPress={() => { hapticSelection(); stopVoiceInput(); }}
+          class="min-h-9 px-3 rounded-full bg-secondary justify-center active:opacity-70">
+          <Copy size={12} bold>停止</Copy>
+        </Button>
+      </View> : null}
+      {!direct() && speechErrorHere() ? <View class="px-3 py-2 rounded-2xl bg-obf-warning flex-row items-center justify-between gap-2">
+        <Copy size={12} class="text-obf-warning-ink flex-1">{speechErrorHere()}</Copy>
+        <Button onPress={() => stopVoiceInput()} class="min-h-8 px-1 justify-center">
+          <Copy size={12} bold class="text-obf-warning-ink">关闭</Copy>
+        </Button>
       </View> : null}
       {!direct() && discussions()[id] ? <View class="px-3 min-h-11 rounded-2xl bg-secondary border border-border flex-row items-center gap-2">
         <View class="min-w-0 flex-1"><Copy size={13} muted>本次仅讨论，不访问电脑或执行操作</Copy></View>
@@ -658,10 +784,13 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         </Button>
       </View> : null}
       {!direct() && attachmentsFor(id).length ? <View class="flex-row flex-wrap gap-1.5">
-        {attachmentsFor(id).map(att => <View class="rounded-full bg-card border border-border pl-3 pr-1.5 py-1 flex-row items-center gap-1.5">
-          <ControlIcon name={att.kind === "link" ? "link" : "paperclip"} size={13} tone="link"/>
-          <Copy size={12} bold lines={1}>{att.name}</Copy>
-          {att.kind === "file" && att.preview ? <Copy size={11} muted>{att.preview}</Copy> : null}
+        {attachmentsFor(id).map(att => <View class={`bg-card border border-border flex-row items-center gap-1.5 ${att.kind === "image" && att.localUri ? "rounded-2xl p-1.5 pr-1.5" : "rounded-full pl-3 pr-1.5 py-1"}`}>
+          {att.kind === "image" && att.localUri ? <Image src={att.localUri} style={{ objectFit: "cover" }} class="w-10 h-10 rounded-xl"/>
+            : <ControlIcon name={att.kind === "link" ? "link" : att.kind === "image" ? "image" : "paperclip"} size={13} tone="link"/>}
+          <View class="max-w-[140px]">
+            <Copy size={12} bold lines={1}>{att.name}</Copy>
+            {att.preview ? <Copy size={10} muted lines={1}>{att.preview}</Copy> : null}
+          </View>
           <Button testID={"remove-attachment-" + att.id} accessibilityLabel={"移除附件：" + att.name}
             onPress={() => { hapticSelection(); removeChatAttachment(id, att.id); }}
             class="h-7 w-7 rounded-full items-center justify-center active:bg-secondary">
@@ -669,7 +798,12 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           </Button>
         </View>)}
       </View> : null}
-      {!direct() && attachMenuOpen() ? <View class="flex-row gap-2">
+      {!direct() && attachMenuOpen() ? <View class="flex-row flex-wrap gap-2">
+        <Button testID="attach-image" onPress={() => void pickImage(id)}
+          class="min-h-11 rounded-2xl border border-border bg-card px-3.5 flex-row items-center gap-2 active:bg-secondary">
+          <ControlIcon name="image" size={15} tone="link"/>
+          <Copy size={13} bold>选择图片</Copy>
+        </Button>
         <Button testID="attach-file" onPress={() => void pickDocument(id)}
           class="min-h-11 rounded-2xl border border-border bg-card px-3.5 flex-row items-center gap-2 active:bg-secondary">
           <ControlIcon name="paperclip" size={15} tone="link"/>
@@ -691,12 +825,19 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           class="h-11 w-11 items-center justify-center rounded-full active:bg-secondary">
           <ControlIcon name="plus" size={20}/>
         </Button> : null}
-        trailingAction={!direct() && !isStreamingHere() ? <Button testID="chat-attach" accessibilityLabel="添加附件"
-          expanded={attachMenuOpen()}
-          onPress={() => { hapticSelection(); attachNotice.set(null); attachMenuOpen.set(!attachMenuOpen()); }}
-          class={`h-11 w-11 items-center justify-center rounded-full active:bg-secondary ${attachMenuOpen() ? "bg-accent" : ""}`}>
-          <ControlIcon name="paperclip" size={18} tone={attachMenuOpen() ? "accent" : "muted"}/>
-        </Button> : null}/>
+        trailingAction={!direct() && !isStreamingHere() ? <View class="flex-row items-center">
+          {platform.os === "ios" ? <Button testID="chat-voice" accessibilityLabel={listeningHere() ? "停止语音输入" : "语音输入"}
+            onPress={() => { hapticSelection(); attachMenuOpen.set(false); void toggleVoiceInput(id); }}
+            class={`h-11 w-10 items-center justify-center rounded-full active:bg-secondary ${listeningHere() ? "bg-destructive" : ""}`}>
+            <ControlIcon name={listeningHere() ? "stop" : "mic"} size={listeningHere() ? 14 : 18} tone={listeningHere() ? "inverted" : "muted"}/>
+          </Button> : null}
+          <Button testID="chat-attach" accessibilityLabel="添加附件"
+            expanded={attachMenuOpen()}
+            onPress={() => { hapticSelection(); attachNotice.set(null); attachMenuOpen.set(!attachMenuOpen()); }}
+            class={`h-11 w-10 items-center justify-center rounded-full active:bg-secondary ${attachMenuOpen() ? "bg-accent" : ""}`}>
+            <ControlIcon name="paperclip" size={18} tone={attachMenuOpen() ? "accent" : "muted"}/>
+          </Button>
+        </View> : null}/>
     </View>;
   }
 

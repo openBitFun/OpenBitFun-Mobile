@@ -78,6 +78,12 @@ pub enum NativeEvent {
         conversation_id: String,
         memory_id: String,
     },
+    SpeechState {
+        active: bool,
+        transcript: String,
+        is_final: bool,
+        error: Option<String>,
+    },
     MemoryReferenced {
         conversation_id: String,
         memories: Vec<ReferencedMemory>,

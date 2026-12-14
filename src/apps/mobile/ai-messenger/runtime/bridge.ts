@@ -1,4 +1,4 @@
-import { Agent, Auth, Calendar, Devices, Im, Memory, ModelSettings } from "bifang-native";
+import { Agent, Auth, Calendar, Devices, Im, Memory, ModelSettings, Speech } from "bifang-native";
 import type { ConnectedDevice, MemoryItem, ReferencedMemory, RemoteSession, SpaceItem } from "../domain/types";
 
 export interface CalendarEvent {
@@ -44,6 +44,11 @@ export interface ConnectionCheckResponse {
   ok: boolean;
   message: string;
   latencyMs: number;
+}
+
+export interface ImageAttachmentInput {
+  mimeType: string;
+  dataBase64: string;
 }
 
 export interface SendMessageResult {
@@ -245,6 +250,13 @@ export type NativeEvent =
       reply_to_id?: string | null;
       delivery_status: "delivered" | "queued_offline" | "failed";
       created_at: number;
+    }
+  | {
+      type: "speech_state";
+      active: boolean;
+      transcript: string;
+      is_final: boolean;
+      error?: string | null;
     };
 
 export interface SequencedNativeEvent {
@@ -409,8 +421,17 @@ export async function testModelConnection(): Promise<ConnectionCheckResponse> {
   return JSON.parse(raw) as ConnectionCheckResponse;
 }
 
-export async function sendAgentMessage(conversationId: string, text: string, discussionOnly = false): Promise<SendMessageResult> {
-  const raw = discussionOnly ? await Agent.discussMessage(conversationId, text) : await Agent.sendMessage(conversationId, text);
+export async function sendAgentMessage(
+  conversationId: string,
+  text: string,
+  discussionOnly = false,
+  images: readonly ImageAttachmentInput[] = [],
+): Promise<SendMessageResult> {
+  const raw = images.length
+    ? await Agent.sendMessageWithImages(conversationId, text, JSON.stringify(images), discussionOnly)
+    : discussionOnly
+      ? await Agent.discussMessage(conversationId, text)
+      : await Agent.sendMessage(conversationId, text);
   return JSON.parse(raw) as SendMessageResult;
 }
 
@@ -458,6 +479,26 @@ export function upcomingCalendarEvents(startMs: number, endMs: number): Calendar
     return JSON.parse(Calendar.upcoming(startMs, endMs)) as CalendarEvent[];
   } catch {
     return [];
+  }
+}
+
+export function speechPermission(): string {
+  try {
+    return Speech.permission();
+  } catch {
+    return "unsupported";
+  }
+}
+
+export async function startSpeechInput(locale = "zh-CN"): Promise<void> {
+  await Speech.start(locale);
+}
+
+export function stopSpeechInput(): string {
+  try {
+    return Speech.stop();
+  } catch {
+    return "";
   }
 }
 

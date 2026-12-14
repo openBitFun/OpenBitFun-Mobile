@@ -25,7 +25,7 @@ function reminderTime(dueAt: number) {
   return day + " " + [due.getHours(), due.getMinutes()].map(n => String(n).padStart(2, "0")).join(":");
 }
 
-export function LocalReminders(p: { onVisible: (visible: boolean) => void }) {
+export function LocalReminders(p: { onVisible: (visible: boolean) => void; onCount?: (count: number) => void }) {
   if (platform.os !== "ios") return null;
   const items = signal<PendingReminder[]>([]);
   const notice = signal("");
@@ -45,6 +45,7 @@ export function LocalReminders(p: { onVisible: (visible: boolean) => void }) {
         items.set(pending);
         notice.set("");
         p.onVisible(pending.length > 0);
+        p.onCount?.(pending.length);
         if (pending.length) {
           const wait = Math.min(2147483647, Math.max(1000, pending[0].dueAt - Date.now() + 500));
           timer = setTimeout(load, wait);
@@ -54,6 +55,7 @@ export function LocalReminders(p: { onVisible: (visible: boolean) => void }) {
         items.set([]);
         readFailed.set(true);
         notice.set("暂时无法读取本机提醒。");
+        p.onCount?.(0);
       }
     }
     void load();

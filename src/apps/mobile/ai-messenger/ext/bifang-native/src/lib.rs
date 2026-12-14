@@ -11,6 +11,10 @@ mod reminders;
 #[path = "ios/calendar.rs"]
 mod calendar;
 
+#[cfg(target_os = "ios")]
+#[path = "ios/speech.rs"]
+mod speech;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod config;
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,6 +41,7 @@ fn native(registry: &mut Registry) {
         .module::<Memory>()
         .module::<Reminders>()
         .module::<Calendar>()
+        .module::<Speech>()
         .module::<Auth>()
         .module::<Devices>()
         .module::<Im>();
@@ -209,6 +214,39 @@ impl Agent {
             bridge::run_on_tokio(async move {
                 let result = rt
                     .send_message(conversation_id, text)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&result).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Sends a user message with optional base64 images JSON (`ImageAttachmentInput[]`) to Bifang.
+    pub async fn send_message_with_images(
+        conversation_id: String,
+        text: String,
+        images_json: String,
+        discussion_only: Option<bool>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (conversation_id, text, images_json, discussion_only);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let images: Vec<runtime::ImageAttachmentInput> =
+                serde_json::from_str(&images_json).map_err(|e| format!("图片参数无效：{e}"))?;
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let result = rt
+                    .start_message_with_images(
+                        conversation_id,
+                        text,
+                        discussion_only.unwrap_or(false),
+                        images,
+                    )
                     .await
                     .map_err(|e| e.to_string())?;
                 serde_json::to_string(&result).map_err(|e| e.to_string())
@@ -856,5 +894,49 @@ impl Calendar {
             let _ = (start_ms, end_ms);
             Ok("[]".into())
         }
+    }
+}
+
+/// Native iOS Speech Recognition bridge (`SFSpeechRecognizer` + `AVAudioEngine`).
+#[module]
+pub struct Speech;
+
+#[module]
+impl Speech {
+    /// Read-only check of iOS Speech authorization without prompting.
+    pub fn permission() -> String {
+        #[cfg(target_os = "ios")]
+        { speech::permission() }
+        #[cfg(not(target_os = "ios"))]
+        "unsupported".into()
+    }
+
+    /// Starts live voice dictation into the EventHub (`speech_state` events).
+    pub async fn start(locale: Option<String>) -> Result<(), String> {
+        #[cfg(target_os = "ios")]
+        {
+            let rt = bridge::runtime()?;
+            let events = rt.events();
+            return bridge::run_on_tokio(async move {
+                speech::start(locale, events).await.map_err(|e| e.to_string())
+            })
+            .await;
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = locale;
+            Err("当前设备暂不支持原生语音识别".into())
+        }
+    }
+
+    /// Stops active voice dictation and returns the final recognized text.
+    pub fn stop() -> Result<String, String> {
+        #[cfg(target_os = "ios")]
+        {
+            let rt = bridge::runtime()?;
+            return Ok(speech::stop(rt.events()));
+        }
+        #[cfg(not(target_os = "ios"))]
+        Ok(String::new())
     }
 }

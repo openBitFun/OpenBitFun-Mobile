@@ -6,11 +6,11 @@ import { Button } from "nsh/base";
 import { LocalReminders } from "../components/LocalReminders";
 import { CalendarEvents } from "../components/CalendarEvents";
 import { computed, Scroll, signal, View } from "nsh";
-import { recoveryItems, removeChatReadingPosition, saveChatReadingPosition } from "../store";
+import { chatDrafts, hapticSelection, recoveryItems, removeChatReadingPosition, saveChatReadingPosition } from "../store";
 import { ApprovalCard } from "../components/ApprovalCard";
 import { turnGoal, currentWork, type pendingApprovals } from "../domain/attention";
 import { navigation, openChat } from "../navigation";
-import { conversationById } from "../domain/model";
+import { conversationById, deviceById } from "../domain/model";
 import { ControlIcon, Copy } from "../ui";
 import { TaskCard } from "../components/TaskCard";
 import type { State, TaskStatus } from "../domain/types";
@@ -24,7 +24,9 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
   const expanded = signal(false);
   const showSaved = signal(false);
   const reminders = signal(false);
+  const reminderCount = signal(0);
   const calendar = signal(false);
+  const calendarCount = signal(0);
   const drafts = computed(() => p.state.tasks
     .filter(task => task.archivedAt === undefined && !["completed", "cancelled"].includes(task.status))
     .slice()
@@ -34,9 +36,37 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
   const memos = () => p.state.memories.filter(item => item.scope === "备忘");
   const artifacts = computed(() => p.state.artifacts.slice().sort((a, b) => b.createdAt - a.createdAt));
   const progress = computed(() => currentWork(p.state, p.approvals));
-  const quiet = () => !interrupted().length && !artifacts().length && !p.approvals.length && !progress().length && !reminders() && !calendar();
-  const savedCount = () => drafts().length + memos().length;
   const onlineComputers = () => p.state.devices.filter(d => d.online && !d.presenceUnknown && d.awarenessEnabled !== false).length;
+  const activeRemoteSessions = computed(() => p.state.remoteSessions.filter(s => {
+    if (s.status !== "running" && s.status !== "awaiting_approval") return false;
+    const device = deviceById(p.state, s.deviceId);
+    return !!device?.online && !device.presenceUnknown && device.awarenessEnabled !== false;
+  }));
+  const quiet = () => !interrupted().length && !artifacts().length && !p.approvals.length &&
+    !progress().length && !activeRemoteSessions().length && !reminders() && !calendar();
+  const savedCount = () => drafts().length + memos().length;
+  const overviewSignals = computed(() => {
+    const items: Array<{ label: string; count: number; highlight?: boolean }> = [];
+    if (p.approvals.length > 0) items.push({ label: "待确认", count: p.approvals.length, highlight: true });
+    if (activeRemoteSessions().length > 0) items.push({ label: "电脑进行中", count: activeRemoteSessions().length, highlight: true });
+    if (calendarCount() > 0) items.push({ label: "近期日程", count: calendarCount() });
+    if (reminderCount() > 0) items.push({ label: "待提醒", count: reminderCount() });
+    if (onlineComputers() > 0) items.push({ label: "电脑在线", count: onlineComputers() });
+    return items;
+  });
+
+  function draftTodayBrief() {
+    hapticSelection();
+    const parts = overviewSignals().map(item => `${item.count} 项${item.label}`);
+    const prompt = parts.length
+      ? `结合我现在这几项情况（${parts.join("、")}），帮我梳理今天最优先要处理的事。`
+      : "帮我梳理今天最优先要处理的事。";
+    const current = chatDrafts().primary ?? "";
+    if (current !== prompt && !current.endsWith("\n\n" + prompt)) {
+      chatDrafts.set({ ...chatDrafts(), primary: current ? current + "\n\n" + prompt : prompt });
+    }
+    openChat("primary");
+  }
 
   // A source link targets a particular message even when history has an older bookmark.
   function openMessage(thread: string, messageId: string) {
@@ -52,6 +82,24 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
 
   return <Scroll testID="now-body" class="flex-1 bg-background" contentClass="gap-4"
     contentStyle={{ paddingTop: (p.topInset ?? 0) + 12, paddingBottom: (p.bottomInset ?? 0) + 28 }}>
+    {!quiet() && overviewSignals().length ? <View class="px-4">
+      <View testID="now-today-overview" class="rounded-2xl border border-border bg-card px-4 py-3.5 gap-2.5">
+        <View class="flex-row items-center justify-between gap-2">
+          <Copy size={13} bold muted>今日概览</Copy>
+          <Button testID="now-brief-today" onPress={() => draftTodayBrief()}
+            class="min-h-8 justify-center active:opacity-60">
+            <Copy size={12} bold class="text-obf-link">梳理今日重点 ›</Copy>
+          </Button>
+        </View>
+        <View class="flex-row flex-wrap gap-2">
+          {overviewSignals().map(sig => <View class={`rounded-full px-3 py-1 flex-row items-center gap-1.5 ${sig.highlight ? "bg-accent" : "bg-secondary"}`}>
+            <Copy size={13} bold class={sig.highlight ? "text-accent-foreground" : ""}>{sig.count}</Copy>
+            <Copy size={12} muted={!sig.highlight} class={sig.highlight ? "text-accent-foreground" : ""}>{sig.label}</Copy>
+          </View>)}
+        </View>
+      </View>
+    </View> : null}
+
     {p.approvals.length ? <View class="px-4 gap-3">
       {p.approvals.map(message =>
         <ApprovalCard request={message.liveApproval} clock={p.clock ?? Date.now()}
@@ -99,8 +147,39 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
       </Button>)}
     </View> : null}
 
-    <LocalReminders onVisible={visible => reminders.set(visible)}/>
-    <CalendarEvents onVisible={visible => calendar.set(visible)}/>
+    {activeRemoteSessions().length ? <View class="px-4 gap-2">
+      <View class="px-1 flex-row items-center gap-2">
+        <ControlIcon name="laptop" size={16} tone="link"/>
+        <Copy size={16} bold>电脑上正在进行</Copy>
+      </View>
+      <View class="gap-2.5">
+        {activeRemoteSessions().map(sess => {
+          const awaiting = sess.status === "awaiting_approval";
+          const deviceName = deviceById(p.state, sess.deviceId)?.name ?? "电脑";
+          return <Button testID={"now-remote-" + sess.id}
+            onPress={() => { hapticSelection(); navigation.push({ name: "session", id: sess.id }); }}
+            class="rounded-2xl border border-border bg-card px-4 py-3.5 gap-2 active:bg-secondary">
+            <View class="flex-row items-center justify-between gap-2">
+              <View class={`flex-row items-center gap-1.5 rounded-full px-2.5 py-0.5 ${awaiting ? "bg-obf-warning" : "bg-accent"}`}>
+                <View class={`h-1.5 w-1.5 rounded-full ${awaiting ? "bg-obf-warning-ink" : "bg-obf-success"}`}/>
+                <Copy size={12} bold class={awaiting ? "text-obf-warning-ink" : "text-accent-foreground"}>
+                  {awaiting ? "等待电脑确认" : "运行中"}
+                </Copy>
+              </View>
+              <ControlIcon name="chevron" size={16} tone="muted"/>
+            </View>
+            <Copy size={16} bold lines={2}>{sess.title}</Copy>
+            {sess.headline ? <Copy size={13} muted lines={2}>{sess.headline}</Copy> : null}
+            <Copy size={12} muted lines={1}>
+              {deviceName}{sess.workspaceName ? " · " + sess.workspaceName : ""}{sess.recentSteps.length ? ` · ${sess.recentSteps.length} 条进展` : ""}{sess.updatedLabel ? " · " + sess.updatedLabel : ""}
+            </Copy>
+          </Button>;
+        })}
+      </View>
+    </View> : null}
+
+    <LocalReminders onVisible={visible => reminders.set(visible)} onCount={count => reminderCount.set(count)}/>
+    <CalendarEvents onVisible={visible => calendar.set(visible)} onCount={count => calendarCount.set(count)}/>
 
     {artifacts().length ? <View class="px-4 gap-2.5">
       <View class="px-1 min-h-10 flex-row items-center justify-between">

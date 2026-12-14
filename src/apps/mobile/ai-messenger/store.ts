@@ -35,6 +35,8 @@ import {
   signOutRelay,
   startNativeEventLoop,
   startRelayLogin,
+  startSpeechInput,
+  stopSpeechInput,
   syncImThreads,
   testModelConnection,
   toConnectedDevice,
@@ -42,6 +44,7 @@ import {
   type AuthPollResponse,
   type AuthStartResponse,
   type ConnectionCheckResponse,
+  type ImageAttachmentInput,
   type NativeEvent,
   type PublicAuthState,
   type PublicModelConfig,
@@ -58,6 +61,108 @@ export const activeConversationId = signal<string>("primary");
 // Keep drafts in memory across navigation without writing unsent text to the archive.
 export const chatDrafts = signal<Record<string, string>>({});
 export const chatAttachments = signal<Record<string, StagedAttachment[] | undefined>>({});
+// Session-only data-URI cache for sent image thumbnails (keeps Storage lean).
+export const imagePreviews = new Map<string, string>();
+
+export interface SpeechSessionState {
+  active: boolean;
+  conversationId: string | null;
+  baseDraft: string;
+  transcript: string;
+  error: string | null;
+}
+
+export const speechSource = {
+  start: (locale?: string) => startSpeechInput(locale),
+  stop: () => stopSpeechInput(),
+};
+
+export const speechState = signal<SpeechSessionState>({
+  active: false,
+  conversationId: null,
+  baseDraft: "",
+  transcript: "",
+  error: null,
+});
+
+function mergeVoiceDraft(base: string, transcript: string): string {
+  const spoken = transcript.trim();
+  if (!spoken) return base;
+  const trimmedBase = base.trimEnd();
+  if (!trimmedBase) return spoken;
+  return trimmedBase + " " + spoken;
+}
+
+export async function toggleVoiceInput(conversationId: string): Promise<void> {
+  const current = speechState();
+  if (current.active) {
+    stopVoiceInput();
+    return;
+  }
+  const baseDraft = chatDrafts()[conversationId] ?? "";
+  speechState.set({
+    active: true,
+    conversationId,
+    baseDraft,
+    transcript: "",
+    error: null,
+  });
+  try {
+    await speechSource.start("zh-CN");
+  } catch (err) {
+    const message = err instanceof Error && err.message ? err.message : "未能启动语音输入，请检查麦克风与语音识别权限。";
+    speechState.set({
+      active: false,
+      conversationId,
+      baseDraft,
+      transcript: "",
+      error: message,
+    });
+  }
+}
+
+export function stopVoiceInput(): void {
+  const current = speechState();
+  if (!current.active) {
+    if (current.error) speechState.set({ ...current, error: null });
+    return;
+  }
+  const finalText = speechSource.stop();
+  const transcript = finalText.trim() || current.transcript;
+  if (current.conversationId && transcript) {
+    chatDrafts.set({ ...chatDrafts(), [current.conversationId]: mergeVoiceDraft(current.baseDraft, transcript) });
+  }
+  speechState.set({
+    active: false,
+    conversationId: null,
+    baseDraft: "",
+    transcript: "",
+    error: null,
+  });
+}
+
+export function renameTopic(id: string, title: string): void {
+  dispatch({ type: "rename_topic", id, title });
+}
+
+export function deleteTopic(id: string): void {
+  if (speechState().conversationId === id) stopVoiceInput();
+  const runningTurn = activeTurnFor(id);
+  if (runningTurn) {
+    void cancelAgentTurn(runningTurn).catch(() => {});
+    clearActiveTurn(id, runningTurn);
+  }
+  clearChatAttachments(id);
+  clearDiscussion(id);
+  removeChatReadingPosition(id);
+  if (chatDrafts()[id] !== undefined) {
+    const next = { ...chatDrafts() };
+    delete next[id];
+    chatDrafts.set(next);
+  }
+  if (activeConversationId() === id) activeConversationId.set("primary");
+  dispatch({ type: "delete_topic", id });
+}
 
 export function attachmentsFor(conversationId: string): StagedAttachment[] {
   return chatAttachments()[conversationId] ?? [];
@@ -124,6 +229,8 @@ export const directTransport = { send: sendDirectImMessage, open: openImDirectTh
 let chatSession = 0;
 function clearChatSession() {
   chatSession++;
+  stopVoiceInput();
+  imagePreviews.clear();
   previewEdits.set({});
   directAttempts.clear();
   memoryWrites.set({});
@@ -439,6 +546,24 @@ function handleNativeEvent(ev: NativeEvent) {
       });
       return;
     }
+    case "speech_state": {
+      const current = speechState();
+      const targetConv = current.conversationId;
+      if (targetConv && ev.transcript.trim()) {
+        chatDrafts.set({
+          ...chatDrafts(),
+          [targetConv]: mergeVoiceDraft(current.baseDraft, ev.transcript),
+        });
+      }
+      speechState.set({
+        active: ev.active,
+        conversationId: ev.active ? targetConv : (ev.error ? targetConv : null),
+        baseDraft: ev.active ? current.baseDraft : "",
+        transcript: ev.transcript,
+        error: ev.error ?? null,
+      });
+      return;
+    }
     default:
       return;
   }
@@ -522,9 +647,19 @@ export async function sendToBifang(
   discussionOnly = false,
   attachments: readonly StagedAttachment[] = [],
 ): Promise<void> {
+  if (speechState().active && speechState().conversationId === conversationId) {
+    stopVoiceInput();
+  }
   const cfg = modelConfig();
   const model = cfg.mode === "managed" ? "托管模型" : cfg.model;
   const previous = appState();
+  const images: ImageAttachmentInput[] = [];
+  for (const item of attachments) {
+    if (item.kind === "image" && item.mimeType && item.dataBase64) {
+      images.push({ mimeType: item.mimeType, dataBase64: item.dataBase64 });
+      imagePreviews.set(item.id, item.localUri ?? `data:${item.mimeType};base64,${item.dataBase64}`);
+    }
+  }
   const attachmentRefs: AttachmentRef[] | undefined = attachments.length
     ? attachments.map(({ id, kind, name, size, preview }) => ({
         id,
@@ -541,7 +676,7 @@ export async function sendToBifang(
   let result;
   startingRequests.set(startingRequests() + 1);
   try {
-    result = await sendAgentMessage(conversationId, promptText, discussionOnly);
+    result = await sendAgentMessage(conversationId, promptText, discussionOnly, images);
   } catch {
     dispatch({ type: "request_start_failed", conversationId, requestId: request.id, model });
     return;
@@ -611,6 +746,7 @@ export async function recoverInterruptedTurn(
 }
 
 export async function handleAppBackgrounded(): Promise<void> {
+  stopVoiceInput();
   await flushChatReadingPositions();
   await notifyAgentBackground().catch(() => {});
 }

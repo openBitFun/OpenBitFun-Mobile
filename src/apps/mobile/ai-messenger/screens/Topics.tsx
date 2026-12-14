@@ -1,6 +1,6 @@
 import { fontScale, Keyboard, keyboardFrame, safeArea, Scroll, signal, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { activeConversationId, activeTab, activeTurnFor, chatDrafts, appState, authState, dispatch, hapticSelection, openDirectContact } from "../store";
+import { activeConversationId, activeTab, activeTurnFor, chatDrafts, appState, authState, deleteTopic, dispatch, hapticSelection, openDirectContact, renameTopic } from "../store";
 import { navigation, openChat } from "../navigation";
 import type { Conversation } from "../domain/types";
 import { ControlIcon, Copy } from "../ui";
@@ -8,6 +8,9 @@ import { ControlIcon, Copy } from "../ui";
 export function TopicsScreen(p: { close: () => void; revision: () => number }) {
   const creating = signal<"topic" | "direct" | null>(null);
   const newTitle = signal("");
+  const managingTopicId = signal<string | null>(null);
+  const confirmingDeleteId = signal<string | null>(null);
+  const renameDraft = signal("");
   const contactHandle = signal("");
   let lookup = 0;
   const contactBusy = signal(false);
@@ -51,37 +54,113 @@ export function TopicsScreen(p: { close: () => void; revision: () => number }) {
     select(id);
   }
 
+  function startManageTopic(conv: Conversation) {
+    hapticSelection();
+    Keyboard.dismiss();
+    confirmingDeleteId.set(null);
+    if (managingTopicId() === conv.id) {
+      managingTopicId.set(null);
+      renameDraft.set("");
+      return;
+    }
+    managingTopicId.set(conv.id);
+    renameDraft.set(conv.title);
+  }
+
+  function saveTopicRename(conv: Conversation) {
+    const trimmed = renameDraft().trim();
+    if (!trimmed) return;
+    renameTopic(conv.id, trimmed);
+    hapticSelection();
+    confirmingDeleteId.set(null);
+    managingTopicId.set(null);
+    renameDraft.set("");
+  }
+
+  function confirmDeleteTopic(conv: Conversation) {
+    Keyboard.dismiss();
+    deleteTopic(conv.id);
+    hapticSelection();
+    confirmingDeleteId.set(null);
+    managingTopicId.set(null);
+    renameDraft.set("");
+  }
+
   function threadRow(conv: Conversation) {
     const active = activeTab() === "对话" && activeConversationId() === conv.id;
     const direct = conv.kind === "direct";
+    const isTopic = conv.kind === "topic";
+    const managing = () => isTopic && managingTopicId() === conv.id;
     const runningHere = () => !direct && !!activeTurnFor(conv.id);
     const hasDraft = () => !!chatDrafts()[conv.id]?.trim();
     const lastId = conv.messageIds.at(-1);
     const preview = direct && lastId ? state().messages.find(m => m.id === lastId && m.conversationId === conv.id)?.text : undefined;
     const label = conv.kind === "primary" ? "主对话" : conv.title;
-    return <Button testID={"thread-" + conv.id} selected={active}
-      accessibilityLabel={label + (conv.unreadCount ? "，" + conv.unreadCount + " 条未读" : "") + (hasDraft() ? "，有草稿" : "")}
-      onPress={() => { hapticSelection(); select(conv.id); }}
-      class={`min-h-12 px-3 py-2 flex-row items-center gap-3 rounded-2xl active:opacity-60 ${active ? "bg-card border border-border" : ""}`}>
-      <View class="w-6 items-center justify-center">
-        {direct ? <View class="rounded-full bg-card border border-border items-center justify-center" style={{ width: Math.max(28, 21 * fontScale()), height: Math.max(28, 21 * fontScale()) }}>
-          <Copy bold size={13}>{Array.from(label)[0]}</Copy>
-        </View> : <ControlIcon name={conv.kind === "primary" ? "chat" : "topic"} size={19} tone={active ? "link" : "default"}/>}
+    return <View class="gap-1.5">
+      <View class="flex-row items-center gap-1">
+        <Button testID={"thread-" + conv.id} selected={active}
+          accessibilityLabel={label + (conv.unreadCount ? "，" + conv.unreadCount + " 条未读" : "") + (hasDraft() ? "，有草稿" : "")}
+          onPress={() => { hapticSelection(); select(conv.id); }}
+          class={`min-w-0 flex-1 min-h-12 px-3 py-2 flex-row items-center gap-3 rounded-2xl active:opacity-60 ${active ? "bg-card border border-border" : ""}`}>
+          <View class="w-6 items-center justify-center">
+            {direct ? <View class="rounded-full bg-card border border-border items-center justify-center" style={{ width: Math.max(28, 21 * fontScale()), height: Math.max(28, 21 * fontScale()) }}>
+              <Copy bold size={13}>{Array.from(label)[0]}</Copy>
+            </View> : <ControlIcon name={conv.kind === "primary" ? "chat" : "topic"} size={19} tone={active ? "link" : "default"}/>}
+          </View>
+          <View class="min-w-0 flex-1 gap-0.5">
+            <View class="flex-row items-center gap-2">
+              <View class="min-w-0 flex-1"><Copy lines={1} size={15} bold={active || !!conv.unreadCount}>{label}</Copy></View>
+              {runningHere() ? <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/> : null}
+              {conv.unreadCount ? <View class="px-1.5 rounded-full bg-primary items-center justify-center" style={{ minWidth: Math.max(20, 18 * fontScale()), minHeight: Math.max(20, 18 * fontScale()) }}>
+                <Copy size={11} bold class="text-primary-foreground">{conv.unreadCount > 99 ? "99+" : conv.unreadCount}</Copy>
+              </View> : null}
+            </View>
+            {hasDraft() || preview ? <View class="flex-row items-center gap-2">
+              {hasDraft() ? <Copy size={12} bold class="text-obf-link">草稿</Copy> : null}
+              {preview ? <View class="min-w-0 flex-1"><Copy lines={1} muted size={12}>{preview}</Copy></View> : null}
+            </View> : null}
+          </View>
+        </Button>
+        {isTopic ? <Button testID={"topic-manage-" + conv.id} accessibilityLabel={"管理专题：" + label}
+          expanded={managing()}
+          onPress={() => startManageTopic(conv)}
+          class={`h-11 w-10 items-center justify-center rounded-xl active:bg-card ${managing() ? "bg-card border border-border" : ""}`}>
+          <ControlIcon name={managing() ? "close" : "edit"} size={15} tone={managing() ? "default" : "muted"}/>
+        </Button> : null}
       </View>
-      <View class="min-w-0 flex-1 gap-0.5">
+      {managing() ? <View class="mx-2 mb-1.5 rounded-2xl border border-border bg-card p-3 gap-2.5">
         <View class="flex-row items-center gap-2">
-          <View class="min-w-0 flex-1"><Copy lines={1} size={15} bold={active || !!conv.unreadCount}>{label}</Copy></View>
-          {runningHere() ? <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/> : null}
-          {conv.unreadCount ? <View class="px-1.5 rounded-full bg-primary items-center justify-center" style={{ minWidth: Math.max(20, 18 * fontScale()), minHeight: Math.max(20, 18 * fontScale()) }}>
-            <Copy size={11} bold class="text-primary-foreground">{conv.unreadCount > 99 ? "99+" : conv.unreadCount}</Copy>
-          </View> : null}
+          <Input testID={"topic-rename-input-" + conv.id} accessibilityLabel="专题重命名" value={renameDraft()}
+            onChange={({ value }) => renameDraft.set(value)}
+            onSubmit={() => saveTopicRename(conv)}
+            placeholder="输入新的专题名称"
+            class="min-w-0 flex-1 h-10 rounded-xl bg-background px-3 text-foreground"/>
+          <Button testID={"topic-rename-save-" + conv.id}
+            disabled={!renameDraft().trim() || renameDraft().trim() === conv.title}
+            onPress={() => saveTopicRename(conv)}
+            class="h-10 px-3 rounded-xl bg-primary justify-center disabled:opacity-40 active:opacity-80">
+            <Copy size={13} bold class="text-primary-foreground">重命名</Copy>
+          </Button>
         </View>
-        {hasDraft() || preview ? <View class="flex-row items-center gap-2">
-          {hasDraft() ? <Copy size={12} bold class="text-obf-link">草稿</Copy> : null}
-          {preview ? <View class="min-w-0 flex-1"><Copy lines={1} muted size={12}>{preview}</Copy></View> : null}
-        </View> : null}
-      </View>
-    </Button>;
+        {confirmingDeleteId() === conv.id ? <View class="gap-2 pt-0.5">
+          <Copy size={12} muted>将清除此专题在本机的对话与草稿，不会删除你的全局记忆。</Copy>
+          <View class="flex-row gap-2">
+            <Button onPress={() => confirmingDeleteId.set(null)}
+              class="flex-1 min-h-10 rounded-xl bg-secondary items-center justify-center active:opacity-70">
+              <Copy size={13} bold>取消</Copy>
+            </Button>
+            <Button testID={"topic-delete-confirm-" + conv.id} onPress={() => confirmDeleteTopic(conv)}
+              class="flex-1 min-h-10 rounded-xl bg-destructive items-center justify-center active:opacity-80">
+              <Copy size={13} bold class="text-destructive-foreground">确认删除</Copy>
+            </Button>
+          </View>
+        </View> : <Button testID={"topic-delete-" + conv.id} onPress={() => { hapticSelection(); confirmingDeleteId.set(conv.id); }}
+          class="min-h-10 rounded-xl bg-secondary px-3 flex-row items-center justify-center gap-1.5 active:opacity-70">
+          <ControlIcon name="trash" size={14} tone="danger"/>
+          <Copy size={13} bold class="text-destructive">删除此专题</Copy>
+        </Button>}
+      </View> : null}
+    </View>;
   }
 
   function conversationGroup(kind: "topic" | "direct") {
