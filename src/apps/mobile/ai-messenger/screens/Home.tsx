@@ -7,7 +7,7 @@ import { navigation } from "../navigation";
 import { pendingApprovals } from "../domain/attention";
 import { conversationById } from "../domain/model";
 import { HeaderCompanion } from "../components/HeaderCompanion";
-import { Copy } from "../ui";
+import { ControlIcon, Copy } from "../ui";
 import { ChatTab } from "./ChatTab";
 import { NowTab } from "./NowTab";
 import { MeTab } from "./MeTab";
@@ -27,6 +27,7 @@ export function Home() {
     drawer.set(true);
   }
   const tab = () => activeTab();
+  const typing = () => tab() === "对话" && keyboardFrame().height > 0;
   const selectedIndex = () => TABS.indexOf(tab());
   const attentionClock = signal(Date.now());
   const approvals = computed(() => pendingApprovals(state(), Math.max(Date.now(), attentionClock())));
@@ -85,14 +86,17 @@ export function Home() {
           <View class="w-5 h-[2px] rounded-full bg-foreground"/>
           {unread() ? <View class="absolute top-1 right-1 h-2 w-2 rounded-full bg-obf-brand-dot"/> : null}
         </Button>
-        {tab() === "对话" ? <View class="flex-1 items-center min-w-0 pb-1" style={{ pointerEvents: "box-none" }}>
+        {tab() === "对话" && !typing() ? <View class="flex-1 items-center min-w-0 pb-1" style={{ pointerEvents: "box-none" }}>
           {peer() ? <View class="w-11 h-11 rounded-full bg-secondary items-center justify-center"><Copy bold>{current()?.title.slice(0, 1)}</Copy></View>
             : <HeaderCompanion running={Boolean(activeTurnId())} visible={!drawer() && navigation.routes().length === 1}/>}
           <View class="rounded-lg bg-background px-1.5"><Copy size={13} bold lines={1}>{title()}</Copy></View>
         </View> : <View class="flex-1 min-h-11 items-center justify-center">
-          <Copy bold size={18}>{tab()}</Copy>
+          <Copy bold size={typing() ? 16 : 18} lines={1}>{typing() ? title() : tab()}</Copy>
         </View>}
-        <View class="w-11"/>
+        {typing() ? <Button testID="dismiss-chat-keyboard" accessibilityLabel="收起键盘"
+          class="w-11 h-11 items-center justify-center rounded-full active:bg-secondary" onPress={() => Keyboard.dismiss()}>
+          <ControlIcon name="down"/>
+        </Button> : <View class="w-11"/>}
       </View>
     </View>
     {keyboardFrame().height > 0 ? null : <View class="absolute bottom-0 left-0 right-0"

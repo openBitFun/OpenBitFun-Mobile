@@ -8,15 +8,16 @@ test("the chat composer grows for multiline input and keeps Return from sending"
   await app.waitFor(input);
   const initialHeight = app.layout(input)!.height;
 
-  await app.type(input, "先把问题说清楚");
+  // app.type can leave the entire phrase marked on iOS. Check Return on
+  // committed text, then exercise marked input separately below.
+  await app.paste(input, { text: "先确认" });
   await app.submit(input);
-  // UIKit may still mark the last character of app.type. Paste establishes
-  // a committed suffix before explicitly starting a new composition.
+  expect(app.value(input)).toBe("先确认\n");
   await app.paste(input, { text: "补充第二段\n再补第三段" });
   await app.waitUntil(() => app.layout(input)!.height > initialHeight + 8);
-  const draft = "先把问题说清楚\n补充第二段\n再补第三段";
+  const draft = "先确认\n补充第二段\n再补第三段";
   expect(app.value(input)).toBe(draft);
-  expect(app.texts().some(text => text.includes("先把问题说清楚"))).toBe(false);
+  expect(app.texts().some(text => text.includes("先确认"))).toBe(false);
   await app.screenshot(".nsh/review/09-composer-multiline.png");
 
   const pinyin = "mingtianwomengongtongqueren";
@@ -32,6 +33,12 @@ test("the chat composer grows for multiline input and keeps Return from sending"
   expect(app.value(input)).toBe(draft + "明天");
   expect(app.enabled("label:发给毕方")).toBe(true);
 
+  await app.waitFor("id:dismiss-chat-keyboard");
+  expect(app.layout("id:dismiss-chat-keyboard")!.height).toBeGreaterThanOrEqual(44);
+  await app.press("id:dismiss-chat-keyboard");
+  await app.waitFor("id:dismiss-chat-keyboard", { state: "gone" });
+  await app.waitFor("id:main-tab-bar");
+  expect(app.value(input)).toBe(draft + "明天");
   await app.press("id:chat-new-task");
   await app.waitFor("id:task-title");
   await app.press("label:返回");
@@ -39,7 +46,7 @@ test("the chat composer grows for multiline input and keeps Return from sending"
   expect(app.value(input)).toBe(draft + "明天");
   await app.screenshot(".nsh/review/19-ime-restored.png");
 
-  await app.type(input, "\n第四段\n第五段\n第六段\n第七段\n第八段");
+  await app.paste(input, { text: "\n第四段\n第五段\n第六段\n第七段\n第八段" });
   await app.waitUntil(() => app.layout(input)!.height >= 108);
   expect(app.layout(input)!.height).toBeLessThanOrEqual(116);
   expect(app.value(input)).toContain("第八段");
@@ -71,6 +78,10 @@ test("switching topics while composing keeps each draft and input height separat
   await app.compose(input, "mingtian");
   expect(app.enabled("label:发给毕方")).toBe(false);
   await app.screenshot(".nsh/review/composer-long.png");
+  const history = app.layout("id:chat-history")!;
+  const send = app.layout("label:发给毕方")!;
+  expect(!send.clipped && send.height >= 44).toBe(true);
+  expect(history.y + history.height <= app.layout(input)!.y).toBe(true);
   await switchThread("primary");
   await app.screenshot(".nsh/review/composer-short.png");
   expect(app.value(input)).toBe(short);
@@ -89,4 +100,21 @@ test("switching topics while composing keeps each draft and input height separat
   await switchThread("trip");
   expect(app.value(input)).toBe(long + "已修改");
   await app.waitUntil(() => app.layout(input)!.height >= 108);
+}, 60_000);
+
+test("Return in a long Chinese draft preserves all committed characters", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("id:welcome-skip-login");
+  await app.press("id:welcome-skip-login");
+  const input = "id:chat-message-input";
+  await app.waitFor(input);
+  const phrase = "先把问题说清楚";
+  await app.paste(input, { text: phrase });
+  await app.screenshot(".nsh/review/composer-caret.png");
+  await app.keyboard.press("enter");
+  const edited = app.value(input)!;
+  expect(edited).toBe(phrase + "\n");
+  expect(edited.split("\n").length).toBe(2);
+  expect(edited.replace("\n", "")).toBe(phrase);
+  expect(app.texts().includes(phrase)).toBe(false);
 }, 60_000);
