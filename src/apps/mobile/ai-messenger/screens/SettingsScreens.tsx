@@ -6,7 +6,7 @@ import { fontScale, keyboardFrame, Scroll, signal, View, windowSize } from "nsh"
 import { Input } from "nsh/base";
 import {
   appState, authState, deviceListStatus, bifangColor, bifangFinish,
-  checkModelConnection, clearLocalChatCache, clearModelApiKey, dispatch, hapticSelection,
+  checkModelConnection, clearLocalChatCache, clearModelApiKey, changeMemory, hapticSelection,
   hapticSuccess, modelConfig, notificationPrefs, pendingLogin,
   refreshAccountDevices, saveModelSettings, setBifangColor, setBifangFinish, signOutAccount,
   toggleDeviceAwareness, toggleNotificationPref, updateRelayUrl, wardrobeBounce
@@ -399,12 +399,17 @@ export function SettingsMemoryScreen() {
     return f === "全部" ? all : all.filter(m => m.scope === f);
   };
 
-  function addMemory() {
-    const text = draft().trim();
-    if (!text) return;
+  const saving = signal(false);
+  const failed = signal(false);
+  async function addMemory() {
+    const original = draft();
+    const text = original.trim();
+    if (!text || saving()) return;
+    saving.set(true);
+    failed.set(false);
     hapticSelection();
     const targetScope = scopeFilter() === "全部" ? "偏好" : scopeFilter();
-    dispatch({
+    const saved = await changeMemory({
       type: "add_memory",
       conversationId: null,
       id: "mem-" + Date.now(),
@@ -412,7 +417,9 @@ export function SettingsMemoryScreen() {
       text,
       source: "手动添加",
     });
-    draft.set("");
+    saving.set(false);
+    failed.set(!saved);
+    if (saved && draft() === original) draft.set("");
   }
 
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
@@ -427,14 +434,15 @@ export function SettingsMemoryScreen() {
       </View> : memories().map(mem => <MemoryRow item={mem}/>)}
     </Scroll>
 
+    {failed() ? <Copy size={14} class="px-4 py-2 text-obf-warning-ink">保存失败，请重试。</Copy> : null}
     <View class="border-t border-border px-4 py-2.5 flex-row items-center gap-2">
       <View class="min-w-0 flex-1">
         <Input testID="memory-input" value={draft()} onChange={({ value }) => draft.set(value)} onSubmit={addMemory}
           placeholder={scopeFilter() === "备忘" ? "写一条备忘…" : "添加记忆…"} class="min-h-11 rounded-xl bg-secondary px-3.5 text-foreground"/>
       </View>
-      <View role="button" focusable disabled={!draft().trim()} onPress={addMemory}
+      <View role="button" focusable disabled={saving() || !draft().trim()} onPress={addMemory}
         class="min-h-11 items-center justify-center rounded-xl bg-primary px-4 disabled:opacity-40 active:opacity-85">
-        <Copy size={14} bold class="text-primary-foreground">记住</Copy>
+        <Copy size={14} bold class="text-primary-foreground">{saving() ? "保存中" : "记住"}</Copy>
       </View>
     </View>
   </View>;

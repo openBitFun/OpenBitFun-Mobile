@@ -1,7 +1,7 @@
 import { View } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
 import type { MemoryItem } from "../domain/types";
-import { appState, dispatch, hapticSelection } from "../store";
+import { appState, changeMemory, memoryWrites, hapticSelection } from "../store";
 import { Copy } from "../ui";
 
 export function MemoryRow(p: { item: MemoryItem; inNow?: boolean }) {
@@ -15,17 +15,18 @@ export function MemoryRow(p: { item: MemoryItem; inNow?: boolean }) {
     });
     if (result.action !== "delete" || !appState().memories.includes(item)) return;
     hapticSelection();
-    dispatch({ type: "forget_memory", memoryId: item.id });
+    await changeMemory({ type: "forget_memory", memoryId: item.id });
   }
 
   return <View class="pl-5 pr-3 py-3 border-b border-border flex-row items-center gap-3">
     <View class="min-w-0 flex-1 gap-1">
       <Copy size={16}>{p.item.text}</Copy>
       <Copy size={13} muted>{p.inNow ? p.item.source : p.item.scope + " · " + p.item.source}</Copy>
+      {memoryWrites()[p.item.id] === "failed" ? <Copy size={13} class="text-obf-warning-ink">删除失败，请重试。</Copy> : null}
     </View>
-    <Button accessibilityLabel={"删除" + p.item.scope + "：" + p.item.text}
+    <Button disabled={memoryWrites()[p.item.id] === "pending"} accessibilityLabel={"删除" + p.item.scope + "：" + p.item.text}
       onPress={() => void remove()} class="min-h-11 min-w-11 items-center justify-center px-2 active:opacity-60">
-      <Copy size={14} muted>删除</Copy>
+      <Copy size={14} muted>{memoryWrites()[p.item.id] === "pending" ? "删除中" : "删除"}</Copy>
     </Button>
   </View>;
 }

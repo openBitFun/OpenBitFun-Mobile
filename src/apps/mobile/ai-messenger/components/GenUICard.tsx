@@ -1,6 +1,6 @@
 import { fontScale, signal, View } from "nsh";
 import { checklistItems, validateGenUIPayload, type GenUIActionItem, type GenUIBlock, type GenUITone } from "../domain/genui";
-import { appState, dispatch, hapticSelection, hapticSuccess } from "../store";
+import { appState, changeMemory, memoryWrites, dispatch, hapticSelection, hapticSuccess } from "../store";
 import { navigation } from "../navigation";
 import { Action, ControlIcon, Copy } from "../ui";
 
@@ -53,6 +53,7 @@ export function GenUICard(p: {
     }
     const id = recordId(action);
     if (action.intent === "save_memory") {
+      if (memoryWrites()[id] === "pending") return "保存中…";
       return state.memories.some(m => m.id === id) ? "已加入记忆列表" : "";
     }
     const proposal = state.proposals.find(item => item.id === id && item.conversationId === p.conversationId);
@@ -61,7 +62,7 @@ export function GenUICard(p: {
     return proposal.taskId ? "已保存任务草稿" : "已生成提案";
   }
 
-  function runTypedIntent(action: GenUIActionItem) {
+  async function runTypedIntent(action: GenUIActionItem) {
     if (actionStatus(action)) return;
     if (action.intent === "open_artifact") {
       hapticSelection();
@@ -74,7 +75,7 @@ export function GenUICard(p: {
         ? scopeRaw
         : "偏好";
       const text = action.payload.text || action.label;
-      dispatch({
+      await changeMemory({
         type: "add_memory",
         conversationId: p.conversationId,
         id: recordId(action),

@@ -1,5 +1,5 @@
 import { needsDecision } from "./domain/recovery";
-import { signal, Storage } from "nsh";
+import { platform, signal, Storage } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
 import { actionable } from "./domain/attention";
 import { createCleanState, reduce, type Action } from "./domain/model.ts";
@@ -67,6 +67,7 @@ export const directSendState = signal<Record<string, "sending" | "unknown" | "si
 let chatSession = 0;
 function clearChatSession() {
   chatSession++;
+  memoryWrites.set({});
   recoveryItems.set([]);
   recovering.set(null);
   recoveryFailed.set(null);
@@ -350,17 +351,43 @@ export function dispatch(action: Action) {
   if (next === previous) return;
   void archive.save(next, wardrobe());
   appState.set(next);
+}
 
-  if (action.type === "add_memory") {
-    void saveNativeMemory({ id: action.id, scope: action.scope, text: action.text, source: action.source }, action.conversationId ?? "").catch(() => runtimeNotice.set("记忆未能保存到助理，请重新添加。"));
-  } else if (action.type === "forget_memory") {
-    void forgetNativeMemory(action.memoryId).catch(() => {});
-  } else if (action.type === "decide_memory_proposal" && action.decision === "accept") {
-    const msg = previous.messages.find(m => m.id === action.messageId);
-    const prop = msg?.memoryProposal;
-    if (prop) {
-      void saveNativeMemory({ id: prop.id, scope: prop.scope, text: prop.text, source: prop.source }, msg.conversationId).catch(() => runtimeNotice.set("记忆未能保存到助理，请重新添加。"));
+type MemoryChange = Extract<Action, { type: "add_memory" | "forget_memory" | "decide_memory_proposal" }>;
+export const memoryWrites = signal<Record<string, "pending" | "failed" | undefined>>({});
+
+// Commit the UI and archive only after native acknowledgement. Reapply the
+// action to current state so intervening chat updates survive the await.
+export async function changeMemory(action: MemoryChange): Promise<boolean> {
+  const state = appState();
+  const message = action.type === "decide_memory_proposal"
+    ? state.messages.find(m => m.id === action.messageId) : undefined;
+  const id = action.type === "forget_memory" ? action.memoryId
+    : action.type === "add_memory" ? action.id : message?.memoryProposal?.id;
+  if (!id || !archiveReady() || memoryWrites()[id] === "pending") return false;
+  const next = reduce(state, action);
+  if (next === state) return false;
+  const session = chatSession;
+  memoryWrites.set({ ...memoryWrites(), [id]: "pending" });
+  try {
+    if (platform.os !== "web") {
+      if (action.type === "forget_memory") {
+        await forgetNativeMemory(id);
+      } else if (action.type === "add_memory" || action.decision === "accept") {
+        const item = next.memories.find(m => m.id === id);
+        if (!item) throw new Error("Missing memory");
+        await saveNativeMemory(item, action.type === "add_memory" ? action.conversationId ?? "" : message!.conversationId);
+      }
     }
+    if (session !== chatSession) return false;
+    dispatch(action);
+    const remaining = { ...memoryWrites() };
+    delete remaining[id];
+    memoryWrites.set(remaining);
+    return true;
+  } catch {
+    if (session === chatSession) memoryWrites.set({ ...memoryWrites(), [id]: "failed" });
+    return false;
   }
 }
 

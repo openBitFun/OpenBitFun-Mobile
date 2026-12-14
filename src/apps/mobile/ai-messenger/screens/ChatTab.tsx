@@ -1,12 +1,12 @@
 import { RecoveryCard } from "../components/RecoveryCard";
 import { computed, effect, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { Button } from "nsh/base";
-import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
+import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
 import { ApprovalCard } from "../components/ApprovalCard";
 import { DeliveryPreview } from "../components/DeliveryPreview";
-import { ControlIcon, Copy, MessageComposer } from "../ui";
+import { Action, ControlIcon, Copy, MessageComposer } from "../ui";
 import { ProposalCard } from "../components/ProposalCard";
 import { TaskCard } from "../components/TaskCard";
 import { GenUICard } from "../components/GenUICard";
@@ -54,9 +54,9 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     selectedMessageId.set(selectedMessageId() === id ? null : id);
   }
 
-  function saveMemo(message: Message) {
+  async function saveMemo(message: Message) {
     if (message.conversationId !== conversation().id || direct() || message.authorId !== "user") return;
-    dispatch({
+    const saved = await changeMemory({
       type: "add_memory",
       conversationId: message.conversationId,
       id: "memo-" + message.id,
@@ -64,7 +64,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       text: message.text,
       source: conversation().title + " · 备忘",
     });
-    selectedMessageId.set(null);
+    if (saved && selectedMessageId() === message.id) selectedMessageId.set(null);
   }
 
   function propose(message: Message) {
@@ -171,23 +171,23 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
 
     if (message.kind === "memory_proposal" && message.memoryProposal) {
       const prop = message.memoryProposal;
+      const saved = () => p.state.memories.some(m => m.id === prop.id);
+      const busy = () => memoryWrites()[prop.id] === "pending";
+      function decide(decision: "accept" | "dismiss") {
+        hapticSelection();
+        void changeMemory({ type: "decide_memory_proposal", messageId: message.id, decision });
+      }
       return <View class="items-start w-full">
         <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card p-4 gap-2.5">
-          <View class="flex-row items-center gap-2">
-            <Copy size={11} bold class="text-obf-link">记忆提议 · {prop.scope}</Copy>
-            <Copy size={11} muted>{prop.source}</Copy>
-          </View>
-          <Copy size={14} bold>{prop.text}</Copy>
-          {prop.status === "pending" ? <View class="flex-row gap-2 pt-1">
-            <View role="button" focusable onPress={() => { hapticSelection(); dispatch({ type: "decide_memory_proposal", messageId: message.id, decision: "accept" }); }}
-              class="flex-1 h-9 items-center justify-center rounded-full bg-primary px-3">
-              <Copy size={12} bold class="text-primary-foreground">在此会话记住</Copy>
-            </View>
-            <View role="button" focusable onPress={() => { hapticSelection(); dispatch({ type: "decide_memory_proposal", messageId: message.id, decision: "dismiss" }); }}
-              class="flex-1 h-9 items-center justify-center rounded-full border border-border px-3">
-              <Copy size={12} muted>不用</Copy>
-            </View>
-          </View> : <Copy size={12} muted>{prop.status === "accepted" ? "已保存到「我的 → 毕方的记忆」" : "已忽略"}</Copy>}
+          <Copy size={13} bold class="text-obf-link">记忆提议 · {prop.scope}</Copy>
+          <Copy size={16}>{prop.text}</Copy>
+          {prop.status === "pending" ? <View class="gap-1">
+            <Copy size={13} muted>仅用于当前对话</Copy>
+            {memoryWrites()[prop.id] === "failed" ? <Copy size={14} class="text-obf-warning-ink">保存失败，请重试。</Copy> : null}
+            <Action variant="primary" title={busy() ? "保存中…" : "在此会话记住"} disabled={busy()} onPress={() => decide("accept")}/>
+            <Action variant="quiet" title="不用" disabled={busy()} onPress={() => decide("dismiss")}/>
+          </View> : <Copy size={14} muted>{prop.status === "dismissed" ? "已忽略" :
+            saved() ? "已记住，仅用于当前对话" : "这条记忆已删除"}</Copy>}
         </View>
       </View>;
     }
@@ -269,8 +269,8 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       </View> : null}
       {editable && selectedMessageId() === message.id ? <View class="flex-row gap-2">
         <View role="button" focusable class="h-9 justify-center rounded-full border border-border bg-card px-3"
-          onPress={() => memoSaved() ? activeTab.set("此刻") : saveMemo(message)}>
-          <Copy size={12} bold>{memoSaved() ? "已留作备忘" : "留作备忘"}</Copy>
+          disabled={memoryWrites()["memo-" + message.id] === "pending"} onPress={() => memoSaved() ? activeTab.set("此刻") : void saveMemo(message)}>
+          <Copy size={12} bold>{memoSaved() ? "已留作备忘" : memoryWrites()["memo-" + message.id] === "failed" ? "重试保存" : "留作备忘"}</Copy>
         </View>
         <View role="button" focusable disabled={!!proposal()} class="h-9 justify-center rounded-full border border-border bg-card px-3 disabled:opacity-45"
           onPress={() => propose(message)}>
