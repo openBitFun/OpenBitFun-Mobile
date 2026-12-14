@@ -1,6 +1,7 @@
+import { RecoveryCard } from "../components/RecoveryCard";
 import { computed, effect, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { Button } from "nsh/base";
-import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, dispatch, hapticSelection, markLiveImRead, modelConfig, recoverInterruptedTurn, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
+import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -377,25 +378,8 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           </View> : null}
         </View>}
         footer={() => <View class="gap-2">
-          {recoveryItems().map(item =>
-            <View class="rounded-2xl border border-border bg-obf-warning p-3.5 gap-2">
-              <Copy size={12} bold class="text-obf-warning-ink">
-                发现上次中断的回合（{item.reconciliationRequired ? `待对账：${item.reconciliationToolName ?? "远端操作"}` : `${item.awaitingApproval} 项待重新确认`}）
-              </Copy>
-              {item.reconciliationRequired && item.reconciliationJournalStatus === "unknown" ? <View class="flex-row gap-2">
-                <View role="button" focusable onPress={() => void recoverInterruptedTurn(item, "mark_succeeded")}
-                  class="flex-1 h-9 items-center justify-center rounded-full bg-primary px-3">
-                  <Copy size={12} bold class="text-primary-foreground">电脑已收到 · 继续</Copy>
-                </View>
-                <View role="button" focusable onPress={() => void recoverInterruptedTurn(item, "mark_failed")}
-                  class="flex-1 h-9 items-center justify-center rounded-full bg-card px-3">
-                  <Copy size={12} bold>按未完成结账</Copy>
-                </View>
-              </View> : <View role="button" focusable onPress={() => void recoverInterruptedTurn(item)}
-                class="h-9 items-center justify-center rounded-full bg-primary px-3">
-                <Copy size={12} bold class="text-primary-foreground">安全恢复（不重复写操作）</Copy>
-              </View>}
-            </View>)}
+          {recoveryItems().filter(item => item.conversationId === id && !direct()).map(item =>
+            <RecoveryCard item={item}/>)}
 
           {showSetup() || runtimeNotice() ? <View class="rounded-2xl bg-obf-warning px-3.5 py-2.5 flex-row items-center justify-between gap-2">
             <Copy size={12} class="text-obf-warning-ink flex-1">{showSetup() ? "尚未配置模型。草稿已保留，设置后可继续发送。" : runtimeNotice()}</Copy>

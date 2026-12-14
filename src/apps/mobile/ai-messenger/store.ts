@@ -1,3 +1,4 @@
+import { needsDecision } from "./domain/recovery";
 import { signal, Storage } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
 import { actionable } from "./domain/attention";
@@ -66,6 +67,9 @@ export const directSendState = signal<Record<string, "sending" | "unknown" | "si
 let chatSession = 0;
 function clearChatSession() {
   chatSession++;
+  recoveryItems.set([]);
+  recovering.set(null);
+  recoveryFailed.set(null);
   directSendState.set({});
   chatDrafts.set({});
   chatReadingPositions.clear();
@@ -88,6 +92,8 @@ export const pendingLogin = signal<AuthStartResponse | null>(null);
 export const activeTurnId = signal<string | null>(null);
 export const activeTurnConversationId = signal<string | null>(null);
 export const runtimeNotice = signal<string | null>(null);
+export const recovering = signal<RecoveryItem | null>(null);
+export const recoveryFailed = signal<RecoveryItem | null>(null);
 export const recoveryItems = signal<RecoveryItem[]>([]);
 export const notificationPrefs = signal({
   immediateApprovals: true,
@@ -132,10 +138,7 @@ async function initNativeRuntime() {
     if (memories.length) {
       dispatch({ type: "sync_memories", memories });
     }
-    if (recovery.length) {
-      recoveryItems.set(recovery);
-      runtimeNotice.set(`检测到 ${recovery.length} 条上次中断的受托操作，请核对后再决定恢复方式（不会自动重复下发）。`);
-    }
+    recoveryItems.set(recovery);
     if (!eventLoopStarted) {
       eventLoopStarted = true;
       startNativeEventLoop(handleNativeEvent);
@@ -416,15 +419,24 @@ export async function recoverInterruptedTurn(
   item: RecoveryItem,
   resolution?: "mark_succeeded" | "mark_failed",
 ): Promise<void> {
+  if (recovering() || activeTurnId() || !recoveryItems().includes(item) ||
+      item.conversationId !== activeConversationId() || needsDecision(item) !== !!resolution) return;
+  recovering.set(item);
+  recoveryFailed.set(null);
   try {
     const res = await recoverAgentTurn(item.conversationId, item.turnId, resolution);
+    if (recovering() !== item) return;
+    recoveryItems.set(recoveryItems().filter(r => r !== item));
+    dispatch({ type: "stream_start", conversationId: item.conversationId, turnId: res.turnId,
+      messageId: res.messageId, now: Date.now() });
+    if (!appState().messages.some(m => m.id === res.messageId && m.streaming)) return;
     turnMessages.set(res.turnId, res.messageId);
     activeTurnId.set(res.turnId);
     activeTurnConversationId.set(item.conversationId);
-    recoveryItems.set(recoveryItems().filter(r => r.turnId !== item.turnId));
-    if (!recoveryItems().length) runtimeNotice.set(null);
-  } catch (error) {
-    runtimeNotice.set(String(error));
+  } catch {
+    if (recovering() === item) recoveryFailed.set(item);
+  } finally {
+    if (recovering() === item) recovering.set(null);
   }
 }
 

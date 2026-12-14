@@ -1,10 +1,11 @@
+import { recoveryTitle } from "../domain/recovery";
 import { MemoryRow } from "../components/MemoryRow";
 import { DeliveryPreview } from "../components/DeliveryPreview";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { LocalReminders } from "../components/LocalReminders";
 import { computed, Scroll, signal, View } from "nsh";
 import { isAvailable } from "nsh/mobile";
-import { authState, deviceListStatus, hapticSelection, refreshAccountDevices } from "../store";
+import { authState, recoveryItems, removeChatReadingPosition, deviceListStatus, hapticSelection, refreshAccountDevices } from "../store";
 import { ApprovalCard } from "../components/ApprovalCard";
 import type { pendingApprovals } from "../domain/attention";
 import { navigation, openChat } from "../navigation";
@@ -29,6 +30,8 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     .filter(task => task.archivedAt === undefined && !["completed", "cancelled"].includes(task.status))
     .slice()
     .sort((a, b) => TASK_PRIORITY[a.status] - TASK_PRIORITY[b.status] || b.updatedAt - a.updatedAt);
+  const interrupted = computed(() => recoveryItems().filter(item =>
+    p.state.conversations.some(c => c.id === item.conversationId && c.kind !== "direct")));
   const memos = () => p.state.memories.filter(item => item.scope === "备忘");
   const artifacts = computed(() => p.state.artifacts.slice().sort((a, b) => b.createdAt - a.createdAt));
 
@@ -58,6 +61,19 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
               onSource={() => openChat(message.conversationId)}/>
           )}
         </View> : null}
+        {interrupted().map(item =>
+          <View role="button" focusable testID={"now-recover-" + item.turnId}
+            class="px-5 py-4 border-b border-border flex-row items-center gap-2 active:bg-secondary"
+            onPress={() => {
+              removeChatReadingPosition(item.conversationId);
+              openChat(item.conversationId);
+            }}>
+            <View class="min-w-0 flex-1 gap-1">
+              <Copy bold size={16}>{recoveryTitle(item)}</Copy>
+              <Copy size={14} muted lines={2}>回到「{conversationById(p.state, item.conversationId)?.title}」查看</Copy>
+            </View>
+            <Copy size={18} muted>›</Copy>
+          </View>)}
         {artifacts().length ? <View class="pt-5">
           <View class="px-5"><Copy size={18} bold>最近交付</Copy></View>
           {artifacts().slice(0, 2).map(item => <DeliveryPreview state={p.state} item={item}/>)}
@@ -69,7 +85,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
           )}
         </View> : null}
 
-        {!artifacts().length && !memos().length && !activeTasks().length && !p.approvals.length ? <View class="px-6 py-20 items-center gap-1.5">
+        {!interrupted().length && !artifacts().length && !memos().length && !activeTasks().length && !p.approvals.length ? <View class="px-6 py-20 items-center gap-1.5">
           <Copy bold size={16}>暂时没有待处理的事</Copy>
           <Copy size={13} muted class="text-center">有操作需要你确认时，我会在这里等你。</Copy>
         </View> : memos().length ? <View class="pt-4">
