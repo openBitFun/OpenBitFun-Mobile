@@ -196,3 +196,8 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 - Uncommitted IME input disables sending. Recheck account and recipient at submission. Unknown results retain the draft and link to the conversation. Resending requires confirmation. Acknowledged submissions are labelled submitted since the outbox can queue offline.
 - Outbound.ios.test.tsx opens a seeded suggestion, composes, edits, returns, reopens, simulates a lost acknowledgement, cancels and confirms retry. The test transport accepts only the expected body and thread. No real message sent. Passed light and dark SE, Quote, Threads, root checks and NSH check/build. Reviewed [before](review-v2/implementation-2026-12-14/outbound-before.jpg), [after](review-v2/implementation-2026-12-14/outbound-light.jpg), [dark](review-v2/implementation-2026-12-14/outbound-dark.jpg) and [pending verification](review-v2/implementation-2026-12-14/outbound-card.jpg).
 - Remaining P1 work includes the ordinary direct composer retry path and distinction between rejected and unknown submissions. Restart loses transient edits and preview status. Real relay delivery remains unverified.
+
+## Direct retry identity · 2026-12-14
+
+- Both send paths now supply a stable client message ID to the bridge on unchanged retries. Edited message bodies receive a fresh ID. Ordinary direct chat asks for confirmation after an unknown result and keeps the draft on cancellation.
+- Outbound tests passed on both simulators with transport assertions for preserved and replaced IDs. Quote, root checks, NSH check and build passed. This covers client behavior only. Live server deduplication and reconnect ordering need separate evidence.

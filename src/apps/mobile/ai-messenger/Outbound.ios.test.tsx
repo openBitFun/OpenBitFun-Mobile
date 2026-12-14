@@ -38,3 +38,30 @@ test("recipient preview preserves edits across navigation", async () => {
   await tap(send);
   await app.waitFor("id:chat-message-input");
 }, 60000);
+
+test("direct retry preserves the client ID until the text changes", async () => {
+  const app = await open("./testing/OutboundApp.tsx");
+  async function tap(selector: string) {
+    await app.waitFor(selector);
+    await app.press(selector);
+  }
+  await tap("id:open-conversations");
+  await tap("id:thread-preview-peer");
+  const input = "id:chat-message-input";
+  const send = "label:发给林知远（杭州产品设计与研发协作项目负责人）";
+  await app.waitFor(input);
+  await app.paste(input, { text: "周五见" });
+  await tap(send);
+  const warning = "text:未能确认发送结果，请先核对会话，避免重复发送。";
+  await app.waitFor(warning);
+  app.onDialog(() => "取消");
+  await tap(send);
+  expect(app.value(input)).toBe("周五见");
+  app.onDialog(() => "确认发送");
+  await tap(send);
+  await app.waitFor(warning);
+  await app.paste(input, { text: "，下午三点" });
+  await tap(send);
+  await app.waitUntil(() => app.value(input) === "");
+  expect(app.shows(warning)).toBe(false);
+}, 60000);

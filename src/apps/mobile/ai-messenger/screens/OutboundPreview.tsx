@@ -3,7 +3,7 @@ import { AlertDialog, Input } from "nsh/base";
 import { Copy } from "../ui";
 import { navigation, openChat, type OutboundDraft } from "../navigation";
 import { resolveDraftRecipient } from "../domain/model";
-import { appState, authState, previewEdits, previewTransport } from "../store";
+import { messageAttempt, appState, authState, previewEdits, directTransport } from "../store";
 
 export function OutboundPreview(p: { draft: OutboundDraft }) {
   const draft = p.draft;
@@ -23,7 +23,7 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
   };
   function update(text: string) {
     if (!current() || busy()) return;
-    previewEdits.set({ ...previewEdits(), [key]: { body: text, status: unknown() ? "unknown" : "editing" } });
+    previewEdits.set({ ...previewEdits(), [key]: { attempt: edit()?.attempt, body: text, status: unknown() ? "unknown" : "editing" } });
   }
   const enabled = () => current() && !busy() && !composing() && !!body().trim() && edit()?.status !== "submitted";
   async function send() {
@@ -35,17 +35,17 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
       });
       if (result.action !== "retry" || !enabled() || !unknown()) return;
     }
-    const attempt = { body: body(), status: "sending" as const };
+    const attempt = { attempt: messageAttempt(body().trim(), edit()?.attempt), body: body(), status: "sending" as const };
     previewEdits.set({ ...previewEdits(), [key]: attempt });
     let submitted = false;
     try {
-      await previewTransport.send(draft.threadId, attempt.body.trim(), draft.replyToId);
+      await directTransport.send(draft.threadId, attempt.body.trim(), draft.replyToId, attempt.attempt.clientId);
       submitted = true;
     } catch {
       // A lost acknowledgement doesn't establish whether delivery failed.
     }
     if (edit() !== attempt) return;
-    previewEdits.set({ ...previewEdits(), [key]: { body: attempt.body, status: submitted ? "submitted" : "unknown" } });
+    previewEdits.set({ ...previewEdits(), [key]: { ...attempt, status: submitted ? "submitted" : "unknown" } });
     const top = navigation.routes().at(-1);
     if (submitted && current() && top?.name === "outbound_preview" && top.draft.editKey === key) openChat(draft.threadId);
   }

@@ -1,6 +1,6 @@
 import { RecoveryCard } from "../components/RecoveryCard";
 import { computed, effect, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
-import { Button } from "nsh/base";
+import { AlertDialog, Button } from "nsh/base";
 import { previewEdits, activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
@@ -88,7 +88,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     if (!value.trim()) blockedDraft.set(null);
   }
 
-  function send() {
+  async function send() {
     const text = draft().trim();
     if (!text) return;
     const id = conversation().id;
@@ -101,6 +101,16 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     selectedMessageId.set(null);
 
     if (direct()) {
+      if (directSendState()[id] === "unknown") {
+        const account = authState().userId;
+        const peer = conversation().peerUserId;
+        const result = await AlertDialog.show({
+          title: "确认发送这条消息？", description: "上一次发送的消息可能已发出，请先核对会话。",
+          actions: [{ id: "cancel", label: "取消", role: "cancel" }, { id: "send", label: "确认发送" }],
+        });
+        if (result.action !== "send" || threadId() !== id || draft().trim() !== text ||
+            account !== authState().userId || peer !== conversation().peerUserId || directSendState()[id] !== "unknown") return;
+      }
       void submitDirectDraft(id);
       return;
     }

@@ -64,13 +64,19 @@ const readingArchive = chatReadingArchive(Storage, message => {
 });
 
 export const directSendState = signal<Record<string, "sending" | "unknown" | "signedOut" | undefined>>({});
-type PreviewEdit = { body: string; status: "editing" | "sending" | "unknown" | "submitted" };
+type Attempt = { text: string; clientId: string };
+const directAttempts = new Map<string, Attempt>();
+export function messageAttempt(text: string, previous?: Attempt): Attempt {
+  return previous?.text === text ? previous : { text, clientId: "im-" + crypto.randomUUID() };
+}
+type PreviewEdit = { attempt?: Attempt; body: string; status: "editing" | "sending" | "unknown" | "submitted" };
 export const previewEdits = signal<Record<string, PreviewEdit | undefined>>({});
-export const previewTransport = { send: sendDirectImMessage };
+export const directTransport = { send: sendDirectImMessage };
 let chatSession = 0;
 function clearChatSession() {
   chatSession++;
   previewEdits.set({});
+  directAttempts.clear();
   memoryWrites.set({});
   recoveryItems.set([]);
   recovering.set(null);
@@ -663,10 +669,11 @@ export async function sendDirectImMessage(
   threadId: string,
   body: string,
   replyToId?: string,
+  clientId?: string,
 ): Promise<void> {
   const session = chatSession;
   const user = authState().userId;
-  const res = await sendImDirectMessage(threadId, body, replyToId);
+  const res = await sendImDirectMessage(threadId, body, replyToId, clientId);
   if (session !== chatSession || user !== authState().userId || res.message.threadId !== threadId) {
     throw new Error("Conversation changed");
   }
@@ -685,8 +692,11 @@ export async function submitDirectDraft(id: string) {
   }
   directSendState.set({ ...directSendState(), [id]: "sending" });
   try {
-    await sendDirectImMessage(id, original.trim());
+    const attempt = messageAttempt(original.trim(), directAttempts.get(id));
+    directAttempts.set(id, attempt);
+    await directTransport.send(id, attempt.text, undefined, attempt.clientId);
     if (session !== chatSession) return;
+    directAttempts.delete(id);
     if (chatDrafts()[id] === original) chatDrafts.set({ ...chatDrafts(), [id]: "" });
     directSendState.set({ ...directSendState(), [id]: undefined });
   } catch {
