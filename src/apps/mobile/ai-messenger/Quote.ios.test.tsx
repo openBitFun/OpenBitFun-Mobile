@@ -26,3 +26,22 @@ test("quoting a received message preserves both drafts and waits for explicit se
     expect(app.shows("id:configure-model-from-chat")).toBe(false);
   }
 }, 60_000);
+
+test("a signed-out direct message keeps the exact draft", async () => {
+  const app = await open("./testing/QuoteApp.tsx");
+  await app.waitFor("id:welcome-skip-login");
+  await app.press("id:welcome-skip-login");
+  await app.waitFor("id:open-conversations");
+  await app.press("id:open-conversations");
+  await app.waitFor("id:thread-peer");
+  await app.press("id:thread-peer");
+  const input = "id:chat-message-input";
+  await app.waitFor("id:message-actions-invite");
+  const text = "周五有空\n  下午再确认";
+  await app.paste(input, { text });
+  await app.press("label:发给小林");
+  await app.waitFor("text:请先登录，消息尚未发送。");
+  expect(app.value(input)).toBe(text);
+  expect(app.shows("text:" + text)).toBe(false);
+  await app.screenshot(".nsh/review/direct-signed-out.png");
+}, 60_000);

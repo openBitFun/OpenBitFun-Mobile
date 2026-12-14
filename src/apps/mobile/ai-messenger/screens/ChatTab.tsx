@@ -1,6 +1,6 @@
 import { computed, effect, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { Button } from "nsh/base";
-import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, dispatch, hapticSelection, markLiveImRead, modelConfig, recoverInterruptedTurn, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, sendDirectImMessage, sendToBifang } from "../store";
+import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, dispatch, hapticSelection, markLiveImRead, modelConfig, recoverInterruptedTurn, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -93,14 +93,14 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       return;
     }
     jumpToLatest();
-    editDraft("");
     selectedMessageId.set(null);
 
     if (direct()) {
-      void sendDirectImMessage(id, text);
+      void submitDirectDraft(id);
       return;
     }
 
+    editDraft("");
     void sendToBifang(id, text);
   }
 
@@ -243,6 +243,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         {message.text ? <Copy class={mine ? "text-accent-foreground" : ""}>{message.text}</Copy>
           : message.streaming && !message.toolNote ? <Copy muted>正在回复…</Copy> : null}
         {message.deliveryStatus === "queued_offline" ? <Copy size={10} class={mine ? "text-accent-foreground" : "text-obf-warning-ink"}>离线发件箱排队中</Copy> : null}
+        {mine && message.deliveryStatus === "failed" ? <Copy size={12} class="text-accent-foreground">发送失败</Copy> : null}
         {message.error ? <Copy size={12} class="text-obf-warning-ink">{message.turnId ? "上次回复已中断" : message.error}</Copy> : null}
       </View> : null}
       {!direct() && message.replyFailure ? replyRecovery(message) : null}
@@ -421,8 +422,13 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   // A native input can retain marked text even when its controlled value changes.
   // Mount it with the thread and ignore edits delivered after a switch.
   function composerForThread(id: string) {
+    const status = () => directSendState()[id];
     return <View class="px-4 py-1.5">
-      <MessageComposer inputID="chat-message-input" value={chatDrafts()[id] ?? ""} recipient={direct() ? conversation().title : "毕方"}
+      {status() ? <View class="px-2 pb-2">
+        <Copy size={13} muted>{status() === "sending" ? "正在发送…" : status() === "signedOut"
+          ? "请先登录，消息尚未发送。" : "未能确认发送结果，请先核对会话，避免重复发送。"}</Copy>
+      </View> : null}
+      <MessageComposer sending={status() === "sending"} inputID="chat-message-input" value={chatDrafts()[id] ?? ""} recipient={direct() ? conversation().title : "毕方"}
         onChange={value => { if (threadId() === id) editDraft(value); }}
         onSend={() => { if (threadId() === id) send(); }} onStop={isStreamingHere() ? () => void cancelBifangTurn() : undefined}
         leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="新建任务草稿"

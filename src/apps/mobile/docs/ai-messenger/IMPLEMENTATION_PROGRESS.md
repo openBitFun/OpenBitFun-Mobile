@@ -132,3 +132,8 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 
 - Reproduced the loss of a pre-existing primary draft when quoting a direct message without a model. The same action with a configured model previously sent the quotation immediately. Both paths now prepare an editable draft. The action clearly names the destination. Appending an identical trailing quotation twice leaves a single copy.
 - `Quote.ios.test.tsx` uses an isolated incoming message. Type in both conversations, quote twice and check both drafts. Passed on iOS in light and dark accessibility-large, along with the two composer regressions, root checks and NSH check/build. [Before](review-v2/implementation-2026-12-14/quote-before.jpg) and [after](review-v2/implementation-2026-12-14/quote-draft.jpg) checked via OCR. No external message or model request was made. Live account delivery remains unverified.
+
+## Direct send recovery · 2026-12-14
+
+- Keep the direct draft pending a delivered or queued receipt. Disable duplicate submits in that thread. Clear only the unchanged text and ignore replies after session reset. Surface failed messages and avoid exposing native error strings in the send preview.
+- [Signed-out simulator result](review-v2/implementation-2026-12-14/direct-signed-out.jpg). Verified the exact multiline draft remains and no outgoing bubble appears. Quote, Composer, App and ModelFailure passed (10 cases), as did root checks and NSH check/build. No live contact was messaged. Pending edits, lost receipts and offline delivery remain to be verified against the transport.

@@ -9,6 +9,7 @@ type MessageComposerProps = {
   leadingAction?: JSX.Element;
   onChange: (value: string) => void;
   onSend: () => void;
+  sending?: boolean;
   onStop?: () => void;
 };
 
@@ -21,7 +22,7 @@ export function MessageComposer(p: MessageComposerProps) {
   const inputHeight = () => Math.min(116, Math.max(40, inputContentHeight()));
 
   function submit() {
-    if (!composing() && !p.onStop && p.value.trim()) p.onSend();
+    if (!p.sending && !composing() && !p.onStop && p.value.trim()) p.onSend();
   }
 
   return <View class="min-h-12 max-h-[124px] flex-row items-end rounded-[24px] border border-border bg-background px-0.5 py-1"
@@ -46,7 +47,7 @@ export function MessageComposer(p: MessageComposerProps) {
       style={{ fontSize: 16, lineHeight: 22, height: inputHeight(), maxHeight: 116, textAlignVertical: "top", paddingTop: 9 }}/>
     {p.onStop || p.value.trim() ? <Button
       accessibilityLabel={p.onStop ? "停止生成" : "发给" + p.recipient}
-      disabled={!p.onStop && composing()}
+      disabled={!p.onStop && (p.sending || composing())}
       onPress={() => { if (p.onStop) p.onStop(); else submit(); }}
       class="w-11 h-11 items-center justify-center active:opacity-60 disabled:opacity-40">
       <View class="w-8 h-8 rounded-full bg-primary items-center justify-center">

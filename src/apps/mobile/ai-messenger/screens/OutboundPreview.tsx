@@ -27,8 +27,8 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
     try {
       await sendDirectImMessage(draft.threadId, body, draft.replyToId);
       openChat(draft.threadId);
-    } catch (err) {
-      error.set("发送失败：" + String(err));
+    } catch {
+      error.set("未能确认发送结果，请先核对会话，避免重复发送。");
     } finally {
       busy.set(false);
     }

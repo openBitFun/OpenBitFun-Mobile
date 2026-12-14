@@ -62,7 +62,11 @@ const readingArchive = chatReadingArchive(Storage, message => {
       archiveNotice() === "阅读位置尚未保存到本机。") archiveNotice.set(null);
 });
 
+export const directSendState = signal<Record<string, "sending" | "unknown" | "signedOut" | undefined>>({});
+let chatSession = 0;
 function clearChatSession() {
+  chatSession++;
+  directSendState.set({});
   chatDrafts.set({});
   chatReadingPositions.clear();
   readingArchive.clear();
@@ -610,9 +614,34 @@ export async function sendDirectImMessage(
   body: string,
   replyToId?: string,
 ): Promise<void> {
+  const session = chatSession;
+  const user = authState().userId;
   const res = await sendImDirectMessage(threadId, body, replyToId);
+  if (session !== chatSession || user !== authState().userId || res.message.threadId !== threadId) {
+    throw new Error("Conversation changed");
+  }
   applyImMessage(res.message);
+  if (res.message.deliveryStatus === "failed") throw new Error("Delivery failed");
   if (res.notice) runtimeNotice.set(res.notice);
+}
+
+export async function submitDirectDraft(id: string) {
+  const original = chatDrafts()[id];
+  if (!original?.trim() || directSendState()[id] === "sending") return;
+  const session = chatSession;
+  if (!authState().signedIn) {
+    directSendState.set({ ...directSendState(), [id]: "signedOut" });
+    return;
+  }
+  directSendState.set({ ...directSendState(), [id]: "sending" });
+  try {
+    await sendDirectImMessage(id, original.trim());
+    if (session !== chatSession) return;
+    if (chatDrafts()[id] === original) chatDrafts.set({ ...chatDrafts(), [id]: "" });
+    directSendState.set({ ...directSendState(), [id]: undefined });
+  } catch {
+    if (session === chatSession) directSendState.set({ ...directSendState(), [id]: "unknown" });
+  }
 }
 
 export async function flushDirectImOutbox(): Promise<void> {
