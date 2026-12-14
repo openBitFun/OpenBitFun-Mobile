@@ -776,6 +776,14 @@ pub struct Reminders;
 
 #[module]
 impl Reminders {
+    /// Returns the current notification authorization without requesting it.
+    pub async fn permission() -> Result<String, String> {
+        #[cfg(target_os = "ios")]
+        { reminders::permission().await.map_err(|err| err.to_string()) }
+        #[cfg(not(target_os = "ios"))]
+        Ok("unsupported".into())
+    }
+
     /// Reads pending Bifang reminders from the system notification center.
     pub async fn pending() -> Result<String, String> {
         #[cfg(target_os = "ios")]

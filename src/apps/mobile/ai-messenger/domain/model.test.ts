@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  initialState, reduce, resolveDraftRecipient, taskById, proposalById, latestMessages, taskRunHistory,
+  initialState, withoutChatRecords, reduce, resolveDraftRecipient, taskById, proposalById, latestMessages, taskRunHistory,
   conversationById, sessionById, deviceById
 } from "./model.ts";
 import { createDemoState } from "../fixtures/demo.ts";
@@ -493,4 +493,16 @@ test("stale local states cannot downgrade a delivered direct message", () => {
   }
   assert.equal(reduce(delivered, { ...receipt, seq: 3 }), delivered);
   assert.equal(reduce(delivered, { ...receipt, seq: 5, isMine: false, authorId: "lin" }), delivered);
+});
+
+test("clearing the local conversation view preserves memory, connection state and message identity sequence", () => {
+  const state = reduce(initialState(), { type: "send_message", authorId: "user", conversationId: "primary", text: "今天的计划", now: 50 });
+  const next = withoutChatRecords(state);
+  assert.equal(next.messages.length, 0);
+  assert.equal(next.tasks.length, 0);
+  assert.equal(next.conversations.length, 1);
+  assert.deepEqual(next.memories, state.memories);
+  assert.deepEqual(next.devices, state.devices);
+  assert.deepEqual(next.runtime, state.runtime);
+  assert.equal(next.sequence, state.sequence);
 });

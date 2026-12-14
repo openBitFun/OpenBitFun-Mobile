@@ -1145,11 +1145,6 @@ export function createCleanState(): State {
       isPrimary: true
     }
   ];
-  const routines: RoutineItem[] = [
-    { id: "rt-1", title: "卡点主动敲我", trigger: "实时监听账号在线设备", detail: "电脑上的 OpenBitFun 会话等待确认或中断时，由毕方第一时间整理要点提醒你。", enabled: true },
-    { id: "rt-2", title: "晨间设备与日程简报", trigger: "每天 09:00", detail: "汇总昨晚电脑完成的会话产出与今天的重点事项。", enabled: false },
-    { id: "rt-3", title: "会话结束自动提炼摘要", trigger: "远程会话完成时", detail: "把长会话自动压缩成一页手机可读的交付卡片。", enabled: false }
-  ];
   const conversations: Conversation[] = [
     { id: "primary", title: "毕方", subtitle: "你的个人 Agent · 持续对话", kind: "primary", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 }
   ];
@@ -1158,7 +1153,7 @@ export function createCleanState(): State {
     devices: [],
     remoteSessions: [],
     memories: [],
-    routines,
+    routines: [],
     spaces: [],
     conversations,
     messages: [],
@@ -1171,6 +1166,19 @@ export function createCleanState(): State {
     instructions: [],
     runtime: { mobile: true, connected: false, connectedLabel: "尚未连接在线电脑" },
     sequence: 0
+  };
+}
+
+// Clear the conversation projection only. Runtime history and identity are separate.
+export function withoutChatRecords(state: State): State {
+  return {
+    ...createCleanState(),
+    sequence: state.sequence,
+    devices: state.devices,
+    runtime: state.runtime,
+    memories: state.memories,
+    routines: state.routines,
+    agents: state.agents,
   };
 }
 

@@ -32,10 +32,10 @@ The ongoing goal includes the [Agent Native page decisions and acceptance criter
 
 ## Current priorities
 
-1. Check Chinese candidate selection with the system keyboard, keyboard movement, safe areas, narrow screens and larger text. NSH can verify marked text and cancellation, while real candidate selection remains open.
-2. Validate approval resolution and expiry against a connected desktop service. The current E2E uses an explicitly test-only request.
-3. Establish a shared visual baseline in the actual NSH screens and refine response typography and structured-message density across light, dark, narrow and larger-text layouts.
-4. Restore the composer cursor only if it can be done without persisting private draft contents. Draft text remains in process memory.
+1. P0 · Keep permission and delivery states consistent with actual actions. Verify the live desktop receipt and the schedule / cancel loop for local reminders. No connected desktop action has been exercised.
+2. P1 · Keep 此刻 current while it stays open. Show reminder read failures without presenting an empty inbox or stale instructions. Verify cancellation and return from system settings.
+3. P1 · Improve source clarity and recovery. Show a verified work title when available. Keep precise scope visible for a write. Do not infer the target from adjacent messages.
+4. P1 · Check real keyboard candidate selection and continuity after authentication. Standard text and narrow-screen dark mode are the regular visual checks. Use increased text size for targeted overflow checks.
 
 ## Design decisions and tradeoffs
 
@@ -53,7 +53,7 @@ The ongoing goal includes the [Agent Native page decisions and acceptance criter
 
 ## Next iteration
 
-Surface genuine published results on 此刻, clarify their origin in chat and refine document reading and continuation. Verify with an isolated event fixture before a connected provider is available. Live hosted access and connected desktop approvals remain unverified.
+Verify in-place reminder updates after confirmation, cancellation and temporary read errors. Live hosted access, real device delivery and connected desktop approvals remain unverified.
 
 ## Production onboarding and model selection · 2026-12-12
 
@@ -249,3 +249,10 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 - A confirmation in 此刻 shows the originating request only when the response links to it in the same conversation. Sending a refusal to the computer is distinct from declining the delegation. Legacy decisions with unknown intent cannot be approved. The native command and preview share a decision parser, including confirm and reject aliases. Approval acknowledges consent only. A closed channel cannot emit success.
 - Reproduced [wrong history position](review-v2/implementation-2026-12-14/decision-chat-before.jpg). 此刻 → [decision](review-v2/implementation-2026-12-14/decision-light.jpg) → [original approval](review-v2/implementation-2026-12-14/decision-chat-light.jpg) → latest now works with 60 messages on either side and a stale bookmark. [SE dark](review-v2/implementation-2026-12-14/decision-dark.jpg) and [chat](review-v2/implementation-2026-12-14/decision-chat-dark.jpg).
 - Decision passed on both simulators. TaskDetail, History, Recovery and Now passed on standard iOS. 26 native tests, 20 design, 61 domain, 3 theme/contract, color audit and NSH check/build passed. The simulator used isolated requests and a missing native request for failure. No external decision sent. Live desktop receipt and readable source titles remain open.
+
+## Honest notification and local record controls · 2026-12-14
+
+- 我的 → 通知与数据 previously offered three switches with no delivery mechanism. It now reads iOS notification authorization on entry and foreground without requesting permission. Approval and delivery updates are in-app only. Removed three unscheduled built-in routines from production initialization and from the live archive on load/save. No user-defined routines were removed.
+- 清除本机对话记录 explains loss of unsynced drafts, tasks and local results. It keeps appearance, memory, device state and message sequence. Guard against interrupting active requests, pending decisions, in-progress sends, memory writes and visible recovery. This action does not clear model history or remote records.
+- [Before](review-v2/implementation-2026-12-14/notifications-before.jpg), [after](review-v2/implementation-2026-12-14/notifications-light.jpg), [SE dark](review-v2/implementation-2026-12-14/notifications-dark.jpg), [confirmation](review-v2/implementation-2026-12-14/notifications-confirm-light.jpg), [SE confirmation](review-v2/implementation-2026-12-14/notifications-confirm-dark.jpg). Both simulators reported 尚未申请 via the native settings API. Tested cancel and a fixture with pending recovery. No user records deleted. Data retention tested in domain code. Denied, authorized and notification delivery remain unverified.
+- Notifications passed on both simulators. App, Now, Recovery and ModelFailure passed on standard iOS. 26 native, 20 design, 63 domain, 3 theme/contract, color audit and NSH check/build passed.

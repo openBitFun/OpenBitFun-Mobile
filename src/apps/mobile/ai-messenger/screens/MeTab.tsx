@@ -1,6 +1,6 @@
 import { Scroll, View } from "nsh";
 import { isAvailable } from "nsh/mobile";
-import { authState, bifangColor, bifangFinish, deviceListStatus, hapticSelection, modelConfig, notificationPrefs } from "../store";
+import { authState, bifangColor, bifangFinish, deviceListStatus, hapticSelection, modelConfig } from "../store";
 import { navigation } from "../navigation";
 import { BIFANG_COLORS } from "../assets";
 import { BifangAvatar } from "../components/BifangCompanion";
@@ -65,7 +65,7 @@ export function MeTab(p: { state: State }) {
       <ListRow
         testID="me-row-notifications"
         title="通知与数据"
-        subtitle={notificationPrefs().quietHoursEnabled ? "夜间免打扰已开启" : "提醒方式与本地缓存"}
+        subtitle="提醒权限与本机记录"
         onPress={() => { hapticSelection(); navigation.push({ name: "settings_notifications" }); }}
       />
       </View>

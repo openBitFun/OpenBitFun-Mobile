@@ -4,7 +4,8 @@ use block2::RcBlock;
 use objc2::runtime::{AnyObject, Bool};
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSettings,
+    UNMutableNotificationContent, UNNotificationRequest,
     UNNotificationSound, UNTimeIntervalNotificationTrigger, UNUserNotificationCenter,
 };
 use serde::Serialize;
@@ -21,6 +22,31 @@ pub struct Reminder {
     id: String,
     text: String,
     due_at: u64,
+}
+
+/// Read only. Opening settings must never start an authorization prompt.
+pub async fn permission() -> Result<String> {
+    let (tx, rx) = oneshot::channel();
+    {
+        let tx = Mutex::new(Some(tx));
+        let callback = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+            // The notification center guarantees the object for this callback's lifetime.
+            let status = match unsafe { settings.as_ref() }.authorizationStatus() {
+                UNAuthorizationStatus::NotDetermined => "undetermined",
+                UNAuthorizationStatus::Denied => "denied",
+                UNAuthorizationStatus::Authorized => "authorized",
+                UNAuthorizationStatus::Provisional => "provisional",
+                UNAuthorizationStatus::Ephemeral => "ephemeral",
+                _ => "unknown",
+            };
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(status.to_string());
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .getNotificationSettingsWithCompletionHandler(&callback);
+    }
+    Ok(rx.await?)
 }
 
 async fn authorize() -> Result<()> {

@@ -175,3 +175,15 @@ test("live device session listings are discarded on upgrade and excluded from sa
   await archive.save(state, defaultWardrobe);
   assert.deepEqual(JSON.parse((await disk.getItem())!).state.remoteSessions, []);
 });
+
+test("live state never advertises built-in background monitoring on first use or upgrade", async () => {
+  const state = createCleanState();
+  assert.deepEqual(state.routines, []);
+  const actual = { id: "other", title: "保留", trigger: "", detail: "", enabled: false };
+  state.routines = [{ ...actual, id: "rt-1", enabled: true }, actual];
+  const disk = memoryDisk(JSON.stringify({ version: 3, state, appearance: defaultWardrobe }));
+  const archive = liveArchive(disk, () => {});
+  assert.deepEqual((await archive.load())?.state.routines, [actual]);
+  await archive.save(state, defaultWardrobe);
+  assert.deepEqual(JSON.parse((await disk.getItem())!).state.routines, [actual]);
+});

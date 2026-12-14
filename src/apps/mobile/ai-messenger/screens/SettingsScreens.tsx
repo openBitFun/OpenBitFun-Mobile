@@ -1,15 +1,16 @@
+import { Reminders } from "bifang-native";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { MemoryRow } from "../components/MemoryRow";
 import { PendingLoginPanel } from "../components/PendingLoginPanel";
 import { accountSignIn } from "./accountSignIn";
-import { fontScale, keyboardFrame, Scroll, signal, View, windowSize } from "nsh";
+import { effect, lifecycle, platform, fontScale, keyboardFrame, Scroll, signal, View, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import {
   appState, authState, computerPresence, deviceListStatus, bifangColor, bifangFinish,
-  checkModelConnection, clearLocalChatCache, clearModelApiKey, changeMemory, hapticSelection,
-  hapticSuccess, modelConfig, notificationPrefs, pendingLogin,
+  checkModelConnection, chatClearBlocker, clearLocalChatCache, clearModelApiKey, changeMemory, hapticSelection,
+  hapticSuccess, modelConfig, pendingLogin,
   refreshAccountDevices, saveModelSettings, setBifangColor, setBifangFinish, signOutAccount,
-  toggleDeviceAwareness, toggleNotificationPref, updateRelayUrl, wardrobeBounce
+  toggleDeviceAwareness, updateRelayUrl, wardrobeBounce
 } from "../store";
 import { navigation } from "../navigation";
 import { BIFANG_COLORS, type BifangMood } from "../assets";
@@ -524,42 +525,66 @@ export function SettingsWardrobeScreen() {
 
 // ── 5. 通知与数据 ────────────────────────────────────────────────────────────
 
+function reminderAccess(status: string) {
+  switch (status) {
+    case "loading": return "正在读取…";
+    case "undetermined": return "尚未申请";
+    case "denied": return "未允许";
+    case "authorized": return "已允许";
+    case "provisional": return "静默通知";
+    case "ephemeral": return "临时允许";
+    case "unsupported": return "暂不支持";
+    default: return "读取失败";
+  }
+}
+
 export function SettingsNotificationsScreen() {
   const confirmingClear = signal(false);
+  const permission = signal("loading");
+  const refresh = signal(0);
+  effect(() => {
+    refresh();
+    if (platform.os !== "ios") { permission.set("unsupported"); return; }
+    if (lifecycle() !== "active") return;
+    let active = true;
+    permission.set("loading");
+    void Reminders.permission().then(value => {
+      if (active) permission.set(value);
+    }).catch(() => { if (active) permission.set("unknown"); });
+    return () => { active = false; };
+  });
 
   return <View class="flex-1 bg-background">
     <PageHeader title="通知与数据" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" contentClass="pb-10">
-      {([
-        { key: "immediateApprovals" as const, title: "确认请求提醒", detail: "电脑上的任务需要你确认时立即通知" },
-        { key: "milestoneDigest" as const, title: "完成通知", detail: "任务完成或交付结果生成时提醒" },
-        { key: "quietHoursEnabled" as const, title: `夜间免打扰（${notificationPrefs().quietStart} - ${notificationPrefs().quietEnd}）`, detail: "免打扰时段仅静默留存" },
-      ]).map(row => {
-        const on = () => notificationPrefs()[row.key];
-        return <View role="switch" focusable accessibilityState={{ checked: on() }}
-          onPress={() => { hapticSelection(); toggleNotificationPref(row.key); }}
-          class="px-4 py-4 border-b border-border flex-row items-center justify-between gap-3">
-          <View class="min-w-0 flex-1 gap-0.5">
-            <Copy bold size={15}>{row.title}</Copy>
-            <Copy size={12} muted>{row.detail}</Copy>
-          </View>
-          <View class={`rounded-lg px-3 py-1 ${on() ? "bg-primary" : "bg-secondary"}`}>
-            <Copy size={11} bold class={on() ? "text-primary-foreground" : "text-muted-foreground"}>{on() ? "开启" : "关闭"}</Copy>
-          </View>
-        </View>;
-      })}
+    <Scroll testID="notifications-body" class="flex-1" contentClass="px-5 pb-10">
+      <View class="py-5 gap-2 border-b border-border">
+        <View class="flex-row items-center justify-between gap-3">
+          <Copy bold size={17} class="flex-1">本机提醒</Copy>
+          <Copy size={14} muted>{reminderAccess(permission())}</Copy>
+        </View>
+        {permission() !== "unsupported" ? <Copy size={15} muted>{permission() === "denied"
+          ? "请在 iPhone 的「设置」里允许通知，再请毕方设置提醒。"
+          : permission() === "undetermined" ? "在对话里告诉毕方多久后提醒你。首次确认提醒时，iPhone 会询问是否允许通知。"
+          : "在对话里设置一次性提醒，之后可以在「此刻」查看或取消。通知方式由 iPhone 设置控制。"}</Copy> : null}
+        {permission() === "unknown" ? <Action title="重新读取" onPress={() => refresh.set(refresh() + 1)}/> : null}
+      </View>
+      <View class="py-5 gap-2 border-b border-border">
+        <Copy bold size={17}>确认与交付</Copy>
+        <Copy size={15} muted>待确认的操作和交付结果会出现在「此刻」，目前没有系统推送。</Copy>
+      </View>
 
-      <View class="px-4 py-5 gap-3">
-        <Copy size={12} muted>本地缓存</Copy>
-        {confirmingClear() ? <View class="gap-2">
-          <Copy size={13} muted>清除对话缓存会清空当前本地聊天记录，不影响账号登录和模型配置。</Copy>
+      <View class="py-5 gap-3">
+        <Copy size={17} bold>本机记录</Copy>
+        {chatClearBlocker() ? <Copy size={15} muted>{chatClearBlocker()}</Copy> : confirmingClear() ? <View class="gap-2">
+          <Copy size={15}>将清除本机显示的对话、草稿、委托和交付记录。未同步的内容无法恢复。</Copy>
+          <Copy size={14} muted>保留记忆、外观、账号和电脑连接。不会删除服务端或模型的历史记录。</Copy>
           <Action title="取消" onPress={() => confirmingClear.set(false)}/>
           <Action title="确认清除" variant="destructive" onPress={() => {
             hapticSelection();
             clearLocalChatCache();
             confirmingClear.set(false);
           }}/>
-        </View> : <Action title="清除本地对话缓存" onPress={() => confirmingClear.set(true)}/>}
+        </View> : <Action title="清除本机对话记录" onPress={() => confirmingClear.set(true)}/>}
       </View>
     </Scroll>
   </View>;

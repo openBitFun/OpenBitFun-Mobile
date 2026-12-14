@@ -208,6 +208,11 @@ export function personalArchive(storage: LocalStorage, report: (message: string 
 
 const liveStorageKey = "bifang.live.state";
 
+// These three built-in suggestions never had a scheduler or an actual subscription.
+function liveState(state: State) {
+  return { ...state, remoteSessions: [], routines: state.routines.filter(item => !["rt-1", "rt-2", "rt-3"].includes(item.id)) };
+}
+
 function readLiveSnapshot(raw: string) {
   const record = JSON.parse(raw);
   if (record?.version !== 3) throw new Error("Unknown live snapshot version");
@@ -225,7 +230,7 @@ function readLiveSnapshot(raw: string) {
   if (!state.conversations.some(thread => thread.id === "primary" && thread.kind === "primary")) {
     throw new Error("Missing primary thread");
   }
-  return { state: { ...state, remoteSessions: [] }, appearance };
+  return { state: liveState(state), appearance };
 }
 
 export function liveArchive(storage: LocalStorage, report: (message: string | null) => void) {
@@ -251,7 +256,7 @@ export function liveArchive(storage: LocalStorage, report: (message: string | nu
       const current = pending;
       pending = undefined;
       try {
-        await storage.setItem(liveStorageKey, JSON.stringify({ version: 3, ...current, state: { ...current.state, remoteSessions: [] } }));
+        await storage.setItem(liveStorageKey, JSON.stringify({ version: 3, ...current, state: liveState(current.state) }));
         report(null);
       } catch {
         report("本次更改尚未保存到本机。");

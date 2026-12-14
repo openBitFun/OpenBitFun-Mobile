@@ -2,7 +2,7 @@ import { needsDecision } from "./domain/recovery";
 import { platform, signal, Storage } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
 import { actionable } from "./domain/attention";
-import { createCleanState, reduce, type Action } from "./domain/model.ts";
+import { createCleanState, reduce, withoutChatRecords, type Action } from "./domain/model.ts";
 import type { State } from "./domain/types.ts";
 import { defaultWardrobe, type BifangColor, type BifangFinish } from "./domain/appearance";
 import { chatReadingArchive, liveArchive, type ChatReadingPosition } from "./domain/personal-storage";
@@ -106,14 +106,6 @@ export const runtimeNotice = signal<string | null>(null);
 export const recovering = signal<RecoveryItem | null>(null);
 export const recoveryFailed = signal<RecoveryItem | null>(null);
 export const recoveryItems = signal<RecoveryItem[]>([]);
-export const notificationPrefs = signal({
-  immediateApprovals: true,
-  milestoneDigest: true,
-  quietHoursEnabled: false,
-  quietStart: "22:00",
-  quietEnd: "08:00",
-});
-
 const wardrobe = signal(defaultWardrobe);
 export const bifangColor = () => wardrobe().color;
 export const bifangFinish = () => wardrobe().finish;
@@ -421,6 +413,8 @@ export async function changeMemory(action: MemoryChange): Promise<boolean> {
   }
 }
 
+const startingRequests = signal(0);
+
 export async function sendToBifang(conversationId: string, text: string): Promise<void> {
   const cfg = modelConfig();
   const model = cfg.mode === "managed" ? "托管模型" : cfg.model;
@@ -429,11 +423,14 @@ export async function sendToBifang(conversationId: string, text: string): Promis
   const request = appState().messages.at(-1);
   if (!request || previous === appState() || request.conversationId !== conversationId || request.authorId !== "user") return;
   let result;
+  startingRequests.set(startingRequests() + 1);
   try {
     result = await sendAgentMessage(conversationId, text);
   } catch {
     dispatch({ type: "request_start_failed", conversationId, requestId: request.id, model });
     return;
+  } finally {
+    startingRequests.set(startingRequests() - 1);
   }
   if (!appState().messages.includes(request)) return;
   dispatch({ type: "stream_start", conversationId, turnId: result.turnId, messageId: result.messageId,
@@ -754,11 +751,6 @@ export function markLiveImRead(threadId: string, readSeq: number) {
   if (readSeq > 0) void markImThreadRead(threadId, readSeq).catch(() => {});
 }
 
-export function toggleNotificationPref(key: "immediateApprovals" | "milestoneDigest" | "quietHoursEnabled") {
-  const current = notificationPrefs();
-  notificationPrefs.set({ ...current, [key]: !current[key] });
-}
-
 export function setBifangColor(color: BifangColor) {
   if (!archiveReady() || bifangColor() === color) return;
   wardrobe.set({ ...wardrobe(), color });
@@ -781,11 +773,21 @@ export function hopBifangToCard(cardId: string) {
   if (isAvailable) Haptics.impact("medium");
 }
 
+export function chatClearBlocker() {
+  if (recovering() || recoveryItems().some(item => appState().conversations.some(thread => thread.kind !== "direct" && thread.id === item.conversationId))) return "请先在「此刻」核对中断的操作。";
+  if (activeTurnId() || startingRequests() || appState().messages.some(m => m.streaming || actionable(m.liveApproval, Date.now())))
+    return "请等毕方处理完当前请求，或先在对话中停止。";
+  if (Object.values(directSendState()).includes("sending") ||
+      Object.values(previewEdits()).some(edit => edit?.status === "sending") ||
+      Object.values(memoryWrites()).includes("pending")) return "请等发送或保存完成后再清除。";
+  return "";
+}
+
 export function clearLocalChatCache() {
+  if (chatClearBlocker()) return;
+  const fresh = withoutChatRecords(appState());
   clearChatSession();
-  const fresh = createCleanState();
-  wardrobe.set(defaultWardrobe);
-  void archive.reset(fresh);
+  void archive.save(fresh, wardrobe());
   appState.set(fresh);
   activeConversationId.set("primary");
   focusedCardId.set("");
