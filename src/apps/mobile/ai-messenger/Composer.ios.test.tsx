@@ -40,7 +40,7 @@ test("the chat composer grows for multiline input and keeps Return from sending"
   await app.waitFor("id:main-tab-bar");
   expect(app.value(input)).toBe(draft + "明天");
   await app.press("id:chat-new-task");
-  await app.waitFor("id:task-title");
+  await app.waitFor("id:task-objective");
   await app.press("label:返回");
   await app.waitFor(input);
   expect(app.value(input)).toBe(draft + "明天");

@@ -1,24 +1,46 @@
 import { Keyboard, keyboardFrame, Scroll, signal, View } from "nsh";
-import { Input } from "nsh/base";
-import { appState, dispatch, hapticSelection } from "../store";
-import { navigation } from "../navigation";
+import { Button, Input } from "nsh/base";
+import { appState, chatDrafts, deviceListStatus, dispatch, hapticSelection } from "../store";
+import { navigation, openChat } from "../navigation";
+import { goalText } from "../domain/task-draft";
 import { Action, Copy, FormField, PageHeader } from "../ui";
 import { TaskContextPicker } from "../components/TaskContextPicker";
 
 export function NewTask(p: { conversationId: string }) {
   const title = signal("");
   const objective = signal("");
+  const options = signal(false);
+  const composing = signal(false);
   const deviceId = signal<string | undefined>(undefined);
   const failed = signal(false);
-  const canCreate = () => !!title().trim() && !!objective().trim();
+  const existing = () => chatDrafts()[p.conversationId] ?? "";
+  const request = () => {
+    if (!objective().trim() || composing() || (deviceId() && deviceListStatus() !== "ready")) return;
+    return goalText(appState(), {
+      conversationId: p.conversationId, title: title().trim() || objective().trim(),
+      objective: objective().trim(), requestedTarget: deviceId() ? "connected" : "mobile",
+      deviceId: deviceId(),
+    });
+  };
 
-  function create() {
-    if (!canCreate()) return;
+  function prepare() {
+    const text = request();
+    if (!text) return;
+    const draft = existing();
+    if (draft !== text && !draft.endsWith("\n\n" + text)) {
+      chatDrafts.set({ ...chatDrafts(), [p.conversationId]: draft ? draft + "\n\n" + text : text });
+    }
+    Keyboard.dismiss();
+    openChat(p.conversationId);
+  }
+
+  function save() {
+    if (!request()) return;
     const now = Date.now();
     const id = "task-" + now;
     const before = appState();
     dispatch({
-      type: "save_task_draft", id, conversationId: p.conversationId, title: title(),
+      type: "save_task_draft", id, conversationId: p.conversationId, title: title().trim() || objective().trim(),
       objective: objective(), deviceId: deviceId(), now,
     });
     if (appState() === before) {
@@ -31,25 +53,32 @@ export function NewTask(p: { conversationId: string }) {
   }
 
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
-    <PageHeader title="新建任务" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" testID="task-form-body" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="gap-5 px-5 py-4 pb-8">
-      <FormField testID="task-title" label="任务名称" value={title()} onChange={value => title.set(value)} placeholder="例如，整理本周产品讨论"/>
-      <View class="gap-2">
-        <Copy muted size={13}>希望毕方完成什么？</Copy>
-        <Input testID="task-objective" multiline submitBehavior="newline" value={objective()}
-          onChange={({ value }) => objective.set(value)} accessibilityLabel="任务目标"
-          placeholder="写下想要的结果和需要注意的细节" class="h-28 rounded-xl bg-secondary px-3.5 text-foreground"
-          style={{ fontSize: 16, textAlignVertical: "top", paddingTop: 12 }}/>
-      </View>
-      {appState().devices.length || deviceId() !== undefined ? <TaskContextPicker state={appState()}
-        selected={deviceId()} choose={id => { deviceId.set(id); failed.set(false); }}/> : null}
-      <View class="gap-3">
-        <Copy muted size={13}>草稿只保存在本机。你可以在对话里检查内容，再发给毕方。</Copy>
-        {failed() ? <Copy size={14} class="text-obf-warning-ink">未能保存，请检查来源对话或重新选择电脑。</Copy> : null}
-      </View>
+    <PageHeader title="委托毕方" back={() => navigation.pop()}/>
+    <Scroll class="flex-1" testID="task-form-body" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="gap-4 px-5 py-4 pb-8">
+      <Copy bold size={22}>希望我帮你做什么？</Copy>
+      <Input testID="task-objective" multiline submitBehavior="newline" value={objective()}
+        onChange={({ value }) => objective.set(value)} accessibilityLabel="委托内容"
+        onCompositionChange={({ composing: active }) => composing.set(active)}
+        placeholder="例如，接着昨天的发布检查，列出还需要我决定的事" class="h-36 rounded-xl bg-secondary px-3.5 text-foreground"
+        style={{ fontSize: 16, lineHeight: 24, textAlignVertical: "top", paddingTop: 12 }}/>
+      <Button testID="task-options" expanded={options()} onPress={() => options.set(!options())}
+        class="min-h-11 flex-row items-center justify-between active:opacity-60">
+        <Copy size={15} muted>{options() ? "收起选项" : deviceId() || title().trim() ? "编辑已选条件" : "更多选项"}</Copy>
+        <Copy size={17} muted>{options() ? "−" : "＋"}</Copy>
+      </Button>
+      {options() ? <View class="gap-4">
+        <FormField testID="task-title" label="标题（选填）" value={title()} onChange={value => title.set(value)} placeholder="方便以后查找"/>
+        <TaskContextPicker state={appState()} selected={deviceId()} choose={id => { deviceId.set(id); failed.set(false); }}/>
+      </View> : null}
+      {failed() || (deviceId() && !request() && !composing() && !!objective().trim()) ?
+        <Copy size={14} class="text-obf-warning-ink">请检查来源对话或重新选择电脑。</Copy> : null}
     </Scroll>
-    <View class="px-5 py-3">
-      <Action testID="task-create" variant="primary" title="保存任务草稿" disabled={!canCreate()} onPress={create}/>
+    <View class="px-5 py-3 gap-2">
+      <Copy muted size={13}>{existing() ? "原来的内容会保留。回到对话后，由你确认发送。" : "回到对话后可以修改，确认发送后毕方才会收到。"}</Copy>
+      <View class="flex-row gap-2">
+        <Action testID="task-create" title="存为草稿" disabled={!request()} onPress={save}/>
+        <Action grow testID="goal-prepare" variant="primary" title={existing() ? "追加到对话" : "带到对话"} disabled={!request()} onPress={prepare}/>
+      </View>
     </View>
   </View>;
 }

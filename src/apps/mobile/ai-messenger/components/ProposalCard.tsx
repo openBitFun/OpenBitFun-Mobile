@@ -10,6 +10,7 @@ import { Action, Copy } from "../ui";
 export function ProposalCard(p: { state: State; proposal: TaskProposal }) {
   const deviceId = signal(p.proposal.suggestedTarget === "connected" ? p.proposal.deviceId : undefined);
   const failed = signal(false);
+  const choosing = signal(false);
   const linked = () => p.proposal.taskId ? taskById(p.state, p.proposal.taskId) : undefined;
 
   function save() {
@@ -35,12 +36,15 @@ export function ProposalCard(p: { state: State; proposal: TaskProposal }) {
       : p.proposal.status !== "pending" ? <Copy size={14} muted>
         {p.proposal.status === "dismissed" ? "已暂缓" : "找不到对应的任务"} · {p.proposal.title}
       </Copy> : <View class="rounded-2xl border border-border bg-card p-4 gap-3">
-        <Copy size={13} bold class="text-obf-assistant-ink">任务提案</Copy>
+        <Copy size={13} bold class="text-obf-assistant-ink">建议下一步</Copy>
         <Copy bold size={17}>{p.proposal.title}</Copy>
-        <Copy size={15}>{p.proposal.objective}</Copy>
+        {p.proposal.objective !== p.proposal.title ? <Copy size={15}>{p.proposal.objective}</Copy> : null}
         {p.proposal.approval ? <Copy size={13} muted>建议范围 · {p.proposal.approval.resource}</Copy> : null}
-        <TaskContextPicker state={p.state} selected={deviceId()} pinned={p.proposal.deviceId}
-          choose={id => { deviceId.set(id); failed.set(false); }}/>
+        {p.state.devices.length && !deviceId() && !choosing() ?
+          <View role="button" focusable onPress={() => choosing.set(true)} class="min-h-11 justify-center">
+            <Copy muted size={14}>指定电脑（可选）</Copy>
+          </View> : <TaskContextPicker state={p.state} selected={deviceId()} pinned={p.proposal.deviceId}
+          choose={id => { deviceId.set(id); failed.set(false); }}/>}
         {failed() ? <Copy size={13} class="text-obf-warning-ink">未能保存，请检查设备选择。</Copy> : null}
         <View class="flex-row gap-2">
           <Action grow title="暂缓" onPress={() => dispatch({ type: "dismiss_proposal", proposalId: p.proposal.id, now: Date.now() })}/>

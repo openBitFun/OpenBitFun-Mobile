@@ -21,6 +21,6 @@ export function TaskCard(p: { state: State; task: Task; compact?: boolean; onPre
       <Copy size={18} muted>›</Copy>
     </View>
     <Copy bold size={17} lines={2}>{p.task.title}</Copy>
-    <Copy muted size={14} lines={3}>{p.task.objective}</Copy>
+    {p.task.title !== p.task.objective ? <Copy muted size={14} lines={3}>{p.task.objective}</Copy> : null}
   </View>;
 }

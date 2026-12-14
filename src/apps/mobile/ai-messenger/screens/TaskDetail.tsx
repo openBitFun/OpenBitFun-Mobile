@@ -51,7 +51,7 @@ export function TaskDetail(p: { id: string }) {
               onPress={() => dispatch({ type: "archive_task_draft", taskId: p.id, archived: !archived(), now: Date.now() })}/> : null}
           </View>
           <Copy bold size={24}>{current().title}</Copy>
-          <Copy size={16}>{current().objective}</Copy>
+          {current().title !== current().objective ? <Copy size={16}>{current().objective}</Copy> : null}
           {current().instructionIds.map(id => <View class="border-l-2 border-border pl-3">
             <Copy size={15}>{appState().instructions.find(item => item.id === id && item.taskId === p.id)?.text}</Copy>
           </View>)}

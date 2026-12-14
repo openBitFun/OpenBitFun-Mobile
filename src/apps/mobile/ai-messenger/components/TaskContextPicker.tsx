@@ -18,9 +18,9 @@ export function TaskContextPicker(p: { state: State; selected?: string; pinned?:
   return <View>
     {devices().length || p.selected !== undefined ? <View>
       <Copy size={13} muted>工作上下文</Copy>
-      {option("仅使用对话内容")}
+      {option("不指定电脑")}
       {devices().map(device => option(device.name, device.id, device.awarenessEnabled === false ? "感知已关闭"
-        : device.presenceUnknown ? "状态未知" : !device.online ? "离线" : undefined))}
+        : device.compatible === false ? "需要更新" : device.presenceUnknown ? "状态未知" : !device.online ? "离线" : undefined))}
       {p.selected !== undefined && !devices().some(d => d.id === p.selected)
         ? <Copy size={13} muted>原电脑不可用，请重新选择。</Copy> : null}
       {p.selected !== undefined ? <Copy size={13} muted>选择电脑只会在草稿中注明设备，不会授权操作。</Copy> : null}

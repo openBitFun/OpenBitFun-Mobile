@@ -111,7 +111,7 @@ test("account settings screen exposes real Relay sign-in and custom server setti
   });
 }, 120_000);
 
-test("the task form enables submission only while both fields have content", async () => {
+test("a goal alone can return to the composer without creating a task or sending", async () => {
   await runWithScreen("task-fields", async app => {
     await app.waitFor("id:welcome-skip-login");
     await app.press("id:welcome-skip-login");
@@ -119,12 +119,16 @@ test("the task form enables submission only while both fields have content", asy
     await app.press("id:chat-new-task");
     await app.waitFor("id:task-create");
     expect(app.enabled("id:task-create")).toBe(false);
-    await app.type("id:task-title", "Weekly recap");
-    expect(app.enabled("id:task-create")).toBe(false);
-    await app.type("id:task-objective", "Summarize the notes");
-    await app.waitUntil(() => app.enabled("id:task-create"));
-    await app.clear("id:task-title");
-    await app.waitUntil(() => !app.enabled("id:task-create"));
+    expect(app.shows("id:task-title")).toBe(false);
+    const goal = "接着昨天的发布检查，列出还需要我决定的事";
+    await app.paste("id:task-objective", { text: goal });
+    await app.waitUntil(() => app.enabled("id:goal-prepare"));
+    await app.screenshot(".nsh/review/goal-form-after.png");
+    await app.press("id:goal-prepare");
+    await app.waitFor("id:chat-message-input");
+    expect(app.value("id:chat-message-input")).toBe(goal);
+    expect(app.shows("text:本机草稿")).toBe(false);
+    expect(app.shows("id:configure-model-from-chat")).toBe(false);
   });
 }, 90_000);
 
@@ -153,3 +157,21 @@ test("model setup preserves the unsent chat draft and clears the setup warning",
     expect(app.texts().some(text => text.includes("尚未配置模型"))).toBe(false);
   });
 }, 120_000);
+
+test("an untitled goal saves once without repeating the objective", async () => {
+  await runWithScreen("untitled-goal", async app => {
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
+    await app.waitFor("id:chat-new-task");
+    await app.press("id:chat-new-task");
+    await app.waitFor("id:task-objective");
+    const goal = "整理本周讨论里还没解决的问题";
+    await app.paste("id:task-objective", { text: goal });
+    await app.press("id:task-create");
+    await app.waitFor("text:本机草稿");
+    expect(app.texts().filter(t => t === goal).length).toBe(1);
+    await app.press("id:task-prepare");
+    await app.waitFor("id:chat-message-input");
+    expect(app.value("id:chat-message-input")).toBe(goal);
+  });
+}, 60000);

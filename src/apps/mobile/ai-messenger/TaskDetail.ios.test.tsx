@@ -18,6 +18,8 @@ test("save, amend and reopen a task without sending it or overwriting another dr
   await app.press("id:welcome-skip-login");
   await app.type(input, original);
   await app.press("id:chat-new-task");
+  await app.waitFor("id:task-options");
+  await app.press("id:task-options");
   await app.waitFor("id:task-title");
   await app.type("id:task-title", title);
   await app.type("id:task-objective", goal);

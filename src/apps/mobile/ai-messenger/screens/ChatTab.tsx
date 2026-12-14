@@ -431,7 +431,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       <MessageComposer sending={status() === "sending"} inputID="chat-message-input" value={chatDrafts()[id] ?? ""} recipient={direct() ? conversation().title : "毕方"}
         onChange={value => { if (threadId() === id) editDraft(value); }}
         onSend={() => { if (threadId() === id) send(); }} onStop={isStreamingHere() ? () => void cancelBifangTurn() : undefined}
-        leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="新建任务草稿"
+        leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="委托毕方"
           onPress={() => { Keyboard.dismiss(); navigation.push({ name: "new_task", conversationId: id }); }}
           class="h-11 w-11 items-center justify-center rounded-full active:bg-secondary">
           <ControlIcon name="plus"/>
