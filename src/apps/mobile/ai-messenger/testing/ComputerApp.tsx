@@ -8,11 +8,19 @@ import { sessionSource } from "../components/DeviceSessions";
 let refreshes = 0;
 deviceSource.refresh = async () => {
   if (++refreshes === 1) throw new Error("Offline");
-  return { devices: appState().devices, sessions: [] };
+  return { devices: appState().devices.map(d => ({ ...d, awarenessEnabled: true })), sessions: [] };
+};
+let saves = 0;
+deviceSource.save = async () => {
+  if (++saves === 1) {
+    await new Promise<void>(resolve => setTimeout(resolve, 1200));
+    throw new Error("Local storage unavailable");
+  }
 };
 let attempts = 0;
 sessionSource.list = async deviceId => {
-  if (++attempts === 1) throw new Error("Host stream unavailable");
+  if (saves > 0) await new Promise<void>(resolve => setTimeout(resolve, 1700));
+  else if (++attempts === 1) throw new Error("Host stream unavailable");
   return [
     ...["需求讨论", "界面走查", "图标调整", "访谈总结"].map((title, i) => ({
       deviceId, id: "design-" + i, workspaceName: "设计", title, headline: "", recentSteps: [],

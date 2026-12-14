@@ -1,6 +1,6 @@
 import { Keyboard, signal, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { appState, authState, chatDrafts, deviceListStatus } from "../store";
+import { accessState, appState, authState, chatDrafts, deviceListStatus } from "../store";
 import { openChat } from "../navigation";
 import { listComputerSessions } from "../runtime/bridge";
 import { workReferences, type WorkReference } from "../domain/work-reference";
@@ -13,16 +13,16 @@ export function DeviceSessions(p: { deviceId: string }) {
   const query = signal("");
   const visibleCount = signal(3);
   const composing = signal(false);
-  const result = signal<{ device: string; account: string; rows?: WorkReference[]; failed?: boolean } | null>(null);
+  const result = signal<{ device: string; account: string; access: ReturnType<typeof accessState>; rows?: WorkReference[]; failed?: boolean } | null>(null);
   const available = () => {
     const auth = authState();
     const device = appState().devices.find(d => d.id === p.deviceId);
-    return auth.signedIn && !auth.requiresDeviceAuthorization && auth.userId && device?.online &&
+    return !accessState(p.deviceId)?.saving && auth.signedIn && !auth.requiresDeviceAuthorization && auth.userId && device?.online &&
       !device.presenceUnknown && device.awarenessEnabled !== false && device.compatible !== false &&
       deviceListStatus() === "ready" ? device : null;
   };
   const current = () => available() && result()?.account === authState().userId &&
-    result()?.device === p.deviceId ? result() : null;
+    result()?.device === p.deviceId && result()?.access === accessState(p.deviceId) ? result() : null;
   const busy = () => !!current() && !current()?.rows && !current()?.failed;
   const enabled = () => !!query().trim() && !busy() && !composing() && !!available();
 
@@ -33,7 +33,7 @@ export function DeviceSessions(p: { deviceId: string }) {
     if (!account || !available() || composing() || busy() || (!browse && !enabled())) return;
     visibleCount.set(3);
     Keyboard.dismiss();
-    const request = { account, device };
+    const request = { account, device, access: accessState(device) };
     result.set(request);
     try {
       const rows = await sessionSource.list(device);
@@ -56,7 +56,7 @@ export function DeviceSessions(p: { deviceId: string }) {
     openChat("primary");
   }
 
-  return <View class="px-5">
+  return <View class="px-4">
     {available() ? <Button expanded={expanded()} onPress={() => {
       Keyboard.dismiss();
       result.set(null);

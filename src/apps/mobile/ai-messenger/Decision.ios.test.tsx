@@ -55,3 +55,14 @@ test("a legacy request cannot misrepresent the decision", async () => {
   expect(app.shows("id:approval-target-choice")).toBe(false);
   expect(app.texts()).not.toContain("将一并发送拒绝原因：需要先核对反馈。");
 }, 60000);
+
+test("paused access explains the block and still permits declining the request", async () => {
+  const app = await choice("paused");
+  await app.waitFor("text:已暂停访问这台电脑。恢复访问后才能允许本次操作。");
+  await expect(app.press("id:now-approval-allow-choice")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  expect(app.shows("text:未能确认处理结果，请核对原对话。")).toBe(false);
+  await app.screenshot(".nsh/review/pause-decision.png");
+  await app.press("id:now-approval-deny-choice");
+  // Isolated event has no real native recipient.
+  await app.waitFor("text:未能确认处理结果，请核对原对话。");
+}, 60000);

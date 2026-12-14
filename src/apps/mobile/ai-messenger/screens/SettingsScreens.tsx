@@ -4,9 +4,9 @@ import { MemoryRow } from "../components/MemoryRow";
 import { PendingLoginPanel } from "../components/PendingLoginPanel";
 import { accountSignIn } from "./accountSignIn";
 import { effect, lifecycle, platform, fontScale, keyboardFrame, Scroll, signal, View, windowSize } from "nsh";
-import { Input } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import {
-  appState, authState, computerPresence, deviceListStatus, bifangColor, bifangFinish,
+  accessState, appState, authState, computerPresence, deviceListStatus, bifangColor, bifangFinish,
   checkModelConnection, chatClearBlocker, clearLocalChatCache, clearModelApiKey, changeMemory, hapticSelection,
   hapticSuccess, modelConfig, pendingLogin,
   refreshAccountDevices, saveModelSettings, setBifangColor, setBifangFinish, signOutAccount,
@@ -74,9 +74,8 @@ export function SettingsAccountScreen() {
     try {
       await refreshAccountDevices();
       hapticSuccess();
-      feedback.set({ ok: true, text: "已刷新电脑列表" });
-    } catch (error) {
-      feedback.set({ ok: false, text: "暂时无法刷新电脑列表，请稍后重试。" });
+    } catch {
+      // The directory reports its own failure, including when showing cached names.
     } finally {
       busy.set(false);
     }
@@ -133,8 +132,11 @@ export function SettingsAccountScreen() {
           <Copy size={13} bold muted>关联电脑</Copy>
           <Copy size={12} muted>{auth().signedIn && deviceListStatus() !== "ready" ? "" : devices().length + " 台"}</Copy>
         </View>
-        {auth().signedIn && devices().length && deviceListStatus() === "failed" ? <View class="px-5 pb-3">
-          <Copy size={13} muted>刷新失败，以下是上次同步的电脑。</Copy>
+        {auth().signedIn && !auth().requiresDeviceAuthorization && devices().length ? <View class="px-4 pb-3 gap-2">
+          <Copy size={14} muted>毕方可以按需查找电脑上的工作，执行操作前会请你确认。</Copy>
+        </View> : null}
+        {auth().signedIn && !auth().requiresDeviceAuthorization && devices().length && deviceListStatus() === "failed" ? <View class="px-4 pb-3">
+          <Copy size={13} class="text-obf-warning-ink">刷新失败，以下是上次同步的电脑。</Copy>
         </View> : null}
         {!auth().signedIn ? <View class="px-4 pb-5 pt-1">
           <Copy size={13} muted>登录账号后，在线的 Mac、Windows 或 Linux 电脑会自动显示在这里。</Copy>
@@ -142,23 +144,30 @@ export function SettingsAccountScreen() {
           <Copy size={13} muted>{deviceListStatus() === "failed" ? "暂时无法读取电脑列表，请点刷新重试。" : deviceListStatus() === "loading" ? "正在查找电脑…" : "暂未发现关联的电脑。在桌面端或 CLI 登录同一账号后，点刷新查看。"}</Copy>
         </View> : devices().map(dev =>
           <View class="border-t border-border">
-            <View class="px-5 py-3.5 flex-row items-center justify-between gap-3">
-              <View class="min-w-0 flex-1 gap-0.5">
-                <View class="flex-row items-center gap-2">
-                  <Copy bold size={15}>{dev.name}</Copy>
-                  <Copy size={11} muted>{computerPresence(dev)}</Copy>
+            <View class="px-4 py-2 flex-row items-center gap-3">
+              <View class="min-w-0 flex-1 gap-1">
+                <Copy bold size={16}>{dev.name}</Copy>
+                <View class="flex-row flex-wrap gap-1.5">
+                  <Copy size={13} muted>{dev.platform}</Copy>
+                  <Copy size={13} muted>{computerPresence(dev)}</Copy>
+                  {dev.awarenessEnabled === false ? <Copy size={13}>已暂停访问</Copy> : null}
                 </View>
-                <Copy size={12} muted>{dev.platform}{deviceListStatus() === "ready" && dev.summary ? " · " + dev.summary : ""}</Copy>
               </View>
-              <View role="switch" focusable accessibilityState={{ checked: dev.awarenessEnabled !== false }}
-                onPress={() => { hapticSelection(); void toggleDeviceAwareness(dev.id, dev.awarenessEnabled === false); }}
-                class={`rounded-lg px-3 py-1.5 ${dev.awarenessEnabled !== false ? "bg-primary" : "bg-secondary"}`}>
-                <Copy size={12} bold class={dev.awarenessEnabled !== false ? "text-primary-foreground" : "text-muted-foreground"}>
-                  {dev.awarenessEnabled !== false ? "感知已开启" : "已暂停"}
-                </Copy>
-              </View>
+              <Button testID={"computer-access-" + dev.id} disabled={accessState(dev.id)?.saving}
+                accessibilityLabel={(dev.awarenessEnabled === false ? "恢复访问 " : "暂停访问 ") + dev.name}
+                onPress={() => void toggleDeviceAwareness(dev.id, dev.awarenessEnabled === false)}
+                class="min-h-11 justify-center px-1 active:opacity-60">
+                <Copy size={14} class="text-obf-link">{accessState(dev.id)?.saving ? "保存中…" :
+                  dev.awarenessEnabled === false ? "恢复访问" : "暂停访问"}</Copy>
+              </Button>
             </View>
-            {computerPresence(dev) === "在线" && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id}/> : null}
+            {accessState(dev.id)?.failed ? <View class="px-4 pb-3">
+              <Copy size={14} class="text-destructive">{dev.awarenessEnabled === false
+                ? "未能恢复访问，请重试。" : "未能暂停，仍允许访问。请重试。"}</Copy>
+            </View> : null}
+            {deviceListStatus() === "ready" && dev.awarenessEnabled !== false && dev.summary && (dev.compatible === false || (dev.online && dev.summary !== "可按需查看会话"))
+              ? <View class="px-4 pb-2"><Copy size={13} muted>{dev.summary}</Copy></View> : null}
+            {computerPresence(dev) === "在线" && dev.awarenessEnabled !== false && !accessState(dev.id)?.saving ? <DeviceSessions deviceId={dev.id}/> : null}
           </View>)}
       </View>
 

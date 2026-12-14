@@ -2,7 +2,7 @@ import { signal, View } from "nsh";
 import { Button } from "nsh/base";
 import type { LiveApprovalRequest } from "../domain/types";
 import { actionable } from "../domain/attention";
-import { approvalFeedback, decideLiveApproval, hapticImpact, hapticSelection } from "../store";
+import { accessBlock, approvalFeedback, decideLiveApproval, hapticImpact, hapticSelection } from "../store";
 import { Action, Copy } from "../ui";
 
 function operation(request: LiveApprovalRequest) {
@@ -39,6 +39,7 @@ export function ApprovalCard(p: {
   const unclear = () => delegated() && typeof p.request.hostDecision !== "boolean";
   const allowLabel = () => !delegated() ? "允许本次" : unclear() ? "无法确认" :
     p.request.hostDecision ? "发送同意" : "发送拒绝";
+  const blocked = () => accessBlock(p.request.deviceId);
   const busy = () => approvalFeedback()[id()] === "submitting";
   const label = () => pending() ? (p.onSource ? "需要你决定" : "等你确认") : p.request.status === "approved" ? "已允许本次操作"
     : p.request.status === "denied" ? (delegated() ? "已取消代办" : "已拒绝") : p.request.status === "cancelled" ? "请求已中断" : "请求已过期";
@@ -77,11 +78,12 @@ export function ApprovalCard(p: {
     </View> : null}
     {pending() ? <View class="gap-2">
       {approvalFeedback()[id()] === "failed" ? <Copy size={13} class="text-destructive">未能确认处理结果，请核对原对话。</Copy> : null}
+      {blocked() ? <Copy size={14} muted>{blocked()}</Copy> : null}
       {busy() ? <Copy size={14} muted>正在确认结果…</Copy> : null}
       <View class="flex-row gap-2">
         <Action grow disabled={busy()} testID={(p.onSource ? "now-approval-deny-" : "live-deny-") + id()}
           title={delegated() ? "不代办" : "拒绝"} onPress={() => { hapticSelection(); void decideLiveApproval(id(), "deny"); }}/>
-        <Action grow disabled={busy() || unclear()} testID={(p.onSource ? "now-approval-allow-" : "live-approve-") + id()}
+        <Action grow disabled={busy() || unclear() || !!blocked()} testID={(p.onSource ? "now-approval-allow-" : "live-approve-") + id()}
           title={allowLabel()} variant="primary" onPress={() => { hapticImpact(); void decideLiveApproval(id(), "approve"); }}/>
       </View>
     </View> : null}

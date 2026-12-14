@@ -337,10 +337,9 @@ export async function refreshRemoteDevices(): Promise<{
   };
 }
 
-export async function setDeviceAwarenessEnabled(deviceId: string, enabled: boolean): Promise<ConnectedDevice[]> {
+export async function setDeviceAwarenessEnabled(deviceId: string, enabled: boolean): Promise<void> {
   const raw = await Devices.setAwarenessEnabled(deviceId, enabled);
-  const parsed = JSON.parse(raw) as PublicConnectedDevice[];
-  return parsed.map(toConnectedDevice);
+  if (raw !== String(enabled)) throw new Error("未能确认访问设置");
 }
 
 export async function syncImThreads(): Promise<StoredImThread[]> {

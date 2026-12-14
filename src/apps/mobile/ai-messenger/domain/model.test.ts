@@ -506,3 +506,17 @@ test("clearing the local conversation view preserves memory, connection state an
   assert.deepEqual(next.runtime, state.runtime);
   assert.equal(next.sequence, state.sequence);
 });
+
+test("pausing a computer removes its titles without inventing a task interruption or presence change", () => {
+  const state = createConnectedTask();
+  const paused = reduce(state, { type: "device_access_saved", deviceId: "macbook-pro", enabled: false });
+  assert.equal(deviceById(paused, "macbook-pro")?.awarenessEnabled, false);
+  assert.equal(paused.runtime, state.runtime);
+  assert.equal(paused.tasks, state.tasks);
+  assert.ok(paused.remoteSessions.length < state.remoteSessions.length);
+  assert.deepEqual(paused.remoteSessions, state.remoteSessions.filter(s => s.deviceId !== "macbook-pro"));
+  const stale = reduce(paused, { type: "sync_remote_devices", devices: paused.devices, sessions: state.remoteSessions, now: 500 });
+  assert.deepEqual(stale.remoteSessions, paused.remoteSessions);
+  const resumed = reduce(paused, { type: "device_access_saved", deviceId: "macbook-pro", enabled: true });
+  assert.deepEqual(resumed.remoteSessions, paused.remoteSessions);
+});

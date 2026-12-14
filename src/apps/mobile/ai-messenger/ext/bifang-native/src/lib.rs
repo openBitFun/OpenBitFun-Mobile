@@ -584,12 +584,11 @@ impl Devices {
         {
             let rt = bridge::runtime()?;
             bridge::run_on_tokio(async move {
-                let devices = rt
-                    .remote()
+                rt.remote()
                     .set_device_awareness(&device_id, enabled)
                     .await
                     .map_err(|e| e.to_string())?;
-                serde_json::to_string(&devices).map_err(|e| e.to_string())
+                Ok(enabled.to_string())
             })
             .await
         }

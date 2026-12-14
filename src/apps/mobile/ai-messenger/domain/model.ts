@@ -57,6 +57,7 @@ export type Action =
   | { type: "publish_space_artifact"; conversationId: string; artifactId: string; spaceId: string; title: string; kind: SpaceItem["kind"]; summary: string; body: string; metric: string; now: number }
   | { type: "suggest_outbound_draft"; conversationId: string; recipient: string; body: string; note?: string; now: number }
   | { type: "clear_stale_streaming" }
+  | { type: "device_access_saved"; deviceId: string; enabled: boolean }
   | { type: "sync_remote_devices"; devices: ConnectedDevice[]; sessions: RemoteSession[]; now: number }
   | {
       type: "live_approval_requested";
@@ -886,7 +887,14 @@ export function reduce(state: State, action: Action): State {
         }),
       };
     }
+    case "device_access_saved":
+      return {
+        ...state,
+        devices: state.devices.map(d => d.id === action.deviceId ? { ...d, awarenessEnabled: action.enabled } : d),
+        remoteSessions: action.enabled ? state.remoteSessions : state.remoteSessions.filter(s => s.deviceId !== action.deviceId),
+      };
     case "sync_remote_devices": {
+      const paused = new Set(action.devices.filter(d => d.awarenessEnabled === false).map(d => d.id));
       const onlineIds = new Set(action.devices.filter(d => d.online).map(d => d.id));
       const primaryOnline = action.devices.find(d => d.online);
       const nextRuntime: State["runtime"] = {
@@ -899,7 +907,7 @@ export function reduce(state: State, action: Action): State {
       let next: State = {
         ...state,
         devices: action.devices,
-        remoteSessions: action.sessions,
+        remoteSessions: action.sessions.filter(s => !paused.has(s.deviceId)),
         runtime: nextRuntime,
       };
       // Honestly interrupt any connected task whose host went offline.
@@ -1143,8 +1151,8 @@ export function createCleanState(): State {
       id: "bifang",
       name: "毕方",
       role: "你的个人 Agent",
-      description: "运行在手机端侧的长期私人助理，记住你确认的偏好，并在登录后安全感知你账号下在线电脑的 OpenBitFun 进展。",
-      capabilities: ["端侧流式对话", "透明可删记忆", "跨设备只读感知", "一次性授权受托执行"],
+      description: "运行在手机端侧的长期私人助理，记住你确认的偏好，并按需查找你允许访问的电脑上的工作。",
+      capabilities: ["端侧流式对话", "透明可删记忆", "按需查找电脑上的工作", "一次性授权受托执行"],
       availability: "available",
       isPrimary: true
     }

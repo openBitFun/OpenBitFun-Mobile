@@ -94,3 +94,45 @@ test("desktop lookup waits for explicit search and limits broad results", async 
   await app.waitFor("id:session-draft-review");
   expect(app.shows("text:不相关的会话")).toBe(false);
 }, 60000);
+
+test("save access locally, ignore stale refresh and discard an interrupted lookup after resume", async () => {
+  const app = await open("./testing/ComputerApp.tsx");
+  const access = "id:computer-access-laptop";
+  const lookup = "text:查找电脑上的工作";
+  async function tap(selector: string) {
+    await app.waitFor(selector);
+    await app.press(selector);
+  }
+  await tap("id:open-conversations");
+  await tap("text:我的设置");
+  await tap("id:me-row-account");
+  await tap("id:relay-refresh-devices");
+  await app.waitFor("text:刷新失败，以下是上次同步的电脑。");
+  expect(app.layout(access)!.height >= 44).toBe(true);
+  await tap(access);
+  await app.waitFor("text:保存中…");
+  await expect(app.press(access)).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  await app.waitFor("text:未能暂停，仍允许访问。请重试。");
+  expect(app.shows("text:恢复访问")).toBe(false);
+  await app.screenshot(".nsh/review/pause-error.png");
+  await tap(access);
+  await app.waitFor("text:已暂停访问");
+  expect(app.shows("text:在线")).toBe(false);
+  await app.screenshot(".nsh/review/pause-after.png");
+  await tap("id:relay-refresh-devices");
+  await app.waitFor("text:在线");
+  expect(app.shows(lookup)).toBe(false);
+  await tap(access);
+  await tap(lookup);
+  await tap("text:浏览");
+  await app.waitFor("text:正在查找…");
+  await tap(access);
+  await app.waitFor("text:恢复访问");
+  await tap(access);
+  await tap(lookup);
+  await app.wait(1900);
+  expect(app.shows("text:需求讨论")).toBe(false);
+  expect(app.shows("text:正在查找…")).toBe(false);
+  await tap("text:浏览");
+  await app.waitFor("text:需求讨论");
+}, 60000);

@@ -290,7 +290,7 @@ function handleNativeEvent(ev: NativeEvent) {
       });
       return;
     case "auth_updated":
-      if (authState().signedIn && !ev.signed_in) clearChatSession();
+      if (authState().signedIn && !ev.signed_in) { clearChatSession(); deviceAccess.set({}); }
       authState.set({
         ...authState(),
         signedIn: ev.signed_in,
@@ -313,7 +313,7 @@ function handleNativeEvent(ev: NativeEvent) {
         deviceListStatus.set("ready");
         dispatch({
           type: "sync_remote_devices",
-          devices: ev.devices.map(toConnectedDevice),
+          devices: withSavedAccess(ev.devices.map(toConnectedDevice)),
           sessions: ev.sessions.map(toRemoteSession),
           now,
         });
@@ -463,6 +463,7 @@ function clearApprovalFeedback(id: string) {
 export async function decideLiveApproval(approvalId: string, decision: "approve" | "deny"): Promise<void> {
   const request = appState().messages.find(item => item.liveApproval?.approvalId === approvalId)?.liveApproval;
   if (!actionable(request, Date.now()) || approvalFeedback()[approvalId] === "submitting") return;
+  if (decision === "approve" && accessBlock(request.deviceId)) return;
   if (decision === "approve" && request.toolName === "remote_decide_host_permission" && typeof request.hostDecision !== "boolean") return;
   approvalFeedback.set({ ...approvalFeedback(), [approvalId]: "submitting" });
   try {
@@ -597,6 +598,7 @@ export async function signOutAccount(): Promise<PublicAuthState> {
   pendingLogin.set(null);
   const updated = await signOutRelay();
   clearChatSession();
+  deviceAccess.set({});
   deviceListStatus.set("loading");
   authState.set(updated);
   dispatch({ type: "sync_remote_devices", devices: [], sessions: [], now: Date.now() });
@@ -613,25 +615,68 @@ export function computerPresence(device: State["devices"][number]) {
   return device.online ? "在线" : "离线";
 }
 
-export const deviceSource = { refresh: refreshRemoteDevices };
+export const deviceSource = { refresh: refreshRemoteDevices, save: setDeviceAwarenessEnabled };
+
+type Access = { saving?: boolean; failed?: boolean; saved?: boolean };
+const deviceAccess = signal<Record<string, Access | undefined>>({});
+function accessKey(id: string) {
+  const auth = authState();
+  return JSON.stringify([auth.relayUrl, auth.userId, id]);
+}
+
+export function accessState(id: string) {
+  return deviceAccess()[accessKey(id)];
+}
+
+export function accessBlock(id?: string) {
+  if (!id) return;
+  if (accessState(id)?.saving) return "正在保存电脑访问设置…";
+  if (accessState(id)?.saved === false || appState().devices.find(d => d.id === id)?.awarenessEnabled === false)
+    return "已暂停访问这台电脑。恢复访问后才能允许本次操作。";
+}
+
+// Directory responses can predate a local save. Presence still belongs to the directory.
+function withSavedAccess(devices: State["devices"]) {
+  return devices.map(d => {
+    const saved = accessState(d.id)?.saved;
+    return saved === undefined ? d : { ...d, awarenessEnabled: saved };
+  });
+}
 
 export async function refreshAccountDevices(): Promise<void> {
-  const account = authState().userId;
+  const account = accessKey("");
   deviceListStatus.set("loading");
   try {
     const { devices, sessions } = await deviceSource.refresh();
-    if (!authState().signedIn || authState().userId !== account) return;
-    dispatch({ type: "sync_remote_devices", devices, sessions, now: Date.now() });
+    if (!authState().signedIn || accessKey("") !== account) return;
+    dispatch({ type: "sync_remote_devices", devices: withSavedAccess(devices), sessions, now: Date.now() });
     deviceListStatus.set("ready");
   } catch (error) {
-    if (authState().userId === account) deviceListStatus.set("failed");
+    if (authState().signedIn && accessKey("") === account) deviceListStatus.set("failed");
     throw error;
   }
 }
 
 export async function toggleDeviceAwareness(deviceId: string, enabled: boolean): Promise<void> {
-  await setDeviceAwarenessEnabled(deviceId, enabled);
-  await refreshAccountDevices();
+  const auth = authState();
+  const device = appState().devices.find(d => d.id === deviceId);
+  const previous = accessState(deviceId);
+  if (!auth.signedIn || auth.requiresDeviceAuthorization || !device ||
+      previous?.saving || (device.awarenessEnabled !== false) === enabled) return;
+  const key = accessKey(deviceId);
+  const request = { saving: true, saved: previous?.saved };
+  deviceAccess.set({ ...deviceAccess(), [key]: request });
+  const current = () => authState().signedIn && accessKey(deviceId) === key && deviceAccess()[key] === request;
+  try {
+    await deviceSource.save(deviceId, enabled);
+  } catch {
+    if (current()) deviceAccess.set({ ...deviceAccess(), [key]: { saved: previous?.saved, failed: true } });
+    return;
+  }
+  if (!current()) return;
+  dispatch({ type: "device_access_saved", deviceId, enabled });
+  deviceAccess.set({ ...deviceAccess(), [key]: { saved: enabled } });
+  hapticSuccess();
 }
 
 function applyImMessage(msg: StoredImMessage) {
