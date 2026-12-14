@@ -127,3 +127,8 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 
 - Reproduced marked pinyin and a seven-line draft remaining visible under the primary conversation header. Mount the native editor per thread and ignore stale edits and send callbacks. Let iOS finish composition in the original topic, including any literal suffix it commits on dismissal.
 - In `Composer.ios.test.tsx`, switch between two drafts during composition, check send availability and restored height, edit again and revisit both threads. [Before](review-v2/implementation-2026-12-14/composer-before.jpg) and [after](review-v2/implementation-2026-12-14/composer-short.jpg) were checked with OCR and input assertions. All 16 iOS simulator cases passed. Root checks and NSH check/build passed. Candidate selection with the system keyboard, cursor placement and manual visual inspection remain unverified.
+
+## Private quote handoff · 2026-12-14
+
+- Reproduced the loss of a pre-existing primary draft when quoting a direct message without a model. The same action with a configured model previously sent the quotation immediately. Both paths now prepare an editable draft. The action clearly names the destination. Appending an identical trailing quotation twice leaves a single copy.
+- `Quote.ios.test.tsx` uses an isolated incoming message. Type in both conversations, quote twice and check both drafts. Passed on iOS in light and dark accessibility-large, along with the two composer regressions, root checks and NSH check/build. [Before](review-v2/implementation-2026-12-14/quote-before.jpg) and [after](review-v2/implementation-2026-12-14/quote-draft.jpg) checked via OCR. No external message or model request was made. Live account delivery remains unverified.

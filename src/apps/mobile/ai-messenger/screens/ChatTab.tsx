@@ -247,19 +247,19 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       </View> : null}
       {!direct() && message.replyFailure ? replyRecovery(message) : null}
       {liveImQuotable && selectedMessageId() === message.id ? <View role="button" focusable
-        class="min-h-9 justify-center rounded-full border border-border bg-card px-3"
+        testID="quote-to-draft" class="min-h-11 justify-center rounded-xl bg-secondary px-3 active:opacity-60"
         onPress={() => {
+          if (!direct() || message.conversationId !== threadId()) return;
           const quoted = `帮我私下核对${conversation().title}发来的这条消息（不要回写给对方）：「${message.text}」`;
-          selectedMessageId.set(null);
-          openChat("primary");
-          if (!modelConfig().ready) {
-            chatDrafts.set({ ...chatDrafts(), primary: quoted });
-            blockedDraft.set("primary");
-            return;
+          const current = chatDrafts().primary ?? "";
+          if (current !== quoted && !current.endsWith("\n\n" + quoted)) {
+            chatDrafts.set({ ...chatDrafts(), primary: current ? current + "\n\n" + quoted : quoted });
           }
-          void sendToBifang("primary", quoted);
+          selectedMessageId.set(null);
+          Keyboard.dismiss();
+          openChat("primary");
         }}>
-        <Copy size={12} bold class="text-obf-link">引用这条来信，私下问毕方 ›</Copy>
+        <Copy size={14} bold class="text-obf-link">引用到毕方对话草稿 ›</Copy>
       </View> : null}
       {editable && selectedMessageId() === message.id ? <View class="flex-row gap-2">
         <View role="button" focusable class="h-9 justify-center rounded-full border border-border bg-card px-3"
