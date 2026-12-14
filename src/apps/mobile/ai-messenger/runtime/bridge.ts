@@ -1,5 +1,15 @@
-import { Agent, Auth, Devices, Im, Memory, ModelSettings } from "bifang-native";
-import type { ConnectedDevice, MemoryItem, RemoteSession, SpaceItem } from "../domain/types";
+import { Agent, Auth, Calendar, Devices, Im, Memory, ModelSettings, Speech } from "bifang-native";
+import type { ConnectedDevice, MemoryItem, ReferencedMemory, RemoteSession, SpaceItem } from "../domain/types";
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  startAt: number;
+  endAt: number;
+  allDay: boolean;
+  location?: string | null;
+  calendarTitle?: string | null;
+}
 
 export type ModelMode = "byo" | "managed";
 export type ProviderFormat = "openai" | "anthropic" | "gemini" | "responses";
@@ -36,6 +46,11 @@ export interface ConnectionCheckResponse {
   latencyMs: number;
 }
 
+export interface ImageAttachmentInput {
+  mimeType: string;
+  dataBase64: string;
+}
+
 export interface SendMessageResult {
   turnId: string;
   messageId: string;
@@ -50,6 +65,8 @@ export interface RecoveryItem {
   reconciliationCallId?: string | null;
   reconciliationToolName?: string | null;
   reconciliationJournalStatus?: string | null;
+  recordedAt?: number | null;
+  interruptedRead?: boolean;
 }
 
 export interface PublicAuthState {
@@ -143,6 +160,9 @@ export type NativeEvent =
   | { type: "tool_started"; conversation_id: string; turn_id: string; tool_name: string; summary: string }
   | { type: "tool_finished"; conversation_id: string; turn_id: string; tool_name: string; outcome: string }
   | { type: "memory_proposed"; conversation_id: string; proposal_id: string; scope: MemoryItem["scope"]; text: string; source: string }
+  | { type: "memory_saved"; conversation_id: string; memory_id: string; scope: MemoryItem["scope"]; text: string; source: string; scoped_to_conversation: boolean; updated?: boolean }
+  | { type: "memory_forgotten"; conversation_id: string; memory_id: string }
+  | { type: "memory_referenced"; conversation_id: string; memories: ReferencedMemory[] }
   | {
       type: "proposal_created";
       conversation_id: string;
@@ -168,6 +188,7 @@ export type NativeEvent =
   | { type: "outbound_draft_prepared"; conversation_id: string; recipient: string; body: string; note: string }
   | {
       type: "approval_requested";
+      tool_call_id?: string | null;
       approval_id: string;
       conversation_id: string;
       turn_id: string;
@@ -178,6 +199,8 @@ export type NativeEvent =
       operation: string;
       purpose: string;
       arguments_preview: string;
+      host_decision?: boolean | null;
+      work_label?: string | null;
       expires_at: number;
     }
   | {
@@ -227,6 +250,13 @@ export type NativeEvent =
       reply_to_id?: string | null;
       delivery_status: "delivered" | "queued_offline" | "failed";
       created_at: number;
+    }
+  | {
+      type: "speech_state";
+      active: boolean;
+      transcript: string;
+      is_final: boolean;
+      error?: string | null;
     };
 
 export interface SequencedNativeEvent {
@@ -332,10 +362,9 @@ export async function refreshRemoteDevices(): Promise<{
   };
 }
 
-export async function setDeviceAwarenessEnabled(deviceId: string, enabled: boolean): Promise<ConnectedDevice[]> {
+export async function setDeviceAwarenessEnabled(deviceId: string, enabled: boolean): Promise<void> {
   const raw = await Devices.setAwarenessEnabled(deviceId, enabled);
-  const parsed = JSON.parse(raw) as PublicConnectedDevice[];
-  return parsed.map(toConnectedDevice);
+  if (raw !== String(enabled)) throw new Error("未能确认访问设置");
 }
 
 export async function syncImThreads(): Promise<StoredImThread[]> {
@@ -392,8 +421,17 @@ export async function testModelConnection(): Promise<ConnectionCheckResponse> {
   return JSON.parse(raw) as ConnectionCheckResponse;
 }
 
-export async function sendAgentMessage(conversationId: string, text: string): Promise<SendMessageResult> {
-  const raw = await Agent.sendMessage(conversationId, text);
+export async function sendAgentMessage(
+  conversationId: string,
+  text: string,
+  discussionOnly = false,
+  images: readonly ImageAttachmentInput[] = [],
+): Promise<SendMessageResult> {
+  const raw = images.length
+    ? await Agent.sendMessageWithImages(conversationId, text, JSON.stringify(images), discussionOnly)
+    : discussionOnly
+      ? await Agent.discussMessage(conversationId, text)
+      : await Agent.sendMessage(conversationId, text);
   return JSON.parse(raw) as SendMessageResult;
 }
 
@@ -411,11 +449,10 @@ export async function reconcileAgentRecovery(): Promise<RecoveryItem[]> {
 }
 
 export async function recoverAgentTurn(
-  conversationId: string,
-  turnId: string,
+  item: RecoveryItem,
   resolution?: "mark_succeeded" | "mark_failed",
 ): Promise<SendMessageResult> {
-  const raw = await Agent.recoverTurn(conversationId, turnId, resolution ?? null);
+  const raw = await Agent.recoverTurn(item.conversationId, item.turnId, item.sessionId, item.reconciliationCallId ?? null, resolution ?? null);
   return JSON.parse(raw) as SendMessageResult;
 }
 
@@ -425,8 +462,44 @@ export async function notifyAgentBackground(): Promise<number> {
 
 export async function listNativeMemories(): Promise<MemoryItem[]> {
   const raw = await Memory.list();
-  const rows = JSON.parse(raw) as Array<{ id: string; scope: MemoryItem["scope"]; text: string; source: string }>;
-  return rows.map(row => ({ id: row.id, scope: row.scope, text: row.text, source: row.source }));
+  const rows = JSON.parse(raw) as Array<{ id: string; scope: MemoryItem["scope"]; text: string; source: string; conversationId?: string | null }>;
+  return rows.map(row => ({ id: row.id, scope: row.scope, text: row.text, source: row.source, conversationId: row.conversationId ?? undefined }));
+}
+
+export function calendarPermission(): string {
+  try {
+    return Calendar.permission();
+  } catch {
+    return "unsupported";
+  }
+}
+
+export function upcomingCalendarEvents(startMs: number, endMs: number): CalendarEvent[] {
+  try {
+    return JSON.parse(Calendar.upcoming(startMs, endMs)) as CalendarEvent[];
+  } catch {
+    return [];
+  }
+}
+
+export function speechPermission(): string {
+  try {
+    return Speech.permission();
+  } catch {
+    return "unsupported";
+  }
+}
+
+export async function startSpeechInput(locale = "zh-CN"): Promise<void> {
+  await Speech.start(locale);
+}
+
+export function stopSpeechInput(): string {
+  try {
+    return Speech.stop();
+  } catch {
+    return "";
+  }
 }
 
 export async function saveNativeMemory(item: MemoryItem, conversationId: string): Promise<void> {

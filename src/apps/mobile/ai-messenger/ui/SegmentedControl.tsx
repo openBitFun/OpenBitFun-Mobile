@@ -11,14 +11,14 @@ type SegmentProps<T extends string> = {
 
 export function SegmentedControl<T extends string>(p: SegmentProps<T>) {
   const line = () => p.appearance === "underline";
-  return <View role="tablist" class={line() ? "flex-row border-b border-border px-2" : "flex-row rounded-xl bg-secondary p-1"}>
+  return <View role="tablist" class={line() ? "flex-row border-b border-border bg-background px-2" : "flex-row rounded-2xl bg-secondary p-1"}>
     {p.options.map(option => {
       const selected = () => option === p.value;
       return <Button role="tab" accessibilityLabel={option} selected={selected()}
         onPress={() => p.onChange(option)}
-        class={`min-h-11 flex-1 items-center justify-center ${!line() && selected() ? "rounded-lg bg-card" : ""}`}>
+        class={`min-h-11 flex-1 items-center justify-center ${!line() && selected() ? "rounded-xl bg-card" : ""}`}>
         <Copy size={14} bold={selected()} muted={!selected()}>{option}</Copy>
-        {line() && selected() ? <View class="absolute bottom-0 h-[3px] w-8 rounded-full bg-primary"/> : null}
+        {line() && selected() ? <View class="absolute bottom-0 h-[2.5px] w-8 rounded-full bg-obf-link"/> : null}
       </Button>;
     })}
   </View>;

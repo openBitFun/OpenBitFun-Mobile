@@ -42,5 +42,14 @@ tempfile = "3"
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDate", "NSDictionary", "NSError", "NSString", "NSEnumerator", "NSValue"] }
-objc2-user-notifications = { version = "0.3", default-features = false, features = ["block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNNotificationSound"] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["block2", "AVAudioBuffer", "AVAudioEngine", "AVAudioFormat", "AVAudioIONode", "AVAudioNode", "AVAudioSession", "AVAudioSessionTypes", "AVAudioTime", "AVAudioTypes"] }
+objc2-event-kit = { version = "0.3", default-features = false, features = ["block2", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDate", "NSDictionary", "NSError", "NSLocale", "NSPredicate", "NSString", "NSEnumerator", "NSValue"] }
+objc2-speech = { version = "0.3", default-features = false, features = ["block2", "objc2-avf-audio", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognizer", "SFTranscription"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["block2", "UNUserNotificationCenter", "UNNotificationSettings", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNNotificationSound"] }
+
+[package.metadata.nsh.ios.infoPlist]
+NSCalendarsFullAccessUsageDescription = "毕方需要读取并经你确认后创建日历日程，帮你安排每日待办与会议。"
+NSCalendarsUsageDescription = "毕方需要读取并经你确认后创建日历日程，帮你安排每日待办与会议。"
+NSSpeechRecognitionUsageDescription = "毕方需要系统语音识别权限，帮你把语音实时转成文字填入对话输入框。"
+NSMicrophoneUsageDescription = "毕方需要使用麦克风接收你的语音输入，仅在你点击语音按钮时录音。"

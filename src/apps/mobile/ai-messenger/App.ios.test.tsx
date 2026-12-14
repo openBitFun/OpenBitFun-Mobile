@@ -36,20 +36,6 @@ async function selectMainTab(app: PreviewApp, name: "对话" | "此刻" | "我�
   await app.press("id:main-tab-bar", { position: { x, y } });
 }
 
-test("first launch opens the clean Welcome login screen with custom Relay toggle", async () => {
-  await runWithScreen("welcome", async app => {
-    await app.waitFor("id:welcome-sign-in");
-    await app.waitFor("id:welcome-skip-login");
-    expect(app.texts()).not.toContain("小林");
-    expect(app.texts()).not.toContain("陈工");
-    expect(app.texts()).not.toContain("公司 MacBook Pro");
-    await app.screenshot(".nsh/review/01-welcome.png");
-
-    await app.press("id:welcome-relay-toggle");
-    await app.waitFor("id:welcome-relay-url");
-  });
-}, 90_000);
-
 test("skipping login enters a zero-mock 3-tab X-style workspace (对话 / 此刻 / 我的)", async () => {
   await runWithScreen("tabs-clean", async app => {
     await app.waitFor("id:welcome-skip-login");
@@ -61,15 +47,10 @@ test("skipping login enters a zero-mock 3-tab X-style workspace (对话 / 此刻
     expect(app.texts()).not.toContain("公司 MacBook Pro");
     await app.screenshot(".nsh/review/02-chat-empty.png");
 
-    // Switch to 此刻 tab and check segmented sub-tabs
     await selectMainTab(app, "此刻");
-    await app.waitFor("text:待处理");
-    await app.waitFor("text:设备");
-    await app.waitFor("text:交付");
+    await app.waitFor("text:暂时没有待处理的事");
+    for (const category of ["动态", "设备", "交付"]) expect(app.shows("text:" + category)).toBe(false);
     await app.screenshot(".nsh/review/03-now-tab.png");
-
-    await app.press("text:交付");
-    await app.waitFor("text:本机提醒");
     expect(app.texts()).not.toContain("晨间设备与日程简报");
 
     // Switch to 我的 tab and inspect clean 5-row menu
@@ -94,12 +75,24 @@ test("model settings screen saves BYO key via bifang-native without echoing plai
     await app.waitFor("id:model-api-key");
     await app.type("id:model-api-key", "sk-test-secret-9876");
     await app.press("id:model-save-button");
-    await app.waitFor("text:已就绪");
+    await app.waitFor("text:已配置");
     expect(app.texts()).not.toContain("sk-test-secret-9876");
     await app.screenshot(".nsh/review/05-settings-model.png");
 
     await app.press("id:model-mode-managed");
-    await app.waitFor("text:官方托管");
+    await app.waitFor("id:model-managed-endpoint");
+    expect(app.enabled("id:model-test-button")).toBe(false);
+    await app.press("id:model-mode-byo");
+    await app.waitFor("id:model-api-key");
+    expect(app.enabled("id:model-test-button")).toBe(true);
+    await app.press("id:provider-anthropic");
+    await app.waitFor("text:claude-sonnet-4-5");
+    expect(app.enabled("id:model-test-button")).toBe(false);
+    expect(app.enabled("id:model-save-button")).toBe(false);
+    await app.press("label:返回");
+    await app.waitFor("id:me-open-login");
+    await app.press("id:me-open-login");
+    await app.waitFor("id:relay-sign-in");
   });
 }, 120_000);
 
@@ -118,7 +111,7 @@ test("account settings screen exposes real Relay sign-in and custom server setti
   });
 }, 120_000);
 
-test("the task form enables submission only while both fields have content", async () => {
+test("a goal alone can return to the composer without creating a task or sending", async () => {
   await runWithScreen("task-fields", async app => {
     await app.waitFor("id:welcome-skip-login");
     await app.press("id:welcome-skip-login");
@@ -126,11 +119,59 @@ test("the task form enables submission only while both fields have content", asy
     await app.press("id:chat-new-task");
     await app.waitFor("id:task-create");
     expect(app.enabled("id:task-create")).toBe(false);
-    await app.type("id:task-title", "Weekly recap");
-    expect(app.enabled("id:task-create")).toBe(false);
-    await app.type("id:task-objective", "Summarize the notes");
-    await app.waitUntil(() => app.enabled("id:task-create"));
-    await app.clear("id:task-title");
-    await app.waitUntil(() => !app.enabled("id:task-create"));
+    expect(app.shows("id:task-title")).toBe(false);
+    const goal = "接着昨天的发布检查，列出还需要我决定的事";
+    await app.paste("id:task-objective", { text: goal });
+    await app.waitUntil(() => app.enabled("id:goal-prepare"));
+    await app.screenshot(".nsh/review/goal-form-after.png");
+    await app.press("id:goal-prepare");
+    await app.waitFor("id:chat-message-input");
+    expect(app.value("id:chat-message-input")).toBe(goal);
+    expect(app.shows("text:本机草稿")).toBe(false);
+    expect(app.shows("id:configure-model-from-chat")).toBe(false);
   });
 }, 90_000);
+
+test("model setup preserves the unsent chat draft and clears the setup warning", async () => {
+  await runWithScreen("model-draft", async app => {
+    const draft = "Keep this draft";
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
+    await app.waitFor("id:chat-message-input");
+    // A typed final word can still be marked by the simulator keyboard.
+    await app.paste("id:chat-message-input", { text: draft });
+    expect(app.enabled("label:发给毕方")).toBe(true);
+    await app.press("label:发给毕方");
+    await app.waitFor("id:configure-model-from-chat");
+    expect(app.value("id:chat-message-input")).toBe(draft);
+    expect(app.shows("id:empty-configure-model")).toBe(true);
+    await app.press("id:configure-model-from-chat");
+    await app.waitFor("id:model-api-key");
+    expect(app.shows("id:model-base-url")).toBe(false);
+    await app.press("id:model-advanced-toggle");
+    await app.waitFor("id:model-base-url");
+    await app.type("id:model-api-key", "sk-test-local-draft");
+    await app.press("id:model-save-button");
+    await app.waitFor("text:今天想聊点什么？");
+    expect(app.value("id:chat-message-input")).toBe(draft);
+    expect(app.texts().some(text => text.includes("尚未配置模型"))).toBe(false);
+  });
+}, 120_000);
+
+test("an untitled goal saves once without repeating the objective", async () => {
+  await runWithScreen("untitled-goal", async app => {
+    await app.waitFor("id:welcome-skip-login");
+    await app.press("id:welcome-skip-login");
+    await app.waitFor("id:chat-new-task");
+    await app.press("id:chat-new-task");
+    await app.waitFor("id:task-objective");
+    const goal = "整理本周讨论里还没解决的问题";
+    await app.paste("id:task-objective", { text: goal });
+    await app.press("id:task-create");
+    await app.waitFor("text:本机草稿");
+    expect(app.texts().filter(t => t === goal).length).toBe(1);
+    await app.press("id:task-prepare");
+    await app.waitFor("id:chat-message-input");
+    expect(app.value("id:chat-message-input")).toBe(goal);
+  });
+}, 60000);

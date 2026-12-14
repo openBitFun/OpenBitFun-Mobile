@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  initialState, reduce, resolveDraftRecipient, taskById, proposalById, latestMessages, taskRunHistory,
+  initialState, withoutChatRecords, reduce, resolveDraftRecipient, taskById, proposalById, latestMessages, taskRunHistory,
   conversationById, sessionById, deviceById
 } from "./model.ts";
 import { createDemoState } from "../fixtures/demo.ts";
@@ -365,11 +365,20 @@ test("live IM threads deduplicate offline outbox messages by clientMsgId and pub
     type: "publish_genui_card",
     conversationId: "primary",
     cardId: "g-1",
-    payloadJson: JSON.stringify({ schemaVersion: 1, title: "概览", fallbackText: "概览", blocks: [{ type: "callout", tone: "accent", text: "ok" }] }),
+    payloadJson: JSON.stringify({ schemaVersion: 1, title: "概览", fallbackText: "概览", blocks: [
+      { type: "checklist", items: [{ id: "setup", label: "配置", checked: false }] }
+    ] }),
     fallbackText: "概览",
     now: 2000
   });
   assert.equal(latestMessages(state, "primary").at(-1)?.kind, "genui");
+  state = reduce(state, {
+    type: "set_genui_checklist_item",
+    cardId: "g-1",
+    itemId: "setup",
+    checked: true,
+  });
+  assert.deepEqual(latestMessages(state, "primary").at(-1)?.genUiCard?.checklistState, { setup: true });
 });
 
 test("draft recipients require a unique live contact and a complete name or login", () => {
@@ -383,4 +392,259 @@ test("draft recipients require a unique live contact and a complete name or logi
   const legacy = { ...state.conversations.find(c => c.id === "dm-a")!, peerLogin: undefined };
   assert.equal(resolveDraftRecipient([legacy], "lin.team")?.id, "dm-a");
   assert.equal(resolveDraftRecipient([{ ...legacy, isLiveIm: false }], "lin.team"), undefined);
+});
+
+test("a late send receipt links only the original request and never revives a failed stream", () => {
+  const start = { type: "stream_start", conversationId: "primary", messageId: "reply", turnId: "turn", now: 2 } as const;
+  const send = { type: "send_message", conversationId: "primary", authorId: "user", text: "first", now: 1 } as const;
+  let state = reduce(initialState(), send);
+  const requestId = state.messages.at(-1)!.id;
+  state = reduce(state, start);
+  state = reduce(state, { type: "stream_text_delta", messageId: "reply", delta: "partial" });
+  state = reduce(state, { type: "stream_finish", messageId: "reply", status: "failed", text: "" });
+  state = reduce(state, { ...send, text: "second", now: 3 });
+  state = reduce(state, { ...start, requestId, model: "test-model" });
+  const reply = state.messages.find(m => m.id === "reply")!;
+  assert.equal(reply.sourceMessageId, requestId);
+  assert.equal(reply.requestModel, "test-model");
+  assert.equal(reply.text, "partial");
+  assert.equal(reply.replyFailure, "failed");
+  assert.equal(reply.streaming, false);
+  assert.equal(reduce(state, { type: "stream_text_delta", messageId: "reply", delta: "late" }), state);
+  assert.equal(reduce(state, start), state);
+  assert.equal(reduce(state, { ...start, requestId: state.messages.at(-1)!.id }), state);
+});
+
+test("unknown outcomes remain distinct from start failures and cannot borrow another topic's request", () => {
+  let state = reduce(initialState(), { type: "send_message", conversationId: "primary", authorId: "user", text: "check", now: 1 });
+  const requestId = state.messages.at(-1)!.id;
+  const failure = { type: "request_start_failed", conversationId: "primary", requestId, model: "example" } as const;
+  state = reduce(state, { type: "create_topic", id: "another", title: "another", now: 2 });
+  assert.equal(reduce(state, { ...failure, conversationId: "another" }), state);
+  const failed = reduce(state, failure);
+  assert.equal(failed.messages.at(-1)?.replyFailure, "start");
+  assert.equal(failed.messages.length, state.messages.length);
+  state = reduce(state, { type: "stream_start", conversationId: "another", messageId: "reply", turnId: "turn", requestId, now: 3 });
+  state = reduce(state, { type: "stream_finish", messageId: "reply", status: "unknown", text: "" });
+  assert.equal(state.messages.at(-1)?.sourceMessageId, undefined);
+  assert.equal(state.messages.at(-1)?.replyFailure, "unknown");
+});
+
+test("unread totals cover history without losing later arrivals or cross-device reads", () => {
+  const snapshot = { type: "upsert_live_im_thread" as const, threadId: "inbox", peerUserId: "peer",
+    peerDisplayName: "小林", peerLogin: "lin", unreadCount: 1, lastServerSeq: 3 };
+  let state = reduce(initialState(), snapshot);
+  const count = () => conversationById(state, "inbox")?.unreadCount;
+  function receive(seq: number) {
+    state = reduce(state, { type: "receive_live_im_message", threadId: "inbox", messageId: "im-" + seq,
+      clientMsgId: "client-" + seq, seq, authorId: "peer", body: "消息", createdAt: seq,
+      deliveryStatus: "delivered", isMine: false });
+  }
+  receive(3);
+  receive(1);
+  assert.equal(count(), 1);
+  receive(5);
+  receive(4);
+  receive(4);
+  assert.equal(count(), 3);
+  state = reduce(state, snapshot);
+  assert.equal(count(), 3);
+  state = reduce(state, { ...snapshot, lastServerSeq: 5, unreadCount: 0 });
+  assert.equal(count(), 0);
+  receive(6);
+  assert.equal(count(), 1);
+  state = reduce(state, { type: "mark_read", conversationId: "inbox" });
+  receive(2);
+  assert.equal(count(), 0);
+});
+
+test("stale unread snapshots cannot reopen a read conversation", () => {
+  const snapshot = { type: "upsert_live_im_thread" as const, threadId: "inbox", peerUserId: "peer",
+    peerDisplayName: "小林", peerLogin: "lin", unreadCount: 2, lastServerSeq: 4 };
+  let state = reduce(initialState(), snapshot);
+  state = reduce(state, { type: "mark_read", conversationId: "inbox" });
+  state = reduce(state, snapshot);
+  assert.equal(conversationById(state, "inbox")?.unreadCount, 0);
+  state = reduce(state, { ...snapshot, lastServerSeq: 5, unreadCount: 1 });
+  assert.equal(conversationById(state, "inbox")?.unreadCount, 1);
+});
+
+test("a complete native list reconciles stale confirmed rows and preserves legacy memories", () => {
+  const base = { ...initialState(), memories: [] };
+  const local = { type: "add_memory", scope: "偏好", text: "简短", source: "手动添加", conversationId: null } as const;
+  const legacy = reduce(base, { ...local, id: "legacy" });
+  const saved = reduce(legacy, { ...local, id: "saved", nativeConfirmed: true });
+  const restored = JSON.parse(JSON.stringify(saved));
+  const empty = reduce(restored, { type: "sync_memories", memories: [] });
+  assert.deepEqual(empty.memories.map(item => item.id), ["legacy"]);
+  const listed = reduce(restored, { type: "sync_memories", memories: legacy.memories });
+  assert.deepEqual(listed.memories.map(item => item.id), ["legacy"]);
+  assert.deepEqual(reduce(listed, { type: "sync_memories", memories: [] }).memories, []);
+});
+
+test("stale local states cannot downgrade a delivered direct message", () => {
+  const state = reduce(initialState(), { type: "upsert_live_im_thread", threadId: "lin",
+    peerUserId: "lin", peerLogin: "lin", peerDisplayName: "小林", unreadCount: 0, lastServerSeq: 0 });
+  const receipt = { type: "receive_live_im_message", threadId: "lin", messageId: "server", seq: 4,
+    clientMsgId: "stable", body: "周五见", deliveryStatus: "delivered", authorId: "user", isMine: true, createdAt: 10 } as const;
+  const delivered = reduce(state, receipt);
+  for (const deliveryStatus of ["queued_offline", "failed"] as const) {
+    assert.equal(reduce(delivered, { ...receipt, messageId: "local", seq: 0, deliveryStatus }), delivered);
+  }
+  assert.equal(reduce(delivered, { ...receipt, seq: 3 }), delivered);
+  assert.equal(reduce(delivered, { ...receipt, seq: 5, isMine: false, authorId: "lin" }), delivered);
+});
+
+test("clearing the local conversation view preserves memory, connection state and message identity sequence", () => {
+  const state = reduce(initialState(), { type: "send_message", authorId: "user", conversationId: "primary", text: "今天的计划", now: 50 });
+  const next = withoutChatRecords(state);
+  assert.equal(next.messages.length, 0);
+  assert.equal(next.tasks.length, 0);
+  assert.equal(next.conversations.length, 1);
+  assert.deepEqual(next.memories, state.memories);
+  assert.deepEqual(next.devices, state.devices);
+  assert.deepEqual(next.runtime, state.runtime);
+  assert.equal(next.sequence, state.sequence);
+});
+
+test("pausing a computer removes its titles without inventing a task interruption or presence change", () => {
+  const state = createConnectedTask();
+  const paused = reduce(state, { type: "device_access_saved", deviceId: "macbook-pro", enabled: false });
+  assert.equal(deviceById(paused, "macbook-pro")?.awarenessEnabled, false);
+  assert.equal(paused.runtime, state.runtime);
+  assert.equal(paused.tasks, state.tasks);
+  assert.ok(paused.remoteSessions.length < state.remoteSessions.length);
+  assert.deepEqual(paused.remoteSessions, state.remoteSessions.filter(s => s.deviceId !== "macbook-pro"));
+  const stale = reduce(paused, { type: "sync_remote_devices", devices: paused.devices, sessions: state.remoteSessions, now: 500 });
+  assert.deepEqual(stale.remoteSessions, paused.remoteSessions);
+  const resumed = reduce(paused, { type: "device_access_saved", deviceId: "macbook-pro", enabled: true });
+  assert.deepEqual(resumed.remoteSessions, paused.remoteSessions);
+});
+
+test("memory items can be edited in place including scope and conversation visibility", () => {
+  const base = reduce({ ...initialState(), memories: [] }, {
+    type: "add_memory",
+    id: "mem-topic",
+    scope: "偏好",
+    text: "回复尽量简短",
+    source: "专题 · 提议",
+    conversationId: "topic-a",
+    nativeConfirmed: true,
+  });
+  const edited = reduce(base, {
+    type: "update_memory",
+    id: "mem-topic",
+    scope: "工作",
+    text: "所有汇报先给结论",
+    conversationId: "",
+  });
+  const item = edited.memories.find(m => m.id === "mem-topic");
+  assert.equal(item?.scope, "工作");
+  assert.equal(item?.text, "所有汇报先给结论");
+  assert.equal(item?.conversationId, "");
+});
+
+test("memory search references attach cleanly and deduplicate on the active assistant reply", () => {
+  let state = reduce(initialState(), {
+    type: "stream_start",
+    conversationId: "primary",
+    turnId: "turn-1",
+    messageId: "msg-reply-1",
+    now: 100,
+  });
+  state = reduce(state, {
+    type: "attach_memory_references",
+    conversationId: "primary",
+    memories: [{ id: "m1", scope: "偏好", text: "喜欢简洁结论" }],
+  });
+  state = reduce(state, {
+    type: "attach_memory_references",
+    conversationId: "primary",
+    memories: [
+      { id: "m1", scope: "偏好", text: "喜欢简洁结论" },
+      { id: "m2", scope: "工作", text: "正在推进移动版" },
+    ],
+  });
+  const reply = state.messages.find(m => m.id === "msg-reply-1");
+  assert.deepEqual(reply?.referencedMemories?.map(m => m.id), ["m1", "m2"]);
+});
+
+test("user messages accept attachment-only payloads without dropping metadata", () => {
+  const next = reduce(initialState(), {
+    type: "send_message",
+    conversationId: "primary",
+    authorId: "user",
+    text: "",
+    attachments: [{ id: "att-1", kind: "link", name: "example.com", preview: "https://example.com" }],
+    now: 200,
+  });
+  const msg = latestMessages(next, "primary").at(-1);
+  assert.equal(msg?.text, "");
+  assert.equal(msg?.attachments?.[0]?.name, "example.com");
+});
+
+test("auto-saved memories persist globally by default and attach an undoable note to the active reply", () => {
+  let state = reduce({ ...initialState(), memories: [] }, {
+    type: "create_topic",
+    id: "topic-work",
+    title: "工作专题",
+    now: 50,
+  });
+  state = reduce(state, {
+    type: "stream_start",
+    conversationId: "topic-work",
+    turnId: "turn-save",
+    messageId: "msg-save-reply",
+    now: 100,
+  });
+  state = reduce(state, {
+    type: "record_saved_memory",
+    conversationId: "topic-work",
+    id: "mem-auto-1",
+    scope: "偏好",
+    text: "汇报先一句话说结论",
+    source: "专题 · 自动记住",
+    scopedToConversation: false,
+  });
+  assert.equal(state.memories.length, 1);
+  assert.equal(state.memories[0]?.conversationId, "");
+  assert.equal(state.memories[0]?.nativeConfirmed, true);
+  const reply = state.messages.find(m => m.id === "msg-save-reply");
+  assert.equal(reply?.savedMemories?.[0]?.id, "mem-auto-1");
+  const undone = reduce(state, { type: "forget_memory", memoryId: "mem-auto-1" });
+  assert.equal(undone.memories.length, 0);
+});
+
+test("rename_topic and delete_topic only affect topic conversations and keep memories intact", () => {
+  let state = reduce(initialState(), {
+    type: "create_topic",
+    id: "topic-sprint",
+    title: "发版冲刺",
+    now: 50,
+  });
+  state = reduce(state, {
+    type: "send_message",
+    conversationId: "topic-sprint",
+    authorId: "user",
+    text: "整理回归清单",
+    now: 60,
+  });
+  state = reduce(state, {
+    type: "add_memory",
+    id: "mem-global",
+    conversationId: null,
+    scope: "偏好",
+    text: "周报精简输出",
+    source: "手动添加",
+  });
+  const renamed = reduce(state, { type: "rename_topic", id: "topic-sprint", title: "v2.1 发布冲刺" });
+  assert.equal(renamed.conversations.find(c => c.id === "topic-sprint")?.title, "v2.1 发布冲刺");
+  // Primary and direct conversations cannot be renamed or deleted via topic actions.
+  assert.equal(reduce(renamed, { type: "rename_topic", id: "primary", title: "别的" }), renamed);
+  assert.equal(reduce(renamed, { type: "delete_topic", id: "primary" }), renamed);
+
+  const deleted = reduce(renamed, { type: "delete_topic", id: "topic-sprint" });
+  assert.equal(deleted.conversations.some(c => c.id === "topic-sprint"), false);
+  assert.equal(deleted.messages.some(m => m.conversationId === "topic-sprint"), false);
+  assert.equal(deleted.memories.some(m => m.id === "mem-global"), true);
 });

@@ -51,10 +51,25 @@ export interface RemoteSession {
   linkedTaskId?: string;
 }
 export interface MemoryItem {
+  nativeConfirmed?: boolean;
   id: string;
   scope: "偏好" | "工作" | "边界" | "备忘";
   text: string;
   source: string;
+  conversationId?: string;
+}
+export interface ReferencedMemory {
+  id: string;
+  scope: MemoryItem["scope"];
+  text: string;
+  source: string;
+}
+export interface AttachmentRef {
+  id: string;
+  name: string;
+  kind: "file" | "link" | "image";
+  size?: number;
+  preview?: string;
 }
 export interface RoutineItem {
   id: string;
@@ -72,6 +87,14 @@ export interface SpaceItem {
   linkedTaskId?: string;
   linkedArtifactId?: string;
 }
+export interface SavedMemoryNote {
+  id: string;
+  scope: MemoryItem["scope"];
+  text: string;
+  source: string;
+  conversationId?: string;
+  updated?: boolean;
+}
 export interface MemoryProposal {
   id: string;
   scope: MemoryItem["scope"];
@@ -85,6 +108,7 @@ export interface OutboundDraftSuggestion {
   note?: string;
 }
 export interface LiveApprovalRequest {
+  toolCallId?: string;
   approvalId: string;
   turnId: string;
   toolName: string;
@@ -94,6 +118,8 @@ export interface LiveApprovalRequest {
   operation: string;
   purpose: string;
   argumentsPreview: string;
+  hostDecision?: boolean;
+  workLabel?: string;
   expiresAt: number;
   status: "pending" | "approved" | "denied" | "expired" | "cancelled";
   reason?: string;
@@ -102,6 +128,7 @@ export interface GenUICardRef {
   cardId: string;
   payloadJson: string;
   fallbackText: string;
+  checklistState?: Record<string, boolean>;
 }
 export interface Message {
   id: string;
@@ -118,6 +145,9 @@ export interface Message {
   sessionId?: string;
   turnId?: string;
   streaming?: boolean;
+  discussionOnly?: boolean;
+  replyFailure?: "start" | "failed" | "unknown";
+  requestModel?: string;
   toolNote?: string;
   error?: string;
   deliveryStatus?: "delivered" | "queued_offline" | "failed";
@@ -127,6 +157,9 @@ export interface Message {
   outboundDraft?: OutboundDraftSuggestion;
   liveApproval?: LiveApprovalRequest;
   genUiCard?: GenUICardRef;
+  referencedMemories?: ReferencedMemory[];
+  savedMemories?: SavedMemoryNote[];
+  attachments?: AttachmentRef[];
   kind:
     | "text" | "proposal" | "task" | "artifact" | "system"
     | "work_summary" | "memory_proposal" | "outbound_draft" | "live_approval" | "genui";
@@ -144,6 +177,7 @@ export interface Conversation {
   peerUserId?: string;
   peerLogin?: string;
   lastServerSeq?: number;
+  unreadCoveredThrough?: number;
 }
 export interface ProposalApprovalTemplate {
   resource: string;
@@ -193,6 +227,7 @@ export interface Approval {
   decidedAt?: number;
 }
 export interface Task {
+  discussionOnly?: boolean;
   id: string;
   conversationId: string;
   title: string;
@@ -208,6 +243,7 @@ export interface Task {
   approvalId?: string;
   artifactId?: string;
   instructionIds: string[];
+  archivedAt?: number;
   createdAt: number;
   updatedAt: number;
 }

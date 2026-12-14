@@ -34,6 +34,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub const SECRET_RELAY_TOKEN: &str = "relay_account_token";
@@ -93,6 +94,7 @@ pub struct RemoteManager {
     mesh: Mutex<Option<Arc<DeviceNetwork>>>,
     mesh_ids: Mutex<HashSet<String>>,
     directory_update: Mutex<()>,
+    reads: Mutex<HashMap<String, CancellationToken>>,
     im_handler: Option<Arc<ImManager>>,
 }
 
@@ -119,6 +121,7 @@ impl RemoteManager {
             mesh: Mutex::new(None),
             mesh_ids: Mutex::default(),
             directory_update: Mutex::new(()),
+            reads: Mutex::default(),
             im_handler: None,
         })
     }
@@ -146,6 +149,9 @@ impl RemoteManager {
         if let Some(live) = self.live.lock().await.take() { let _ = live.shutdown.send(()); }
         self.mesh_ids.lock().await.clear();
         self.cached_devices.lock().await.clear();
+        for (_, read) in self.reads.lock().await.drain() {
+            read.cancel();
+        }
 
         self.stream_cursors.lock().await.clear();
         self.peer_keys.lock().await.clear();
@@ -580,10 +586,32 @@ impl RemoteManager {
         self: &Arc<Self>,
         device_id: &str,
         enabled: bool,
-    ) -> Result<Vec<PublicConnectedDevice>> {
-        self.store
-            .set_device_awareness(device_id, enabled, now_ms())?;
-        self.refresh_devices().await
+    ) -> Result<()> {
+        // Saving a local boundary must never wait for a directory or host request.
+        let mut devices = self.cached_devices.lock().await;
+        let mut reads = self.reads.lock().await;
+        self.store.set_device_awareness(device_id, enabled, now_ms())?;
+        if let Some(device) = devices.iter_mut().find(|d| d.id == device_id) {
+            device.awareness_enabled = enabled;
+        }
+        if !enabled {
+            if let Some(read) = reads.remove(device_id) {
+                read.cancel();
+            }
+        }
+        Ok(())
+    }
+
+    async fn begin_read(&self, device_id: &str) -> Result<CancellationToken> {
+        let mut reads = self.reads.lock().await;
+        self.check_access(device_id)?;
+        Ok(reads.entry(device_id.to_owned()).or_default().clone())
+    }
+
+    fn check_access(&self, device_id: &str) -> Result<()> {
+        let map = self.store.list_device_awareness()?;
+        anyhow::ensure!(map.get(device_id) != Some(&false), "已暂停访问这台电脑");
+        Ok(())
     }
 
     pub async fn list_cached_devices(&self) -> Vec<PublicConnectedDevice> {
@@ -600,11 +628,20 @@ impl RemoteManager {
         } else {
             devices.iter().filter(|d| d.online && d.compatible && d.awareness_enabled).collect()
         };
-        let mut sessions = Vec::new();
+        // A pause invalidates the whole read, even after a quick resume or while
+        // another computer in the same lookup is still responding.
+        let mut batches = Vec::new();
         for device in targets {
-            sessions.extend(self.fetch_sessions_for_device(&device.id).await?);
+            let access = self.begin_read(&device.id).await?;
+            let rows = tokio::select! {
+                biased;
+                _ = access.cancelled() => return Err(anyhow!("电脑访问已中断")),
+                result = self.fetch_sessions_for_device(&device.id) => result?,
+            };
+            batches.push((access, rows));
         }
-        Ok(sessions)
+        anyhow::ensure!(batches.iter().all(|(access, _)| !access.is_cancelled()), "电脑访问已中断");
+        Ok(batches.into_iter().flat_map(|(_, rows)| rows).collect())
     }
 
     pub async fn device_display_name(&self, device_id: &str) -> String {
@@ -618,12 +655,8 @@ impl RemoteManager {
 
     /// Hard backend check before dispatching any delegated remote action or approving one.
     pub async fn check_device_eligible_for_action(&self, device_id: &str) -> Result<()> {
-        if let Ok(map) = self.store.list_device_awareness() {
-            if map.get(device_id) == Some(&false) {
-                return Err(anyhow!("目标设备已暂停毕方感知，已拒绝执行"));
-            }
-        }
         let devices = self.cached_devices.lock().await;
+        self.check_access(device_id)?;
         if let Some(dev) = devices.iter().find(|d| d.id == device_id) {
             if !dev.online {
                 return Err(anyhow!("目标设备「{}」当前离线，无法执行远端操作", dev.name));
@@ -651,19 +684,21 @@ impl RemoteManager {
         self: &Arc<Self>,
         device_id: &str,
     ) -> Result<Vec<SavedWorkspaceSummary>> {
+        let access = self.begin_read(device_id).await?;
         self.check_device_eligible_for_action(device_id).await?;
         let adapter = ManagerTransportAdapter(Arc::clone(self));
         let transport: &dyn RemoteHostTransport = match &self.override_transport {
             Some(mock) => mock.as_ref(),
             None => &adapter,
         };
-        let reply = transport
-            .invoke_device_command(
-                device_id,
-                build_list_workspaces_command(),
-                Duration::from_secs(15),
-            )
-            .await?;
+        let reply = tokio::select! {
+            biased;
+            _ = access.cancelled() => return Err(anyhow!("电脑访问已中断")),
+            reply = transport.invoke_device_command(
+                device_id, build_list_workspaces_command(), Duration::from_secs(15),
+            ) => reply?,
+        };
+        anyhow::ensure!(!access.is_cancelled(), "电脑访问已中断");
         let ok_reply = validate_rpc_reply(&reply)?;
         Ok(parse_workspaces_response(&ok_reply))
     }
@@ -797,6 +832,8 @@ impl RemoteManager {
             self.events.push(NativeEvent::DeviceListUnavailable {});
             e
         })?;
+        let mesh_ids = self.mesh_ids.lock().await.clone();
+        let mut cached = self.cached_devices.lock().await;
         let awareness_map = self.store.list_device_awareness()?;
 
         let host_entries: Vec<RelayDeviceEntry> = entries
@@ -812,14 +849,12 @@ impl RemoteManager {
                 .get(&entry.device_id)
                 .copied()
                 .unwrap_or(true);
-            let mesh = if self.mesh_ids.lock().await.contains(&entry.device_id) { status.as_ref() } else { None };
+            let mesh = if mesh_ids.contains(&entry.device_id) { status.as_ref() } else { None };
             let routed = mesh.is_some_and(|m| m.peer(&entry.device_id).is_some());
             let online = if mesh.is_some() { routed || entry.online == Some(true) } else { entry.is_online() };
             let mesh_unavailable = mesh.is_some_and(|m| !routed && m.state != openbitfun_link::MeshState::Running);
             let compatible = entry.is_compatible();
-            let summary = if !awareness_enabled {
-                "已暂停毕方感知".to_string()
-            } else if mesh_unavailable {
+            let summary = if mesh_unavailable {
                 "手机暂未连上设备网络，电脑状态待确认".to_string()
             } else if !online {
                 "设备当前离线".to_string()
@@ -828,7 +863,7 @@ impl RemoteManager {
             } else if mesh.is_some() && !routed {
                 "暂时无法连接这台电脑".to_string()
             } else {
-                "可按需查看会话".to_string()
+                String::new()
             };
 
             public_devices.push(PublicConnectedDevice {
@@ -845,7 +880,7 @@ impl RemoteManager {
 
         }
 
-        *self.cached_devices.lock().await = public_devices.clone();
+        *cached = public_devices.clone();
 
 
         self.events.push(NativeEvent::DevicesUpdated {
@@ -856,7 +891,7 @@ impl RemoteManager {
         Ok(public_devices)
     }
 
-    pub async fn fetch_sessions_for_device(
+    async fn fetch_sessions_for_device(
         self: &Arc<Self>,
         device_id: &str,
     ) -> std::result::Result<Vec<ProjectedRemoteSession>, HostStreamError> {
@@ -883,14 +918,22 @@ impl RemoteManager {
         device_id: &str,
         session_id: &str,
     ) -> std::result::Result<SessionDigest, HostStreamError> {
-        // Respect user's per-device awareness toggle before touching the host.
-        if let Ok(map) = self.store.list_device_awareness() {
-            if map.get(device_id) == Some(&false) {
-                return Err(HostStreamError::Other(
-                    "用户已关闭该设备的毕方感知开关".to_string(),
-                ));
-            }
-        }
+        let access = self.begin_read(device_id).await.map_err(|e| HostStreamError::Other(e.to_string()))?;
+        let interrupted = || HostStreamError::Other("电脑访问已中断".into());
+        let digest = tokio::select! {
+            biased;
+            _ = access.cancelled() => return Err(interrupted()),
+            result = self.fetch_digest(device_id, session_id) => result?,
+        };
+        if access.is_cancelled() { return Err(interrupted()); }
+        Ok(digest)
+    }
+
+    async fn fetch_digest(
+        self: &Arc<Self>,
+        device_id: &str,
+        session_id: &str,
+    ) -> std::result::Result<SessionDigest, HostStreamError> {
         if self.mesh_ids.lock().await.contains(device_id) {
             let mesh = self.network().await.map_err(|e| HostStreamError::Other(e.to_string()))?.ok_or_else(|| HostStreamError::Other(REAUTHORIZE.into()))?;
             let reply = mesh.invoke(device_id, serde_json::json!({"cmd":"get_session_messages","session_id":session_id,"limit":8}), Duration::from_secs(20))
@@ -936,12 +979,14 @@ impl RemoteManager {
     ) -> Result<Value> {
         if self.mesh_ids.lock().await.contains(device_id) {
             let mesh = self.network().await?.ok_or_else(|| anyhow!(REAUTHORIZE))?;
+            self.check_access(device_id)?;
             return mesh.invoke(device_id, command, timeout).await;
         }
         let rpc = self.ensure_connected().await?;
         let key = self.peer_message_key(device_id, false).await?;
         let plaintext = serde_json::to_string(&command)?;
         let (enc_data, enc_nonce) = encrypt_to_base64(&key, &plaintext)?;
+        self.check_access(device_id)?;
         let (resp_data, resp_nonce) = rpc
             .call_encrypted(device_id, &enc_data, &enc_nonce, timeout)
             .await?;

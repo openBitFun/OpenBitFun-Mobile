@@ -47,6 +47,14 @@ pub fn build_send_message_command(
     }))
 }
 
+pub fn host_decision(decision: &str) -> Result<bool> {
+    match decision.trim() {
+        "approve" | "confirm" => Ok(true),
+        "deny" | "reject" => Ok(false),
+        _ => bail!("无法识别电脑权限决定"),
+    }
+}
+
 pub fn build_decide_tool_command(
     session_id: &str,
     tool_id: &str,
@@ -60,14 +68,14 @@ pub fn build_decide_tool_command(
     ensure!(!session_id.is_empty(), "session_id 不能为空");
     ensure!(!tool_id.is_empty(), "tool_id 不能为空");
     ensure!(!request_id.is_empty(), "_request_id 不能为空");
-    match decision.trim() {
-        "approve" | "confirm" => Ok(json!({
+    match host_decision(decision)? {
+        true => Ok(json!({
             "cmd": "confirm_tool",
             "session_id": session_id,
             "tool_id": tool_id,
             "_request_id": request_id,
         })),
-        "deny" | "reject" => {
+        false => {
             let mut body = json!({
                 "cmd": "deny_tool",
                 "session_id": session_id,
@@ -79,7 +87,6 @@ pub fn build_decide_tool_command(
             }
             Ok(body)
         }
-        other => bail!("不支持的远端审批决策：{other}（仅支持 approve 或 deny）"),
     }
 }
 

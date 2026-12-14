@@ -1,36 +1,38 @@
-import { Image, Scroll, View } from "nsh";
+import { Scroll, View } from "nsh";
 import { appState } from "../store";
 import { navigation, openChat } from "../navigation";
-import { ART } from "../assets";
+import { deliveryInfo, deliveryTime } from "../domain/delivery";
+import { RichText } from "../components/RichText";
 import { PageHeader, Copy, Action } from "../ui";
 
 export function ArtifactScreen(p: { id: string }) {
-  const artifact = () => appState().artifacts.find(item => item.id === p.id);
-  if (!artifact()) return <View class="flex-1 bg-background"><PageHeader title="交付物不可用" back={() => navigation.pop()}/></View>;
-  const item = artifact()!;
+  const item = () => appState().artifacts.find(a => a.id === p.id);
+  const info = () => item() ? deliveryInfo(appState(), item()!) : undefined;
+  function resume() {
+    const source = info()?.source;
+    if (source) openChat(source.id);
+  }
   return <View class="flex-1 bg-background">
-    <PageHeader title="交付物" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" contentClass="gap-4 pb-10">
-      <Image src={ART.coverBrief} style={{ width: "100%", height: 180, objectFit: "cover" }}/>
-      <View class="gap-4 px-5">
-        <View class="gap-1">
-          <View class="self-start rounded-full bg-accent px-2.5 py-1"><Copy size={11} bold class="text-accent-foreground">任务交付 · 修订版 {item.revision}</Copy></View>
-          <Copy bold size={24}>{item.title}</Copy>
+    <PageHeader title={info()?.kind ?? "交付物不可用"} back={() => navigation.pop()}
+      action={info()?.source ? <Action testID="delivery-resume" title="继续对话" onPress={resume}/> : undefined}/>
+    {item() ? <Scroll testID="delivery-body" class="flex-1" contentClass="px-4 pt-3 pb-16 gap-5">
+      <View class="rounded-3xl border border-border bg-card p-5 gap-2.5">
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="rounded-full bg-accent px-2.5 py-0.5">
+            <Copy size={12} bold class="text-accent-foreground">
+              {info()?.kind}{item()!.revision > 1 ? ` · 第 ${item()!.revision} 版` : ""}
+            </Copy>
+          </View>
+          {item()!.createdAt ? <Copy size={12} muted>{deliveryTime(item()!.createdAt)}</Copy> : null}
         </View>
-        <View class="h-px bg-border"/>
-        {item.body.split("\n\n").map(block => {
-          const lines = block.split("\n");
-          const heading = lines[0].startsWith("#") ? lines[0].replace(/^#+\s*/, "") : undefined;
-          const body = heading ? lines.slice(1).join("\n") : block;
-          return <View class="gap-2">
-            {heading ? <Copy bold size={17}>{heading}</Copy> : null}
-            <Copy>{body}</Copy>
-          </View>;
-        })}
-        <View class="pt-2">
-          <Action title="回到对话" variant="primary" onPress={() => openChat(item.conversationId)}/>
-        </View>
+        <Copy bold size={22}>{item()!.title}</Copy>
+        <Copy size={13} muted>{info()?.source ? `来自「${info()?.source?.title}」` : "原对话不可用"}</Copy>
       </View>
-    </Scroll>
+      <View class="px-1">
+        {item()!.body.trim()
+          ? <RichText text={item()!.body} skipLeadingTitle={item()!.title} bodySize={16}/>
+          : <Copy muted>{info()?.summary || "这份交付暂时没有正文。"}</Copy>}
+      </View>
+    </Scroll> : null}
   </View>;
 }

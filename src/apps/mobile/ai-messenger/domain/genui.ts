@@ -78,7 +78,7 @@ function parseTone(v: unknown): GenUITone {
   return "default";
 }
 
-function validateBlock(raw: unknown, depth: number, counter: { total: number }): GenUIBlock | string {
+function validateBlock(raw: unknown, depth: number, counter: { total: number; checks: Set<string>; actions: Set<string> }): GenUIBlock | string {
   if (depth > MAX_GENUI_DEPTH) return "超出组件树最大嵌套深度限制";
   if (!isRecord(raw)) return "组件节点格式非法";
   counter.total += 1;
@@ -125,6 +125,8 @@ function validateBlock(raw: unknown, depth: number, counter: { total: number }):
         if (!id || !label || typeof item.checked !== "boolean") {
           return "checklist 项缺少 id/label/checked";
         }
+        if (counter.checks.has(id)) return "清单项标识重复";
+        counter.checks.add(id);
         const detail = typeof item.detail === "string" && item.detail.trim() ? item.detail.trim().slice(0, 200) : undefined;
         items.push({ id, label, checked: item.checked, detail });
       }
@@ -162,6 +164,8 @@ function validateBlock(raw: unknown, depth: number, counter: { total: number }):
         if (!id || !label || typeof intent !== "string" || !ALLOWED_INTENTS.has(intent as GenUIActionIntent)) {
           return "action_bar 包含未在白名单内的动作意图";
         }
+        if (counter.actions.has(id)) return "操作标识重复";
+        counter.actions.add(id);
         const payload: Record<string, string> = {};
         if (isRecord(act.payload)) {
           for (const [k, v] of Object.entries(act.payload)) {
@@ -209,7 +213,7 @@ export function validateGenUIPayload(rawJson: string, outerFallback?: string): G
   if (!title || !Array.isArray(parsed.blocks) || !parsed.blocks.length) {
     return { ok: false, reason: "GenUI 缺少 title 或 blocks", fallbackText };
   }
-  const counter = { total: 0 };
+  const counter = { total: 0, checks: new Set<string>(), actions: new Set<string>() };
   const blocks: GenUIBlock[] = [];
   for (const b of parsed.blocks) {
     const res = validateBlock(b, 1, counter);
@@ -228,4 +232,9 @@ export function validateGenUIPayload(rawJson: string, outerFallback?: string): G
       blocks,
     },
   };
+}
+
+export function checklistItems(blocks: GenUIBlock[]): GenUIChecklistItem[] {
+  return blocks.flatMap(block => block.type === "section" ? checklistItems(block.children)
+    : block.type === "checklist" ? block.items : []);
 }

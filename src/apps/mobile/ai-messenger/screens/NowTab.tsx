@@ -1,11 +1,17 @@
-import { DeviceSessions } from "../components/DeviceSessions";
+import { recoveryTitle, needsDecision } from "../domain/recovery";
+import { MemoryRow } from "../components/MemoryRow";
+import { DeliveryPreview } from "../components/DeliveryPreview";
+import { BifangSprite } from "../components/BifangCompanion";
+import { Button } from "nsh/base";
 import { LocalReminders } from "../components/LocalReminders";
-import { Scroll, signal, View } from "nsh";
-import { isAvailable } from "nsh/mobile";
-import { authState, deviceListStatus, dispatch, hapticSelection, refreshAccountDevices } from "../store";
-import { navigation } from "../navigation";
-import { conversationById } from "../domain/model";
-import { Copy, SegmentedControl } from "../ui";
+import { CalendarEvents } from "../components/CalendarEvents";
+import { computed, Scroll, signal, View } from "nsh";
+import { chatDrafts, hapticSelection, recoveryItems, removeChatReadingPosition, saveChatReadingPosition } from "../store";
+import { ApprovalCard } from "../components/ApprovalCard";
+import { turnGoal, currentWork, type pendingApprovals } from "../domain/attention";
+import { navigation, openChat } from "../navigation";
+import { conversationById, deviceById } from "../domain/model";
+import { ControlIcon, Copy } from "../ui";
 import { TaskCard } from "../components/TaskCard";
 import type { State, TaskStatus } from "../domain/types";
 
@@ -14,129 +20,218 @@ const TASK_PRIORITY: Record<TaskStatus, number> = {
   draft: 6, completed: 7, cancelled: 8
 };
 
-type NowSegment = "待处理" | "设备" | "交付";
-const NOW_SEGMENTS: readonly NowSegment[] = ["待处理", "设备", "交付"];
-
-export function NowTab(p: { state: State }) {
-  const segment = signal<NowSegment>("待处理");
-  const refreshing = signal(false);
-
-  const activeTasks = () => p.state.tasks
-    .filter(task => !["completed", "cancelled"].includes(task.status))
+export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingApprovals>; clock?: number; topInset?: number; bottomInset?: number }) {
+  const expanded = signal(false);
+  const showSaved = signal(false);
+  const reminders = signal(false);
+  const reminderCount = signal(0);
+  const calendar = signal(false);
+  const calendarCount = signal(0);
+  const drafts = computed(() => p.state.tasks
+    .filter(task => task.archivedAt === undefined && !["completed", "cancelled"].includes(task.status))
     .slice()
-    .sort((a, b) => TASK_PRIORITY[a.status] - TASK_PRIORITY[b.status] || b.updatedAt - a.updatedAt);
+    .sort((a, b) => TASK_PRIORITY[a.status] - TASK_PRIORITY[b.status] || b.updatedAt - a.updatedAt));
+  const interrupted = computed(() => recoveryItems().filter(item =>
+    p.state.conversations.some(c => c.id === item.conversationId && c.kind !== "direct")));
   const memos = () => p.state.memories.filter(item => item.scope === "备忘");
-  const artifacts = () => p.state.artifacts.slice().sort((a, b) => b.createdAt - a.createdAt);
+  const artifacts = computed(() => p.state.artifacts.slice().sort((a, b) => b.createdAt - a.createdAt));
+  const progress = computed(() => currentWork(p.state, p.approvals));
+  const onlineComputers = () => p.state.devices.filter(d => d.online && !d.presenceUnknown && d.awarenessEnabled !== false).length;
+  const activeRemoteSessions = computed(() => p.state.remoteSessions.filter(s => {
+    if (s.status !== "running" && s.status !== "awaiting_approval") return false;
+    const device = deviceById(p.state, s.deviceId);
+    return !!device?.online && !device.presenceUnknown && device.awarenessEnabled !== false;
+  }));
+  const quiet = () => !interrupted().length && !artifacts().length && !p.approvals.length &&
+    !progress().length && !activeRemoteSessions().length && !reminders() && !calendar();
+  const savedCount = () => drafts().length + memos().length;
+  const overviewSignals = computed(() => {
+    const items: Array<{ label: string; count: number; highlight?: boolean }> = [];
+    if (p.approvals.length > 0) items.push({ label: "待确认", count: p.approvals.length, highlight: true });
+    if (activeRemoteSessions().length > 0) items.push({ label: "电脑进行中", count: activeRemoteSessions().length, highlight: true });
+    if (calendarCount() > 0) items.push({ label: "近期日程", count: calendarCount() });
+    if (reminderCount() > 0) items.push({ label: "待提醒", count: reminderCount() });
+    if (onlineComputers() > 0) items.push({ label: "电脑在线", count: onlineComputers() });
+    return items;
+  });
 
-  async function refreshDevices() {
-    if (refreshing()) return;
-    refreshing.set(true);
-    try {
-      await refreshAccountDevices();
-    } catch {
-      // The shared status presents the retry action in this tab.
-    } finally {
-      refreshing.set(false);
+  function draftTodayBrief() {
+    hapticSelection();
+    const parts = overviewSignals().map(item => `${item.count} 项${item.label}`);
+    const prompt = parts.length
+      ? `结合我现在这几项情况（${parts.join("、")}），帮我梳理今天最优先要处理的事。`
+      : "帮我梳理今天最优先要处理的事。";
+    const current = chatDrafts().primary ?? "";
+    if (current !== prompt && !current.endsWith("\n\n" + prompt)) {
+      chatDrafts.set({ ...chatDrafts(), primary: current ? current + "\n\n" + prompt : prompt });
     }
+    openChat("primary");
   }
 
-  return <View class="flex-1 bg-background">
-    <View class="bg-background">
-      <View class="px-4 pt-3 pb-2 flex-row items-center justify-between">
-        <Copy bold size={22}>此刻</Copy>
-        {segment() === "设备" && authState().signedIn ? <View role="button" focusable disabled={refreshing()}
-          onPress={() => void refreshDevices()} class="rounded-full bg-secondary px-3 py-1.5 disabled:opacity-45">
-          <Copy size={12} bold>{refreshing() ? "刷新中…" : "刷新"}</Copy>
+  // A source link targets a particular message even when history has an older bookmark.
+  function openMessage(thread: string, messageId: string) {
+    const ids = conversationById(p.state, thread)?.messageIds;
+    const lastId = ids?.at(-1);
+    if (lastId && lastId !== messageId && ids?.includes(messageId)) {
+      saveChatReadingPosition(thread, { firstId: messageId, offset: 0, lastId });
+    } else {
+      removeChatReadingPosition(thread);
+    }
+    openChat(thread);
+  }
+
+  return <Scroll testID="now-body" class="flex-1 bg-background" contentClass="gap-4"
+    contentStyle={{ paddingTop: (p.topInset ?? 0) + 12, paddingBottom: (p.bottomInset ?? 0) + 28 }}>
+    {!quiet() && overviewSignals().length ? <View class="px-4">
+      <View testID="now-today-overview" class="rounded-2xl border border-border bg-card px-4 py-3.5 gap-2.5">
+        <View class="flex-row items-center justify-between gap-2">
+          <Copy size={13} bold muted>今日概览</Copy>
+          <Button testID="now-brief-today" onPress={() => draftTodayBrief()}
+            class="min-h-8 justify-center active:opacity-60">
+            <Copy size={12} bold class="text-obf-link">梳理今日重点 ›</Copy>
+          </Button>
+        </View>
+        <View class="flex-row flex-wrap gap-2">
+          {overviewSignals().map(sig => <View class={`rounded-full px-3 py-1 flex-row items-center gap-1.5 ${sig.highlight ? "bg-accent" : "bg-secondary"}`}>
+            <Copy size={13} bold class={sig.highlight ? "text-accent-foreground" : ""}>{sig.count}</Copy>
+            <Copy size={12} muted={!sig.highlight} class={sig.highlight ? "text-accent-foreground" : ""}>{sig.label}</Copy>
+          </View>)}
+        </View>
+      </View>
+    </View> : null}
+
+    {p.approvals.length ? <View class="px-4 gap-3">
+      {p.approvals.map(message =>
+        <ApprovalCard request={message.liveApproval} clock={p.clock ?? Date.now()}
+          goal={turnGoal(p.state, message.conversationId, message.liveApproval.turnId)}
+          source={conversationById(p.state, message.conversationId)?.title ?? "毕方"}
+          onSource={() => openMessage(message.conversationId, message.id)}/>
+      )}
+    </View> : null}
+
+    {interrupted().length ? <View class="px-4 gap-2.5">
+      {interrupted().map(item =>
+        <View role="button" focusable testID={"now-recover-" + item.turnId}
+          class="rounded-2xl border border-border bg-card px-4 py-3.5 flex-row items-center gap-3 active:bg-secondary"
+          onPress={() => {
+            removeChatReadingPosition(item.conversationId);
+            openChat(item.conversationId);
+          }}>
+          <View class={`h-9 w-9 shrink-0 rounded-xl items-center justify-center ${needsDecision(item) ? "bg-obf-warning" : "bg-accent"}`}>
+            <ControlIcon name={needsDecision(item) ? "alert" : "now"} size={18} tone={needsDecision(item) ? "warning" : "accent"}/>
+          </View>
+          <View class="min-w-0 flex-1 gap-1">
+            <Copy size={12} bold class={needsDecision(item) ? "text-obf-warning-ink" : "text-obf-link"}>
+              {needsDecision(item) ? "需要核对" : "可以继续"} · {conversationById(p.state, item.conversationId)?.title}
+            </Copy>
+            <Copy bold size={16} lines={2}>{turnGoal(p.state, item.conversationId, item.turnId) || recoveryTitle(item)}</Copy>
+            {turnGoal(p.state, item.conversationId, item.turnId) ? <Copy size={13} muted>{recoveryTitle(item)}</Copy> : null}
+          </View>
+          <ControlIcon name="chevron" size={16} tone="muted"/>
+        </View>)}
+    </View> : null}
+
+    {progress().length ? <View class="px-4 gap-2.5">
+      {progress().map(item => <Button testID={"now-progress-" + item.id}
+        class="rounded-2xl border border-border bg-card px-4 py-3.5 gap-2 active:bg-secondary"
+        onPress={() => openMessage(item.thread, item.id)}>
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center gap-2 rounded-full bg-accent px-2.5 py-0.5">
+            <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
+            <Copy size={12} bold class="text-accent-foreground">{item.activity}</Copy>
+          </View>
+          <ControlIcon name="chevron" size={16} tone="muted"/>
+        </View>
+        <Copy size={16} bold lines={2}>{item.goal}</Copy>
+        <Copy size={12} muted>{item.source}</Copy>
+      </Button>)}
+    </View> : null}
+
+    {activeRemoteSessions().length ? <View class="px-4 gap-2">
+      <View class="px-1 flex-row items-center gap-2">
+        <ControlIcon name="laptop" size={16} tone="link"/>
+        <Copy size={16} bold>电脑上正在进行</Copy>
+      </View>
+      <View class="gap-2.5">
+        {activeRemoteSessions().map(sess => {
+          const awaiting = sess.status === "awaiting_approval";
+          const deviceName = deviceById(p.state, sess.deviceId)?.name ?? "电脑";
+          return <Button testID={"now-remote-" + sess.id}
+            onPress={() => { hapticSelection(); navigation.push({ name: "session", id: sess.id }); }}
+            class="rounded-2xl border border-border bg-card px-4 py-3.5 gap-2 active:bg-secondary">
+            <View class="flex-row items-center justify-between gap-2">
+              <View class={`flex-row items-center gap-1.5 rounded-full px-2.5 py-0.5 ${awaiting ? "bg-obf-warning" : "bg-accent"}`}>
+                <View class={`h-1.5 w-1.5 rounded-full ${awaiting ? "bg-obf-warning-ink" : "bg-obf-success"}`}/>
+                <Copy size={12} bold class={awaiting ? "text-obf-warning-ink" : "text-accent-foreground"}>
+                  {awaiting ? "等待电脑确认" : "运行中"}
+                </Copy>
+              </View>
+              <ControlIcon name="chevron" size={16} tone="muted"/>
+            </View>
+            <Copy size={16} bold lines={2}>{sess.title}</Copy>
+            {sess.headline ? <Copy size={13} muted lines={2}>{sess.headline}</Copy> : null}
+            <Copy size={12} muted lines={1}>
+              {deviceName}{sess.workspaceName ? " · " + sess.workspaceName : ""}{sess.recentSteps.length ? ` · ${sess.recentSteps.length} 条进展` : ""}{sess.updatedLabel ? " · " + sess.updatedLabel : ""}
+            </Copy>
+          </Button>;
+        })}
+      </View>
+    </View> : null}
+
+    <LocalReminders onVisible={visible => reminders.set(visible)} onCount={count => reminderCount.set(count)}/>
+    <CalendarEvents onVisible={visible => calendar.set(visible)} onCount={count => calendarCount.set(count)}/>
+
+    {artifacts().length ? <View class="px-4 gap-2.5">
+      <View class="px-1 min-h-10 flex-row items-center justify-between">
+        <Copy size={16} bold>最近交付</Copy>
+        {artifacts().length > 2 ? <Button expanded={expanded()} onPress={() => expanded.set(!expanded())}
+          class="min-h-11 min-w-11 justify-center items-end active:opacity-60">
+          <Copy size={13} bold class="text-obf-link">{expanded() ? "收起" : "查看全部"}</Copy>
+        </Button> : null}
+      </View>
+      <View class="gap-2.5">
+        {(expanded() ? artifacts() : artifacts().slice(0, 2)).map(item => <DeliveryPreview state={p.state} item={item}/>)}
+      </View>
+    </View> : null}
+
+    {quiet() ? <View class="px-4 pt-6">
+      <View class="rounded-3xl border border-border bg-card px-6 py-8 items-center gap-3.5">
+        <BifangSprite mood="idle" size={72} interactive/>
+        <View class="items-center gap-1.5">
+          <Copy bold size={19}>暂时没有待处理的事</Copy>
+          <Copy size={14} muted class="text-center">有结果或需要你决定时，我会在这里告诉你。</Copy>
+        </View>
+        {onlineComputers() > 0 || p.state.memories.length > 0 ? <View class="flex-row flex-wrap justify-center gap-2 pt-0.5">
+          {onlineComputers() > 0 ? <View class="rounded-full bg-secondary px-3 py-1 flex-row items-center gap-1.5">
+            <View class="h-1.5 w-1.5 rounded-full bg-obf-success"/>
+            <Copy size={12} muted>{onlineComputers()} 台电脑在线</Copy>
+          </View> : null}
+          {p.state.memories.length > 0 ? <View class="rounded-full bg-secondary px-3 py-1">
+            <Copy size={12} muted>已记住 {p.state.memories.length} 条偏好</Copy>
+          </View> : null}
+        </View> : null}
+        <Button class="min-h-11 rounded-full bg-primary px-6 justify-center mt-1 active:opacity-80" onPress={() => openChat("primary")}>
+          <Copy size={14} bold class="text-primary-foreground">和毕方聊聊</Copy>
+        </Button>
+      </View>
+    </View> : null}
+
+    {savedCount() ? <View class="px-4">
+      <View class="rounded-2xl border border-border bg-card overflow-hidden">
+        <Button testID="now-saved" expanded={showSaved()} onPress={() => showSaved.set(!showSaved())}
+          class="px-4 min-h-12 flex-row items-center justify-between active:bg-secondary">
+          <View class="flex-row items-center gap-2">
+            <ControlIcon name="memory" size={16} tone="muted"/>
+            <Copy size={14} bold muted>留待继续 · {savedCount()}</Copy>
+          </View>
+          <Copy size={13} bold class="text-obf-link">{showSaved() ? "收起" : "展开"}</Copy>
+        </Button>
+        {showSaved() ? <View>
+          {drafts().map(task => <TaskCard compact state={p.state} task={task}
+            onPress={() => navigation.push({ name: "task", id: task.id })}/>)}
+          {memos().map(note => <MemoryRow item={note} inNow/>)}
         </View> : null}
       </View>
-      <View class="mx-4 mb-2">
-        <SegmentedControl options={NOW_SEGMENTS} value={segment()} onChange={next => { hapticSelection(); segment.set(next); }}/>
-      </View>
-    </View>
-
-    <Scroll class="flex-1" contentClass={isAvailable ? "pb-24" : "pb-10"}>
-      {segment() === "待处理" ? <View>
-        {activeTasks().length ? <View class="p-4 gap-3 border-b border-border">
-          <Copy size={13} bold muted>进行中的委托</Copy>
-          {activeTasks().map(task =>
-            <TaskCard state={p.state} task={task} onPress={() => navigation.push({ name: "task", id: task.id })}/>
-          )}
-        </View> : null}
-
-        {!memos().length && !activeTasks().length ? <View class="px-6 py-20 items-center gap-1.5">
-          <Copy bold size={16}>暂时没有待处理的事</Copy>
-          <Copy size={13} muted class="text-center">需要确认的电脑操作、进行中的任务和备忘会出现在这里。</Copy>
-        </View> : memos().length ? <View class="pt-4">
-          <View class="px-4 pb-2 flex-row items-center justify-between">
-            <Copy size={13} bold muted>我的备忘</Copy>
-            <Copy size={12} muted>{memos().length} 条</Copy>
-          </View>
-          {memos().map(note =>
-            <View class="px-4 py-3.5 border-t border-border flex-row items-start justify-between gap-3">
-              <View class="min-w-0 flex-1 gap-0.5">
-                <Copy size={14}>{note.text}</Copy>
-                <Copy size={12} muted>{note.source}</Copy>
-              </View>
-              <View role="button" focusable onPress={() => dispatch({ type: "forget_memory", memoryId: note.id })}
-                class="min-h-9 justify-center px-2">
-                <Copy size={12} class="text-obf-link">删除</Copy>
-              </View>
-            </View>)}
-        </View> : null}
-      </View> : null}
-
-      {segment() === "设备" ? <View>
-        {authState().signedIn && p.state.devices.length > 0 && deviceListStatus() === "failed"
-          ? <View class="px-4 py-2"><Copy size={13} muted>刷新失败，以下是上次同步的电脑。</Copy></View> : null}
-        {(!authState().signedIn || authState().requiresDeviceAuthorization) ? <View class="px-6 py-20 items-center gap-3">
-          <Copy bold size={16}>{authState().requiresDeviceAuthorization ? "重新授权以查看电脑" : "连接你的电脑"}</Copy>
-          <Copy size={13} muted class="text-center">在电脑上登录同一账号，就能在这里查看工作进展。</Copy>
-          <View role="button" focusable onPress={() => navigation.push({ name: "settings_account" })}
-            class="h-11 items-center justify-center rounded-[14px] bg-primary px-6 mt-1 active:opacity-85">
-            <Copy size={14} bold class="text-primary-foreground">{authState().requiresDeviceAuthorization ? "前往账号与电脑" : "登录账号"}</Copy>
-          </View>
-        </View> : !p.state.devices.length ? <View class="px-6 py-20 items-center gap-1.5">
-          <Copy bold size={16}>{deviceListStatus() === "failed" ? "暂时无法读取电脑列表" : deviceListStatus() === "loading" ? "正在查找电脑…" : "还没有关联的电脑"}</Copy>
-          {deviceListStatus() !== "loading" ? <Copy size={13} muted class="text-center">{deviceListStatus() === "failed" ? "请点右上角刷新，再试一次。" : "在桌面端或 CLI 登录同一账号后，点刷新查看。"}</Copy> : null}
-        </View> : <View>
-          {p.state.devices.map(dev => {
-            return <View class="border-b border-border">
-              <View class="px-4 py-3.5 flex-row items-center justify-between gap-2">
-                <View class="min-w-0 flex-1 gap-0.5">
-                  <Copy bold size={15}>{dev.name}</Copy>
-                  <Copy size={12} muted>{dev.platform} · {dev.summary}</Copy>
-                </View>
-                <View class={`rounded-full px-2.5 py-1 ${dev.online ? "bg-accent" : "bg-secondary"}`}>
-                  <Copy size={11} bold class={dev.online ? "text-accent-foreground" : "text-muted-foreground"}>
-                    {dev.presenceUnknown ? "状态待确认" : dev.online ? "● 在线" : "○ 离线"}
-                  </Copy>
-                </View>
-              </View>
-              {dev.online && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id}/> : null}
-            </View>;
-          })}
-        </View>}
-      </View> : null}
-
-      {segment() === "交付" ? <View>
-        {!artifacts().length && !p.state.spaces.length ? <View class="px-6 py-16 items-center gap-1.5 border-b border-border">
-          <Copy bold size={16}>还没有交付结果</Copy>
-          <Copy size={13} muted class="text-center">任务完成后整理的简报与清单会保存在这里。</Copy>
-        </View> : <View>
-          {artifacts().map(artifact =>
-            <View role="button" focusable onPress={() => navigation.push({ name: "artifact", id: artifact.id })}
-              class="px-4 py-3.5 border-b border-border flex-row items-center justify-between gap-3 active:bg-secondary">
-              <View class="min-w-0 flex-1 gap-0.5">
-                <Copy size={11} bold class="text-obf-link">交付物 · 修订版 {artifact.revision}</Copy>
-                <Copy bold size={15}>{artifact.title}</Copy>
-                <Copy size={12} muted>来自「{conversationById(p.state, artifact.conversationId)?.title ?? "毕方"}」</Copy>
-              </View>
-              <Copy size={15} muted>›</Copy>
-            </View>)}
-        </View>}
-
-        <LocalReminders/>
-      </View> : null}
-    </Scroll>
-  </View>;
+    </View> : null}
+  </Scroll>;
 }

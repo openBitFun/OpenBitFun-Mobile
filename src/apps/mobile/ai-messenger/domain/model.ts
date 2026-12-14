@@ -1,9 +1,10 @@
 import type {
-  Activity, Agent, Approval, ConnectedDevice, Conversation, ExecutionTarget,
-  MemoryItem, Message, ProposalApprovalTemplate, RemoteSession, RoutineItem,
+  Activity, Agent, Approval, AttachmentRef, ConnectedDevice, Conversation, ExecutionTarget,
+  MemoryItem, Message, ProposalApprovalTemplate, ReferencedMemory, RemoteSession, RoutineItem,
   Run, SpaceItem, State, Task, TaskInstruction, TaskProposal, TaskStatus
 } from "./types.ts";
 
+import { actionable } from "./attention.ts";
 import { outingContact, reduceOuting, type OutingAction } from "./outings.ts";
 
 import {
@@ -15,8 +16,10 @@ export type Action =
   | OutingAction
   | { type: "consult_work"; text?: string; sourceMessageId?: string; conversationId?: string; now: number }
   | { type: "send_work_reply"; summaryId: string; body: string; expectedSuggestion: string; threadRevision: number; now: number }
-  | { type: "send_message"; conversationId: string; authorId: string; text: string; now: number }
+  | { type: "send_message"; discussionOnly?: boolean; conversationId: string; authorId: string; text: string; attachments?: AttachmentRef[]; now: number }
   | { type: "create_topic"; id: string; title: string; now: number }
+  | { type: "rename_topic"; id: string; title: string }
+  | { type: "delete_topic"; id: string }
   | { type: "propose_task"; id: string; conversationId: string; title: string; objective: string;
       suggestedTarget: ExecutionTarget; deviceId?: string; sessionId?: string;
       approval?: ProposalApprovalTemplate; now: number }
@@ -25,6 +28,10 @@ export type Action =
   | { type: "dismiss_proposal"; proposalId: string; now: number }
   | { type: "delegate_session_to_bifang"; sessionId: string; instruction: string; taskId: string;
       runId: string; approvalId: string; requiresApproval: boolean; now: number }
+  | { type: "save_message_draft"; conversationId: string; messageId: string; now: number }
+  | { type: "save_task_draft"; id: string; conversationId: string; title: string; objective: string;
+      deviceId?: string; proposalId?: string; now: number }
+  | { type: "archive_task_draft"; taskId: string; archived: boolean; now: number }
   | { type: "delegate_task"; id: string; runId: string; approvalId: string; conversationId: string; title: string;
       objective: string; target: ExecutionTarget; deviceId?: string; sessionId?: string;
       approval?: { resource: string; operation: "read" | "write" | "execute"; purpose: string; expiresAt: number }; now: number }
@@ -39,22 +46,28 @@ export type Action =
   | { type: "set_connected_online"; online: boolean; now: number }
   | { type: "toggle_routine"; routineId: string }
   | { type: "forget_memory"; memoryId: string }
-  | { type: "add_memory"; conversationId: string | null; id: string; scope: MemoryItem["scope"]; text: string; source: string }
+  | { type: "add_memory"; nativeConfirmed?: boolean; conversationId: string | null; id: string; scope: MemoryItem["scope"]; text: string; source: string }
+  | { type: "update_memory"; nativeConfirmed?: boolean; id: string; scope: MemoryItem["scope"]; text: string; conversationId?: string }
+  | { type: "attach_memory_references"; conversationId: string; memories: ReferencedMemory[] }
+  | { type: "record_saved_memory"; conversationId: string; id: string; scope: MemoryItem["scope"]; text: string; source: string; scopedToConversation: boolean; updated?: boolean }
   | { type: "complete"; taskId: string; artifactId: string; title: string; body: string; messageId: string; now: number }
   | { type: "mark_read"; conversationId: string }
-  | { type: "stream_start"; conversationId: string; turnId: string; messageId: string; now: number }
+  | { type: "stream_start"; conversationId: string; turnId: string; messageId: string; now: number; requestId?: string; model?: string }
+  | { type: "request_start_failed"; conversationId: string; requestId: string; model: string }
   | { type: "stream_text_delta"; messageId: string; delta: string }
   | { type: "stream_tool_note"; messageId: string; note?: string }
-  | { type: "stream_finish"; messageId: string; status: "completed" | "cancelled" | "failed" | "unknown"; text: string; error?: string }
+  | { type: "stream_finish"; messageId: string; status: "completed" | "cancelled" | "failed" | "unknown"; text: string }
   | { type: "propose_memory"; conversationId: string; proposalId: string; scope: MemoryItem["scope"]; text: string; source: string; now: number }
-  | { type: "decide_memory_proposal"; messageId: string; decision: "accept" | "dismiss" }
+  | { type: "decide_memory_proposal"; nativeConfirmed?: boolean; messageId: string; decision: "accept" | "dismiss" }
   | { type: "sync_memories"; memories: MemoryItem[] }
   | { type: "publish_space_artifact"; conversationId: string; artifactId: string; spaceId: string; title: string; kind: SpaceItem["kind"]; summary: string; body: string; metric: string; now: number }
   | { type: "suggest_outbound_draft"; conversationId: string; recipient: string; body: string; note?: string; now: number }
   | { type: "clear_stale_streaming" }
+  | { type: "device_access_saved"; deviceId: string; enabled: boolean }
   | { type: "sync_remote_devices"; devices: ConnectedDevice[]; sessions: RemoteSession[]; now: number }
   | {
       type: "live_approval_requested";
+      toolCallId?: string;
       conversationId: string;
       approvalId: string;
       turnId: string;
@@ -65,6 +78,8 @@ export type Action =
       operation: string;
       purpose: string;
       argumentsPreview: string;
+      hostDecision?: boolean;
+      workLabel?: string;
       expiresAt: number;
       now: number;
     }
@@ -82,6 +97,7 @@ export type Action =
       fallbackText: string;
       now: number;
     }
+  | { type: "set_genui_checklist_item"; cardId: string; itemId: string; checked: boolean }
   | {
       type: "upsert_live_im_thread";
       threadId: string;
@@ -128,7 +144,7 @@ function postMessage(
   text: string,
   now: number,
   kind: Message["kind"],
-  refs: Pick<Message, "proposalId" | "taskId" | "artifactId" | "sessionId" | "outingId" | "sourceMessageId" | "replyToId"> = {},
+  refs: Pick<Message, "discussionOnly" | "attachments" | "proposalId" | "taskId" | "artifactId" | "sessionId" | "outingId" | "sourceMessageId" | "replyToId"> = {},
   unread = true,
   messageId?: string
 ): State {
@@ -201,12 +217,17 @@ function createConnectedApproval(state: State, task: Task, approvalId: string,
   return recordActivity(next, updatedTask, "approval_required", `等待授权：${detail.resource}`, now);
 }
 
-function sendText(state: State, conversationId: string, authorId: string, body: string, now: number, outingId?: string): State {
+function sendText(state: State, conversationId: string, authorId: string, body: string, now: number, outingId?: string, discussionOnly?: boolean, attachments?: AttachmentRef[]): State {
   const text = body.trim();
   const conversation = findConversation(state, conversationId);
-  if (!text || !conversation) return state;
+  if ((!text && !attachments?.length) || !conversation) return state;
   if (conversation.kind === "direct" && !conversation.participantIds.includes(authorId)) return state;
-  return postMessage(state, conversationId, authorId, text, now, "text", outingId ? { outingId } : {}, authorId !== "user");
+  const refs: Pick<Message, "outingId" | "discussionOnly" | "attachments"> = {
+    ...(outingId ? { outingId } : {}),
+    ...(discussionOnly ? { discussionOnly } : {}),
+    ...(attachments?.length ? { attachments } : {}),
+  };
+  return postMessage(state, conversationId, authorId, text, now, "text", refs, authorId !== "user");
 }
 
 // Add the new example to a first launch or a persisted pre-example snapshot.
@@ -259,10 +280,13 @@ export function reduce(state: State, action: Action): State {
     case "close_outing":
       return reduceOuting(state, action, sendText);
     case "send_message":
-      return sendText(state, action.conversationId, action.authorId, action.text, action.now);
+      return sendText(state, action.conversationId, action.authorId, action.text, action.now, undefined, action.discussionOnly, action.attachments);
     case "mark_read":
       return { ...state, conversations: state.conversations.map(item =>
-        item.id === action.conversationId ? { ...item, unreadCount: 0 } : item) };
+        item.id === action.conversationId ? {
+          ...item, unreadCount: 0,
+          ...(item.isLiveIm ? { unreadCoveredThrough: item.lastServerSeq } : {}),
+        } : item) };
     case "create_topic": {
       const title = action.title.trim();
       if (!action.id.trim() || !title || state.conversations.some(item => item.id === action.id)) return state;
@@ -271,6 +295,37 @@ export function reduce(state: State, action: Action): State {
         participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0
       };
       return { ...state, sequence: nextSequence(state), conversations: [...state.conversations, conversation] };
+    }
+    case "rename_topic": {
+      const target = findConversation(state, action.id);
+      const title = action.title.trim();
+      if (!target || target.kind !== "topic" || !title || target.title === title) return state;
+      return {
+        ...state,
+        conversations: state.conversations.map(item =>
+          item.id === target.id ? { ...item, title, revision: item.revision + 1 } : item),
+      };
+    }
+    case "delete_topic": {
+      const target = findConversation(state, action.id);
+      if (!target || target.kind !== "topic") return state;
+      const removedTaskIds = new Set(state.tasks.filter(t => t.conversationId === target.id).map(t => t.id));
+      const removedArtifactIds = new Set(state.artifacts.filter(a => a.conversationId === target.id).map(a => a.id));
+      return {
+        ...state,
+        conversations: state.conversations.filter(c => c.id !== target.id),
+        messages: state.messages.filter(m => m.conversationId !== target.id),
+        proposals: state.proposals.filter(p => p.conversationId !== target.id),
+        tasks: state.tasks.filter(t => t.conversationId !== target.id),
+        runs: state.runs.filter(r => !removedTaskIds.has(r.taskId)),
+        approvals: state.approvals.filter(a => !removedTaskIds.has(a.taskId)),
+        instructions: state.instructions.filter(i => !removedTaskIds.has(i.taskId)),
+        activities: state.activities.filter(a => a.conversationId !== target.id),
+        artifacts: state.artifacts.filter(a => a.conversationId !== target.id),
+        spaces: state.spaces.filter(s =>
+          (!s.linkedTaskId || !removedTaskIds.has(s.linkedTaskId)) &&
+          (!s.linkedArtifactId || !removedArtifactIds.has(s.linkedArtifactId))),
+      };
     }
     case "propose_task": {
       const conversation = findConversation(state, action.conversationId);
@@ -285,7 +340,7 @@ export function reduce(state: State, action: Action): State {
       const next: State = { ...state, sequence: nextSequence(state), proposals: [proposal, ...state.proposals] };
       return postMessage(
         next, conversation.id, "bifang",
-        `我整理了一个任务提案「${proposal.title}」，确认目标和执行位置后我马上开始。`,
+        `我整理了一个任务提案「${proposal.title}」，可以先保存草稿，再到对话里补充要求。`,
         action.now, "proposal", { proposalId: proposal.id }, false
       );
     }
@@ -376,6 +431,59 @@ export function reduce(state: State, action: Action): State {
           s.id === session.id ? { ...s, linkedTaskId: action.taskId } : s)
       };
     }
+    case "save_message_draft": {
+      const thread = findConversation(state, action.conversationId);
+      const source = state.messages.find(m => m.id === action.messageId);
+      if (!thread || thread.kind === "direct" || !source || source.authorId !== "user" ||
+          source.kind !== "text" || source.conversationId !== thread.id || !thread.messageIds.includes(source.id) ||
+          source.taskId || !source.text.trim()) return state;
+      const id = "draft-from-" + source.id;
+      if (findTask(state, id)) return state;
+      const previous = findProposal(state, "proposal-from-" + source.id);
+      if (previous && previous.status !== "dismissed") return state;
+      const task: Task = {
+        id, conversationId: thread.id, title: source.text.trim(), objective: source.text.trim(),
+        ownerAgentId: "bifang", requestedTarget: "mobile", effectiveTarget: "mobile",
+        discussionOnly: source.discussionOnly, status: "draft", runIds: [], instructionIds: [],
+        createdAt: action.now, updatedAt: action.now,
+      };
+      return {
+        ...state, tasks: [task, ...state.tasks],
+        messages: state.messages.map(m => m === source ? { ...m, taskId: id } : m),
+      };
+    }
+    case "save_task_draft": {
+      const conversation = findConversation(state, action.conversationId);
+      const proposal = action.proposalId !== undefined ? findProposal(state, action.proposalId) : undefined;
+      if (!conversation || conversation.kind === "direct" || !action.id.trim() || findTask(state, action.id)) return state;
+      if (action.proposalId !== undefined && (!proposal || proposal.status !== "pending" ||
+          proposal.conversationId !== conversation.id)) return state;
+      const title = (proposal?.title ?? action.title).trim();
+      const objective = (proposal?.objective ?? action.objective).trim();
+      if (!title || !objective) return state;
+      const target = action.deviceId === undefined ? "mobile" : "connected";
+      if (target === "connected") {
+        const device = state.devices.find(item => item.id === action.deviceId);
+        if (!device?.online || device.presenceUnknown || device.awarenessEnabled === false ||
+            (proposal?.deviceId && proposal.deviceId !== device.id)) return state;
+      }
+      const task: Task = {
+        id: action.id, conversationId: conversation.id, title, objective, ownerAgentId: "bifang",
+        requestedTarget: target, effectiveTarget: target, deviceId: action.deviceId,
+        status: "draft", runIds: [], instructionIds: [], createdAt: action.now, updatedAt: action.now,
+      };
+      const next: State = { ...state, tasks: [task, ...state.tasks] };
+      if (proposal) {
+        return { ...next, proposals: state.proposals.map(item => item.id === proposal.id
+          ? { ...item, status: "accepted", taskId: task.id, decidedAt: action.now } : item) };
+      }
+      return postMessage(next, conversation.id, "user", "任务草稿 · " + title, action.now, "task", { taskId: task.id }, false);
+    }
+    case "archive_task_draft": {
+      const task = findTask(state, action.taskId);
+      if (!task || task.status !== "draft" || (task.archivedAt !== undefined) === action.archived) return state;
+      return updateTask(state, { ...task, archivedAt: action.archived ? action.now : undefined, updatedAt: action.now });
+    }
     case "delegate_task": {
       const conversation = findConversation(state, action.conversationId);
       if (!conversation || conversation.kind === "direct" || !action.id.trim() || !action.title.trim() || !action.objective.trim() ||
@@ -399,12 +507,14 @@ export function reduce(state: State, action: Action): State {
     }
     case "add_instruction": {
       const task = findTask(state, action.taskId);
-      if (!task || isTerminal(task.status) || !action.text.trim()) return state;
+      if (!task || isTerminal(task.status) || task.archivedAt !== undefined || !action.text.trim() ||
+          state.instructions.some(item => item.id === action.id)) return state;
       const instruction: TaskInstruction = { id: action.id, taskId: task.id, authorId: action.authorId, text: action.text.trim(), createdAt: action.now };
       const next = {
         ...state, sequence: nextSequence(state), instructions: [...state.instructions, instruction],
         tasks: state.tasks.map(item => item.id === task.id ? { ...item, instructionIds: [...item.instructionIds, instruction.id], updatedAt: action.now } : item)
       };
+      if (task.status === "draft") return next;
       return postMessage(next, task.conversationId, action.authorId, `补充要求已记录：${instruction.text}`, action.now, "system", { taskId: task.id }, false);
     }
     case "approve": {
@@ -586,7 +696,83 @@ export function reduce(state: State, action: Action): State {
       if (!text || state.memories.some(m => m.id === action.id)) return state;
       return {
         ...state,
-        memories: [{ id: action.id, scope: action.scope, text, source: action.source }, ...state.memories]
+        memories: [{ nativeConfirmed: action.nativeConfirmed, id: action.id, scope: action.scope, text, source: action.source, conversationId: action.conversationId ?? "" }, ...state.memories]
+      };
+    }
+    case "update_memory": {
+      const text = action.text.trim();
+      const target = state.memories.find(m => m.id === action.id);
+      if (!text || !target) return state;
+      return {
+        ...state,
+        memories: state.memories.map(m => m.id === action.id ? {
+          ...m,
+          scope: action.scope,
+          text,
+          conversationId: action.conversationId !== undefined ? action.conversationId : m.conversationId,
+          nativeConfirmed: action.nativeConfirmed ?? m.nativeConfirmed,
+        } : m),
+      };
+    }
+    case "attach_memory_references": {
+      if (!action.memories.length) return state;
+      const target = [...state.messages].reverse().find(m =>
+        m.conversationId === action.conversationId && m.authorId === "bifang" && m.kind === "text" && m.streaming);
+      if (!target) return state;
+      const existing = target.referencedMemories ?? [];
+      const merged = [...existing];
+      for (const item of action.memories) {
+        if (!merged.some(entry => entry.id === item.id)) merged.push(item);
+      }
+      if (merged.length === existing.length) return state;
+      return {
+        ...state,
+        messages: state.messages.map(m => m.id === target.id ? { ...m, referencedMemories: merged } : m),
+      };
+    }
+    case "record_saved_memory": {
+      const text = action.text.trim();
+      if (!text) return state;
+      const scopedConv = action.scopedToConversation ? action.conversationId : "";
+      const nextMemories = state.memories.some(m => m.id === action.id)
+        ? state.memories.map(m => m.id === action.id ? {
+            ...m,
+            scope: action.scope,
+            text,
+            source: action.source,
+            conversationId: scopedConv,
+            nativeConfirmed: true,
+          } : m)
+        : [{
+            id: action.id,
+            scope: action.scope,
+            text,
+            source: action.source,
+            conversationId: scopedConv,
+            nativeConfirmed: true,
+          }, ...state.memories];
+      const target = [...state.messages].reverse().find(m =>
+        m.conversationId === action.conversationId && m.authorId === "bifang" && m.kind === "text" && m.streaming);
+      const nextMessages = target ? state.messages.map(m => {
+        if (m.id !== target.id) return m;
+        const existing = m.savedMemories ?? [];
+        if (existing.some(entry => entry.id === action.id)) return m;
+        return {
+          ...m,
+          savedMemories: [...existing, {
+            id: action.id,
+            scope: action.scope,
+            text,
+            source: action.source,
+            ...(scopedConv ? { conversationId: scopedConv } : {}),
+            ...(action.updated ? { updated: true } : {}),
+          }],
+        };
+      }) : state.messages;
+      return {
+        ...state,
+        memories: nextMemories,
+        messages: nextMessages,
       };
     }
     case "complete": {
@@ -613,11 +799,29 @@ export function reduce(state: State, action: Action): State {
         { taskId: task.id, artifactId: artifact.id }, true, action.messageId);
       return recordActivity(next, updated, "artifact_ready", `交付物已返回「${findConversation(next, task.conversationId)?.title}」`, action.now);
     }
+    case "request_start_failed": {
+      const target = state.messages.find(item => item.id === action.requestId);
+      if (!target || target.conversationId !== action.conversationId || target.authorId !== "user" ||
+          findConversation(state, action.conversationId)?.kind === "direct") return state;
+      return { ...state, messages: state.messages.map(item => item === target
+        ? { ...item, replyFailure: "start", requestModel: action.model } : item) };
+    }
     case "stream_start": {
       const conversation = findConversation(state, action.conversationId);
       if (!conversation || conversation.kind === "direct") return state;
-      if (state.messages.some(item => item.id === action.messageId)) return state;
+      // The event and the send receipt may arrive in either order. Only the receipt
+      // identifies the original request. Never restart a settled reply.
+      const source = action.requestId && state.messages.find(item => item.id === action.requestId &&
+        item.conversationId === action.conversationId && item.authorId === "user" && item.kind === "text");
+      const link = source ? { sourceMessageId: source.id, requestModel: action.model } : {};
+      const existing = state.messages.find(item => item.id === action.messageId);
+      if (existing) {
+        if (!source || existing.sourceMessageId || existing.turnId !== action.turnId ||
+            existing.conversationId !== action.conversationId || existing.authorId !== "bifang") return state;
+        return { ...state, messages: state.messages.map(item => item === existing ? { ...item, ...link } : item) };
+      }
       const message: Message = {
+        ...link,
         id: action.messageId,
         conversationId: action.conversationId,
         authorId: "bifang",
@@ -641,7 +845,7 @@ export function reduce(state: State, action: Action): State {
     case "stream_text_delta": {
       if (!action.delta) return state;
       const target = state.messages.find(item => item.id === action.messageId);
-      if (!target) return state;
+      if (!target?.streaming) return state;
       return {
         ...state,
         messages: state.messages.map(item =>
@@ -653,7 +857,7 @@ export function reduce(state: State, action: Action): State {
     }
     case "stream_tool_note": {
       const target = state.messages.find(item => item.id === action.messageId);
-      if (!target) return state;
+      if (!target?.streaming) return state;
       return {
         ...state,
         messages: state.messages.map(item =>
@@ -663,7 +867,7 @@ export function reduce(state: State, action: Action): State {
     }
     case "stream_finish": {
       const target = state.messages.find(item => item.id === action.messageId);
-      if (!target) return state;
+      if (!target?.streaming) return state;
       const finalText = action.text || target.text || (action.status === "cancelled" ? "（已停止生成）" : "");
       return {
         ...state,
@@ -674,7 +878,8 @@ export function reduce(state: State, action: Action): State {
                 text: finalText,
                 streaming: false,
                 toolNote: undefined,
-                error: action.error,
+                replyFailure: action.status === "failed" || action.status === "unknown" ? action.status : undefined,
+                error: undefined,
               }
             : item
         ),
@@ -718,7 +923,7 @@ export function reduce(state: State, action: Action): State {
       if (!target || !prop || prop.status !== "pending") return state;
       const status = action.decision === "accept" ? "accepted" : "dismissed";
       const memories = action.decision === "accept" && !state.memories.some(m => m.id === prop.id)
-        ? [{ id: prop.id, scope: prop.scope, text: prop.text, source: prop.source }, ...state.memories]
+        ? [{ nativeConfirmed: action.nativeConfirmed, id: prop.id, scope: prop.scope, text: prop.text, source: prop.source }, ...state.memories]
         : state.memories;
       return {
         ...state,
@@ -732,9 +937,10 @@ export function reduce(state: State, action: Action): State {
     }
     case "sync_memories": {
       const byId = new Map<string, MemoryItem>();
-      for (const item of action.memories) byId.set(item.id, item);
+      for (const item of action.memories) byId.set(item.id, { ...item, nativeConfirmed: true });
       for (const item of state.memories) {
-        if (!byId.has(item.id)) byId.set(item.id, item);
+        // Only a confirmed native row can be removed by its absence in a full list.
+        if (item.nativeConfirmed !== true && !byId.has(item.id)) byId.set(item.id, item);
       }
       return { ...state, memories: Array.from(byId.values()) };
     }
@@ -806,17 +1012,28 @@ export function reduce(state: State, action: Action): State {
       };
     }
     case "clear_stale_streaming": {
-      if (!state.messages.some(item => item.streaming)) return state;
+      // A restored snapshot has no handle to the original native permission request.
+      if (!state.messages.some(item => item.streaming || item.liveApproval?.status === "pending")) return state;
       return {
         ...state,
-        messages: state.messages.map(item =>
-          item.streaming
+        messages: state.messages.map(item => {
+          if (item.liveApproval?.status === "pending") {
+            return { ...item, liveApproval: { ...item.liveApproval, status: "cancelled", reason: "应用已重启，请重新发起请求。" } };
+          }
+          return item.streaming
             ? { ...item, streaming: false, toolNote: undefined, error: item.error ?? "上次回复因应用重启中断" }
-            : item
-        ),
+            : item;
+        }),
       };
     }
+    case "device_access_saved":
+      return {
+        ...state,
+        devices: state.devices.map(d => d.id === action.deviceId ? { ...d, awarenessEnabled: action.enabled } : d),
+        remoteSessions: action.enabled ? state.remoteSessions : state.remoteSessions.filter(s => s.deviceId !== action.deviceId),
+      };
     case "sync_remote_devices": {
+      const paused = new Set(action.devices.filter(d => d.awarenessEnabled === false).map(d => d.id));
       const onlineIds = new Set(action.devices.filter(d => d.online).map(d => d.id));
       const primaryOnline = action.devices.find(d => d.online);
       const nextRuntime: State["runtime"] = {
@@ -829,7 +1046,7 @@ export function reduce(state: State, action: Action): State {
       let next: State = {
         ...state,
         devices: action.devices,
-        remoteSessions: action.sessions,
+        remoteSessions: action.sessions.filter(s => !paused.has(s.deviceId)),
         runtime: nextRuntime,
       };
       // Honestly interrupt any connected task whose host went offline.
@@ -869,6 +1086,7 @@ export function reduce(state: State, action: Action): State {
         kind: "live_approval",
         turnId: action.turnId,
         liveApproval: {
+          toolCallId: action.toolCallId,
           approvalId: action.approvalId,
           turnId: action.turnId,
           toolName: action.toolName,
@@ -878,6 +1096,8 @@ export function reduce(state: State, action: Action): State {
           operation: action.operation,
           purpose: action.purpose,
           argumentsPreview: action.argumentsPreview,
+          hostDecision: action.hostDecision,
+          workLabel: action.workLabel,
           expiresAt: action.expiresAt,
           status: "pending",
         },
@@ -941,6 +1161,19 @@ export function reduce(state: State, action: Action): State {
         ),
       };
     }
+    case "set_genui_checklist_item": {
+      const message = state.messages.find(item => item.genUiCard?.cardId === action.cardId);
+      if (!message?.genUiCard || message.genUiCard.checklistState?.[action.itemId] === action.checked) return state;
+      return {
+        ...state,
+        messages: state.messages.map(item => item.id === message.id && item.genUiCard
+          ? { ...item, genUiCard: {
+              ...item.genUiCard,
+              checklistState: { ...item.genUiCard.checklistState, [action.itemId]: action.checked },
+            } }
+          : item),
+      };
+    }
     case "upsert_live_im_thread": {
       const existing = findConversation(state, action.threadId);
       if (existing) {
@@ -955,7 +1188,11 @@ export function reduce(state: State, action: Action): State {
                   isLiveIm: true,
                   peerUserId: action.peerUserId,
                   peerLogin: action.peerLogin,
-                  unreadCount: Math.max(c.unreadCount, action.unreadCount),
+                  // For the same covered sequence, a read can only reduce the total.
+                  unreadCount: action.lastServerSeq < (c.lastServerSeq ?? 0) ? c.unreadCount
+                    : action.lastServerSeq > 0 && action.lastServerSeq === c.unreadCoveredThrough
+                      ? Math.min(action.unreadCount, c.unreadCount) : action.unreadCount,
+                  unreadCoveredThrough: Math.max(c.unreadCoveredThrough ?? 0, action.lastServerSeq),
                   lastServerSeq: Math.max(c.lastServerSeq ?? 0, action.lastServerSeq),
                 }
               : c
@@ -975,6 +1212,7 @@ export function reduce(state: State, action: Action): State {
         peerUserId: action.peerUserId,
         peerLogin: action.peerLogin,
         lastServerSeq: action.lastServerSeq,
+        unreadCoveredThrough: action.lastServerSeq,
       };
       return {
         ...state,
@@ -990,6 +1228,10 @@ export function reduce(state: State, action: Action): State {
         m => m.id === action.messageId || (action.clientMsgId && m.clientMsgId === action.clientMsgId)
       );
       if (existing) {
+        if (existing.conversationId !== action.threadId ||
+            existing.authorId !== (action.isMine ? "user" : action.authorId)) return state;
+        if (existing.deliveryStatus === "delivered" &&
+            (action.deliveryStatus !== "delivered" || action.seq <= (existing.serverSeq ?? 0))) return state;
         return {
           ...state,
           messages: state.messages.map(m =>
@@ -997,7 +1239,7 @@ export function reduce(state: State, action: Action): State {
               ? {
                   ...m,
                   deliveryStatus: action.deliveryStatus,
-                  serverSeq: action.seq > 0 ? action.seq : m.serverSeq,
+                  serverSeq: Math.max(action.seq, m.serverSeq ?? 0),
                 }
               : m
           ),
@@ -1029,7 +1271,9 @@ export function reduce(state: State, action: Action): State {
             ? {
                 ...c,
                 messageIds: [...c.messageIds, message.id],
-                unreadCount: action.isMine ? c.unreadCount : c.unreadCount + 1,
+                // The thread snapshot already counts messages returned by history sync.
+                unreadCount: action.isMine || (action.seq > 0 && action.seq <= (c.unreadCoveredThrough ?? 0))
+                  ? c.unreadCount : c.unreadCount + 1,
                 revision: c.revision + 1,
                 lastServerSeq: Math.max(c.lastServerSeq ?? 0, action.seq),
               }
@@ -1046,16 +1290,11 @@ export function createCleanState(): State {
       id: "bifang",
       name: "毕方",
       role: "你的个人 Agent",
-      description: "运行在手机端侧的长期私人助理，记住你确认的偏好，并在登录后安全感知你账号下在线电脑的 OpenBitFun 进展。",
-      capabilities: ["端侧流式对话", "透明可删记忆", "跨设备只读感知", "一次性授权受托执行"],
+      description: "运行在手机端侧的长期私人助理，记住你确认的偏好，并按需查找你允许访问的电脑上的工作。",
+      capabilities: ["端侧流式对话", "透明可删记忆", "按需查找电脑上的工作", "一次性授权受托执行"],
       availability: "available",
       isPrimary: true
     }
-  ];
-  const routines: RoutineItem[] = [
-    { id: "rt-1", title: "卡点主动敲我", trigger: "实时监听账号在线设备", detail: "电脑上的 OpenBitFun 会话等待确认或中断时，由毕方第一时间整理要点提醒你。", enabled: true },
-    { id: "rt-2", title: "晨间设备与日程简报", trigger: "每天 09:00", detail: "汇总昨晚电脑完成的会话产出与今天的重点事项。", enabled: false },
-    { id: "rt-3", title: "会话结束自动提炼摘要", trigger: "远程会话完成时", detail: "把长会话自动压缩成一页手机可读的交付卡片。", enabled: false }
   ];
   const conversations: Conversation[] = [
     { id: "primary", title: "毕方", subtitle: "你的个人 Agent · 持续对话", kind: "primary", participantIds: ["bifang"], messageIds: [], unreadCount: 0, revision: 0 }
@@ -1065,7 +1304,7 @@ export function createCleanState(): State {
     devices: [],
     remoteSessions: [],
     memories: [],
-    routines,
+    routines: [],
     spaces: [],
     conversations,
     messages: [],
@@ -1078,6 +1317,19 @@ export function createCleanState(): State {
     instructions: [],
     runtime: { mobile: true, connected: false, connectedLabel: "尚未连接在线电脑" },
     sequence: 0
+  };
+}
+
+// Clear the conversation projection only. Runtime history and identity are separate.
+export function withoutChatRecords(state: State): State {
+  return {
+    ...createCleanState(),
+    sequence: state.sequence,
+    devices: state.devices,
+    runtime: state.runtime,
+    memories: state.memories,
+    routines: state.routines,
+    agents: state.agents,
   };
 }
 
@@ -1170,13 +1422,14 @@ export function conversationById(state: State, id: string) { return findConversa
 export function deviceById(state: State, id?: string) { return findDevice(state, id); }
 export function sessionById(state: State, id?: string) { return findSession(state, id); }
 export function proposalById(state: State, id: string) { return findProposal(state, id); }
-export function attentionCount(state: State): number {
-  return state.tasks.filter(task => ["needs_input", "waiting_resource"].includes(task.status)).length;
+export function attentionCount(state: State, now = Date.now()): number {
+  return state.messages.filter(message => actionable(message.liveApproval, now)).length;
 }
 export function latestMessages(state: State, conversationId: string) {
   const conversation = findConversation(state, conversationId);
   if (!conversation) return [];
-  return conversation.messageIds.map(id => state.messages.find(message => message.id === id)).filter((item): item is Message => !!item);
+  const byId = new Map(state.messages.map(message => [message.id, message]));
+  return conversation.messageIds.map(id => byId.get(id)).filter((item): item is Message => !!item);
 }
 export function taskRunHistory(state: State, task: Task) {
   return task.runIds.map(id => state.runs.find(run => run.id === id)).filter((item): item is Run => !!item);

@@ -18,6 +18,15 @@ pub struct SequencedEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferencedMemory {
+    pub id: String,
+    pub scope: String,
+    pub text: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NativeEvent {
     TurnStarted {
@@ -56,6 +65,29 @@ pub enum NativeEvent {
         text: String,
         source: String,
     },
+    MemorySaved {
+        conversation_id: String,
+        memory_id: String,
+        scope: String,
+        text: String,
+        source: String,
+        scoped_to_conversation: bool,
+        updated: bool,
+    },
+    MemoryForgotten {
+        conversation_id: String,
+        memory_id: String,
+    },
+    SpeechState {
+        active: bool,
+        transcript: String,
+        is_final: bool,
+        error: Option<String>,
+    },
+    MemoryReferenced {
+        conversation_id: String,
+        memories: Vec<ReferencedMemory>,
+    },
     ProposalCreated {
         conversation_id: String,
         proposal_id: String,
@@ -84,6 +116,7 @@ pub enum NativeEvent {
     },
     ApprovalRequested {
         approval_id: String,
+        tool_call_id: Option<String>,
         conversation_id: String,
         turn_id: String,
         tool_name: String,
@@ -93,6 +126,8 @@ pub enum NativeEvent {
         operation: String,
         purpose: String,
         arguments_preview: String,
+        host_decision: Option<bool>,
+        work_label: Option<String>,
         expires_at: i64,
     },
     ApprovalResolved {

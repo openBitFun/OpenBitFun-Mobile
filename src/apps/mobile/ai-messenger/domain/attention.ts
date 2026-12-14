@@ -1,45 +1,62 @@
-import type { Conversation, State } from "./types.ts";
+import type { Conversation, LiveApprovalRequest, Message, State } from "./types.ts";
+
+export function actionable(request: LiveApprovalRequest | undefined, now: number): request is LiveApprovalRequest {
+  return request?.status === "pending" && request.expiresAt > now;
+}
+
+export function pendingApprovals(state: State, now: number) {
+  return state.messages.filter((message): message is Message & { liveApproval: LiveApprovalRequest } =>
+    actionable(message.liveApproval, now)
+  ).sort((a, b) => a.liveApproval.expiresAt - b.liveApproval.expiresAt);
+}
 
 export interface CompanionPresence {
   mood: "idle" | "awaiting" | "running";
   label: string;
-  decision?: { taskId: string; label: string; expiresAt: number };
 }
 
 export function companionPresence(state: State, conversation: Conversation, now: number): CompanionPresence {
   const idle = { mood: "idle", label: "在这里" } as const;
   if (conversation.kind === "direct") return idle;
 
-  const tasks = state.tasks.filter(task => task.ownerAgentId === "bifang" &&
-    (conversation.kind === "primary" || task.conversationId === conversation.id));
-  for (const task of tasks) {
-    if (task.status !== "needs_input") continue;
-    const approval = state.approvals.find(item => item.id === task.approvalId && item.taskId === task.id);
-    const device = state.devices.find(item => item.id === task.deviceId);
-    if (approval?.status !== "pending" || approval.expiresAt <= now || !device?.online) continue;
-    const session = state.remoteSessions.find(item => item.id === task.sessionId && item.deviceId === device.id);
-    return {
-      mood: "awaiting", label: "等你确认",
-      decision: { taskId: task.id, label: (session?.title ?? task.title) + " · 查看授权", expiresAt: approval.expiresAt }
-    };
-  }
   if (conversation.kind === "primary" && state.outing?.phase === "replied") {
     return { mood: "awaiting", label: "小林已回复，等你决定" };
   }
   const livePending = state.messages.find(message =>
     message.conversationId === conversation.id &&
-    message.liveApproval?.status === "pending" &&
-    message.liveApproval.expiresAt > now
+    actionable(message.liveApproval, now)
   );
   if (livePending) {
-    return { mood: "awaiting", label: "等待你确认一次设备操作" };
+    const tool = livePending.liveApproval?.toolName;
+    const label = tool === "schedule_reminder" ? "等你确认提醒"
+      : tool === "calendar_create_event" ? "等你确认日程"
+      : "等你确认电脑操作";
+    return { mood: "awaiting", label };
   }
   if (state.messages.some(message => message.streaming && message.conversationId === conversation.id)) {
     return { mood: "running", label: "正在思考与回复" };
   }
-  if (tasks.some(task => task.status === "running" &&
-    state.runs.some(run => run.id === task.currentRunId && run.taskId === task.id && run.status === "running"))) {
-    return { mood: "running", label: "正在处理你的委托" };
-  }
   return idle;
+}
+
+// A live turn is evidence of work. A saved draft or cached desktop title isn't.
+export function currentWork(state: State, approvals: ReturnType<typeof pendingApprovals>) {
+  return state.messages.flatMap(message => {
+    if (!message.streaming || !message.turnId || message.authorId !== "bifang" ||
+        approvals.some(item => item.conversationId === message.conversationId && item.liveApproval.turnId === message.turnId)) return [];
+    const thread = state.conversations.find(c => c.id === message.conversationId && c.kind !== "direct");
+    if (!thread) return [];
+    const source = message.sourceMessageId && state.messages.find(m =>
+      m.id === message.sourceMessageId && m.conversationId === thread.id && m.authorId === "user");
+    return [{ id: message.id, thread: thread.id, source: thread.title,
+      goal: source && source.text.trim() || thread.title, activity: message.toolNote || "毕方正在回复" }];
+  });
+}
+
+export function turnGoal(state: State, thread: string, turn: string) {
+  const response = state.messages.find(m => m.conversationId === thread && m.turnId === turn &&
+    m.kind === "text" && m.authorId === "bifang" && m.sourceMessageId);
+  if (!response) return;
+  return state.messages.find(m => m.id === response.sourceMessageId && m.conversationId === thread &&
+    m.authorId === "user" && m.kind === "text")?.text.trim();
 }

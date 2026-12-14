@@ -7,6 +7,14 @@ use nsh_core::prelude::*;
 #[path = "ios/reminders.rs"]
 mod reminders;
 
+#[cfg(target_os = "ios")]
+#[path = "ios/calendar.rs"]
+mod calendar;
+
+#[cfg(target_os = "ios")]
+#[path = "ios/speech.rs"]
+mod speech;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod config;
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,8 +29,10 @@ mod secret_store;
 mod storage;
 #[cfg(not(target_arch = "wasm32"))]
 mod tools;
+#[cfg(not(target_arch = "wasm32"))]
+mod web;
 
-/// What `bifang-native` exports to TSX (`import { Agent, Auth, Devices, Im, Memory, ModelSettings } from "bifang-native"`).
+/// What `bifang-native` exports to TSX (`import { Agent, Auth, Calendar, Devices, Im, Memory, ModelSettings, Reminders } from "bifang-native"`).
 #[native_module("bifang-native")]
 fn native(registry: &mut Registry) {
     registry
@@ -30,6 +40,8 @@ fn native(registry: &mut Registry) {
         .module::<Agent>()
         .module::<Memory>()
         .module::<Reminders>()
+        .module::<Calendar>()
+        .module::<Speech>()
         .module::<Auth>()
         .module::<Devices>()
         .module::<Im>();
@@ -210,6 +222,56 @@ impl Agent {
         }
     }
 
+    /// Sends a user message with optional base64 images JSON (`ImageAttachmentInput[]`) to Bifang.
+    pub async fn send_message_with_images(
+        conversation_id: String,
+        text: String,
+        images_json: String,
+        discussion_only: Option<bool>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (conversation_id, text, images_json, discussion_only);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let images: Vec<runtime::ImageAttachmentInput> =
+                serde_json::from_str(&images_json).map_err(|e| format!("图片参数无效：{e}"))?;
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let result = rt
+                    .start_message_with_images(
+                        conversation_id,
+                        text,
+                        discussion_only.unwrap_or(false),
+                        images,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&result).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Start a single text-only reply in the original conversation.
+    pub async fn discuss_message(conversation_id: String, text: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (conversation_id, text);
+            Err("web_unsupported".to_string())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let result = rt.start_message(conversation_id, text, true).await.map_err(|e| e.to_string())?;
+                serde_json::to_string(&result).map_err(|e| e.to_string())
+            }).await
+        }
+    }
+
     /// Requests cancellation of an active streaming turn.
     pub async fn cancel_turn(turn_id: String) -> Result<bool, String> {
         #[cfg(target_arch = "wasm32")]
@@ -288,11 +350,13 @@ impl Agent {
     pub async fn recover_turn(
         conversation_id: String,
         turn_id: String,
+        session_id: String,
+        call_id: Option<String>,
         resolution: Option<String>,
     ) -> Result<String, String> {
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = (conversation_id, turn_id, resolution);
+            let _ = (conversation_id, turn_id, session_id, call_id, resolution);
             return Err("web_unsupported".to_string());
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -300,7 +364,7 @@ impl Agent {
             let rt = bridge::runtime()?;
             bridge::run_on_tokio(async move {
                 let res = rt
-                    .recover_turn(conversation_id, turn_id, resolution)
+                    .recover_turn(conversation_id, turn_id, session_id, call_id, resolution)
                     .await
                     .map_err(|e| e.to_string())?;
                 serde_json::to_string(&res).map_err(|e| e.to_string())
@@ -582,12 +646,11 @@ impl Devices {
         {
             let rt = bridge::runtime()?;
             bridge::run_on_tokio(async move {
-                let devices = rt
-                    .remote()
+                rt.remote()
                     .set_device_awareness(&device_id, enabled)
                     .await
                     .map_err(|e| e.to_string())?;
-                serde_json::to_string(&devices).map_err(|e| e.to_string())
+                Ok(enabled.to_string())
             })
             .await
         }
@@ -776,6 +839,14 @@ pub struct Reminders;
 
 #[module]
 impl Reminders {
+    /// Returns the current notification authorization without requesting it.
+    pub async fn permission() -> Result<String, String> {
+        #[cfg(target_os = "ios")]
+        { reminders::permission().await.map_err(|err| err.to_string()) }
+        #[cfg(not(target_os = "ios"))]
+        Ok("unsupported".into())
+    }
+
     /// Reads pending Bifang reminders from the system notification center.
     pub async fn pending() -> Result<String, String> {
         #[cfg(target_os = "ios")]
@@ -793,5 +864,79 @@ impl Reminders {
         { reminders::cancel(&id).map_err(|err| err.to_string()) }
         #[cfg(not(target_os = "ios"))]
         { let _ = id; Err("当前设备暂不支持本机提醒".into()) }
+    }
+}
+
+/// Native iOS EventKit calendar bridge (read-only passive checks never prompt).
+#[module]
+pub struct Calendar;
+
+#[module]
+impl Calendar {
+    /// Returns the current iOS calendar authorization status without prompting.
+    pub fn permission() -> String {
+        #[cfg(target_os = "ios")]
+        { calendar::permission() }
+        #[cfg(not(target_os = "ios"))]
+        "unsupported".into()
+    }
+
+    /// Reads upcoming calendar events ONLY if full access is already granted. Never prompts.
+    pub fn upcoming(start_ms: f64, end_ms: f64) -> Result<String, String> {
+        #[cfg(target_os = "ios")]
+        {
+            let items = calendar::upcoming_if_authorized(start_ms as i64, end_ms as i64)
+                .map_err(|err| err.to_string())?;
+            return serde_json::to_string(&items).map_err(|err| err.to_string());
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = (start_ms, end_ms);
+            Ok("[]".into())
+        }
+    }
+}
+
+/// Native iOS Speech Recognition bridge (`SFSpeechRecognizer` + `AVAudioEngine`).
+#[module]
+pub struct Speech;
+
+#[module]
+impl Speech {
+    /// Read-only check of iOS Speech authorization without prompting.
+    pub fn permission() -> String {
+        #[cfg(target_os = "ios")]
+        { speech::permission() }
+        #[cfg(not(target_os = "ios"))]
+        "unsupported".into()
+    }
+
+    /// Starts live voice dictation into the EventHub (`speech_state` events).
+    pub async fn start(locale: Option<String>) -> Result<(), String> {
+        #[cfg(target_os = "ios")]
+        {
+            let rt = bridge::runtime()?;
+            let events = rt.events();
+            return bridge::run_on_tokio(async move {
+                speech::start(locale, events).await.map_err(|e| e.to_string())
+            })
+            .await;
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = locale;
+            Err("当前设备暂不支持原生语音识别".into())
+        }
+    }
+
+    /// Stops active voice dictation and returns the final recognized text.
+    pub fn stop() -> Result<String, String> {
+        #[cfg(target_os = "ios")]
+        {
+            let rt = bridge::runtime()?;
+            return Ok(speech::stop(rt.events()));
+        }
+        #[cfg(not(target_os = "ios"))]
+        Ok(String::new())
     }
 }

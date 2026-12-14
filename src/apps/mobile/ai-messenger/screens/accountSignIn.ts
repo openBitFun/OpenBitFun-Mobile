@@ -4,7 +4,7 @@ import { beginRelaySignIn, cancelActiveLogin, hapticSuccess, pendingLogin, pollA
 
 const callbackUrl = "openbitfun://auth/callback";
 
-export function accountSignIn(relayUrl: () => string) {
+export function accountSignIn(relayUrl: () => string, visible: () => boolean = () => true) {
   const busy = signal(false);
   const feedback = signal<{ ok: boolean; text: string } | null>(null);
   let showingSession = false;
@@ -18,7 +18,7 @@ export function accountSignIn(relayUrl: () => string) {
         hapticSuccess();
         feedback.set({ ok: true, text: "登录成功" });
       } else if (result.status !== "pending" && result.status !== "idle") {
-        feedback.set({ ok: false, text: result.message ?? "请重新登录" });
+        feedback.set({ ok: false, text: "本次登录未完成，请重新登录。" });
       }
       if (showingSession && !pendingLogin()) await OAuth2.closeAuthSession();
     } catch {
@@ -28,7 +28,7 @@ export function accountSignIn(relayUrl: () => string) {
 
   effect(() => {
     const active = pendingLogin();
-    if (!active) return;
+    if (!active || !visible()) return;
     const timer = setInterval(() => void check(), active.intervalSeconds * 1000);
     return () => clearInterval(timer);
   });
@@ -70,8 +70,8 @@ export function accountSignIn(relayUrl: () => string) {
     try {
       await beginRelaySignIn(relayUrl().trim() || undefined);
       await openPage();
-    } catch (error) {
-      feedback.set({ ok: false, text: "无法开始登录：" + String(error) });
+    } catch {
+      feedback.set({ ok: false, text: "暂时无法登录，请检查网络后重试。" });
     } finally {
       busy.set(false);
     }
