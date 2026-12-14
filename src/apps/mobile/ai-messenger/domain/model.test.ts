@@ -582,3 +582,35 @@ test("user messages accept attachment-only payloads without dropping metadata", 
   assert.equal(msg?.text, "");
   assert.equal(msg?.attachments?.[0]?.name, "example.com");
 });
+
+test("auto-saved memories persist globally by default and attach an undoable note to the active reply", () => {
+  let state = reduce({ ...initialState(), memories: [] }, {
+    type: "create_topic",
+    id: "topic-work",
+    title: "工作专题",
+    now: 50,
+  });
+  state = reduce(state, {
+    type: "stream_start",
+    conversationId: "topic-work",
+    turnId: "turn-save",
+    messageId: "msg-save-reply",
+    now: 100,
+  });
+  state = reduce(state, {
+    type: "record_saved_memory",
+    conversationId: "topic-work",
+    id: "mem-auto-1",
+    scope: "偏好",
+    text: "汇报先一句话说结论",
+    source: "专题 · 自动记住",
+    scopedToConversation: false,
+  });
+  assert.equal(state.memories.length, 1);
+  assert.equal(state.memories[0]?.conversationId, "");
+  assert.equal(state.memories[0]?.nativeConfirmed, true);
+  const reply = state.messages.find(m => m.id === "msg-save-reply");
+  assert.equal(reply?.savedMemories?.[0]?.id, "mem-auto-1");
+  const undone = reduce(state, { type: "forget_memory", memoryId: "mem-auto-1" });
+  assert.equal(undone.memories.length, 0);
+});

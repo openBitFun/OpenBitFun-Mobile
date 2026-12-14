@@ -47,6 +47,7 @@ export type Action =
   | { type: "add_memory"; nativeConfirmed?: boolean; conversationId: string | null; id: string; scope: MemoryItem["scope"]; text: string; source: string }
   | { type: "update_memory"; nativeConfirmed?: boolean; id: string; scope: MemoryItem["scope"]; text: string; conversationId?: string }
   | { type: "attach_memory_references"; conversationId: string; memories: ReferencedMemory[] }
+  | { type: "record_saved_memory"; conversationId: string; id: string; scope: MemoryItem["scope"]; text: string; source: string; scopedToConversation: boolean }
   | { type: "complete"; taskId: string; artifactId: string; title: string; body: string; messageId: string; now: number }
   | { type: "mark_read"; conversationId: string }
   | { type: "stream_start"; conversationId: string; turnId: string; messageId: string; now: number; requestId?: string; model?: string }
@@ -694,6 +695,50 @@ export function reduce(state: State, action: Action): State {
       return {
         ...state,
         messages: state.messages.map(m => m.id === target.id ? { ...m, referencedMemories: merged } : m),
+      };
+    }
+    case "record_saved_memory": {
+      const text = action.text.trim();
+      if (!text) return state;
+      const scopedConv = action.scopedToConversation ? action.conversationId : "";
+      const nextMemories = state.memories.some(m => m.id === action.id)
+        ? state.memories.map(m => m.id === action.id ? {
+            ...m,
+            scope: action.scope,
+            text,
+            source: action.source,
+            conversationId: scopedConv,
+            nativeConfirmed: true,
+          } : m)
+        : [{
+            id: action.id,
+            scope: action.scope,
+            text,
+            source: action.source,
+            conversationId: scopedConv,
+            nativeConfirmed: true,
+          }, ...state.memories];
+      const target = [...state.messages].reverse().find(m =>
+        m.conversationId === action.conversationId && m.authorId === "bifang" && m.kind === "text" && m.streaming);
+      const nextMessages = target ? state.messages.map(m => {
+        if (m.id !== target.id) return m;
+        const existing = m.savedMemories ?? [];
+        if (existing.some(entry => entry.id === action.id)) return m;
+        return {
+          ...m,
+          savedMemories: [...existing, {
+            id: action.id,
+            scope: action.scope,
+            text,
+            source: action.source,
+            ...(scopedConv ? { conversationId: scopedConv } : {}),
+          }],
+        };
+      }) : state.messages;
+      return {
+        ...state,
+        memories: nextMemories,
+        messages: nextMessages,
       };
     }
     case "complete": {

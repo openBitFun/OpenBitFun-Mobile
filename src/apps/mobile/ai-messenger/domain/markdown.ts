@@ -1,3 +1,35 @@
+export type InlineSpan =
+  | { type: "text"; text: string }
+  | { type: "bold"; text: string }
+  | { type: "code"; text: string };
+
+/**
+ * Parse inline **bold** and `code` spans safely. Links, HTML, and images stay literal text.
+ */
+export function parseInlineSpans(text: string): InlineSpan[] {
+  if (!text) return [];
+  const spans: InlineSpan[] = [];
+  const re = /(`[^`\n]+`|\*\*[^*\n](?:[^*\n]*?[^*\n])?\*\*)/g;
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index > cursor) {
+      spans.push({ type: "text", text: text.slice(cursor, match.index) });
+    }
+    const token = match[0];
+    if (token.startsWith("`")) {
+      spans.push({ type: "code", text: token.slice(1, -1) });
+    } else {
+      spans.push({ type: "bold", text: token.slice(2, -2) });
+    }
+    cursor = match.index + token.length;
+  }
+  if (cursor < text.length) {
+    spans.push({ type: "text", text: text.slice(cursor) });
+  }
+  return spans;
+}
+
 export type RichBlock =
   | { type: "heading"; level: 1 | 2 | 3; text: string }
   | { type: "bullet"; text: string }

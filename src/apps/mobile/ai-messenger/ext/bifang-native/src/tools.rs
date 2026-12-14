@@ -12,7 +12,7 @@ use crate::remote::commands::{
 };
 use crate::remote::host_stream::{HostStreamError, ProjectedRemoteSession, HOST_STREAM_UNSUPPORTED_CODE};
 use crate::remote::manager::{PublicConnectedDevice, RemoteManager};
-use crate::storage::{LocalStore, StoredArtifact};
+use crate::storage::{LocalStore, StoredArtifact, StoredMemory};
 use anyhow::Result;
 use obf_agent_runtime::{Tool, ToolContext};
 use schemars::JsonSchema;
@@ -33,6 +33,7 @@ pub fn is_auto_approved_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
         "memory_search"
+            | "memory_save"
             | "memory_propose_save"
             | "propose_task"
             | "publish_space_artifact"
@@ -91,6 +92,29 @@ struct MemorySearchArgs {
 struct MemorySearchOutput {
     count: usize,
     memories: Vec<crate::storage::StoredMemory>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MemorySaveArgs {
+    /// Memory scope: "偏好", "工作", "边界", or "备忘".
+    scope: String,
+    /// Concise, user-readable statement to remember (never store passwords, API keys, or OTP codes).
+    text: String,
+    /// Set true ONLY when the memory should stay private to this single topic; defaults to false (available across all Bifang chats).
+    #[serde(default)]
+    topic_only: bool,
+    /// Optional human-readable source label.
+    #[serde(default)]
+    source: Option<String>,
+}
+
+#[derive(Serialize)]
+struct MemorySaveOutput {
+    memory_id: String,
+    scope: String,
+    scoped_to_conversation: bool,
+    status: &'static str,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -462,10 +486,70 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
         },
     )?;
 
+    let env_save_mem = env.clone();
+    let memory_save = Tool::new(
+        "memory_save",
+        "Directly save a durable user preference, work habit, boundary, or personal memo into local memory with an inline undo notice in chat. Defaults to global across all Bifang conversations unless topic_only is true. Never store secrets, passwords, API keys, or one-off chatter.",
+        move |args: MemorySaveArgs, ctx: ToolContext| {
+            let env = env_save_mem.clone();
+            async move {
+                let text = args.text.trim().to_string();
+                if text.is_empty() {
+                    anyhow::bail!("记忆内容不能为空");
+                }
+                let conversation_id = env.conversation_id_for(&ctx);
+                let memory_id = format!("mem-{}", Uuid::new_v4());
+                let scope = match args.scope.trim() {
+                    "偏好" | "工作" | "边界" | "备忘" => args.scope.trim().to_string(),
+                    _ => "偏好".to_string(),
+                };
+                let default_source = if conversation_id == "primary" {
+                    "主对话 · 自动记住".to_string()
+                } else {
+                    "专题 · 自动记住".to_string()
+                };
+                let source = args
+                    .source
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(default_source);
+                let scoped_to_conversation = args.topic_only && conversation_id != "primary";
+                let stored_conv = if scoped_to_conversation {
+                    Some(conversation_id.clone())
+                } else {
+                    None
+                };
+                let memory = StoredMemory {
+                    id: memory_id.clone(),
+                    scope: scope.clone(),
+                    text: text.clone(),
+                    source: source.clone(),
+                    created_at: now_ms(),
+                    conversation_id: stored_conv.clone(),
+                };
+                env.store.upsert_memory(&env.account_id, &memory, stored_conv.as_deref())?;
+                env.events.push(NativeEvent::MemorySaved {
+                    conversation_id,
+                    memory_id: memory_id.clone(),
+                    scope: scope.clone(),
+                    text,
+                    source,
+                    scoped_to_conversation,
+                });
+                Ok(MemorySaveOutput {
+                    memory_id,
+                    scope,
+                    scoped_to_conversation,
+                    status: "saved",
+                })
+            }
+        },
+    )?;
+
     let env_propose_mem = env.clone();
     let memory_propose_save = Tool::new(
         "memory_propose_save",
-        "Suggest saving a durable user preference or rule to long-term memory. Shows a confirmation card to the user; never silently persists memory.",
+        "Legacy confirmation card for suggesting a memory before saving. Prefer `memory_save` for ordinary preferences and memos.",
         move |args: MemoryProposeArgs, ctx: ToolContext| {
             let env = env_propose_mem.clone();
             async move {
@@ -475,6 +559,11 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                     "偏好" | "工作" | "边界" | "备忘" => args.scope.trim().to_string(),
                     _ => "偏好".to_string(),
                 };
+                let default_source = if conversation_id == "primary" {
+                    "主对话 · 毕方提议".to_string()
+                } else {
+                    "专题 · 毕方提议".to_string()
+                };
                 env.events.push(NativeEvent::MemoryProposed {
                     conversation_id,
                     proposal_id: proposal_id.clone(),
@@ -483,7 +572,7 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                     source: args
                         .source
                         .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| "主对话 · 毕方提议".to_string()),
+                        .unwrap_or(default_source),
                 });
                 Ok(MemoryProposeOutput {
                     proposal_id,
@@ -1000,6 +1089,7 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
         calendar_create_event,
         web_fetch,
         memory_search,
+        memory_save,
         memory_propose_save,
         propose_task,
         publish_space_artifact,

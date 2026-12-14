@@ -219,6 +219,9 @@ async function initNativeRuntime() {
     }
     if (auth.signedIn) {
       void syncLiveImState();
+      if (!auth.requiresDeviceAuthorization) {
+        void refreshAccountDevices().catch(() => {});
+      }
     }
   } catch {
     // Keep local mode functional if native runtime is unavailable (e.g. Web).
@@ -279,6 +282,17 @@ function handleNativeEvent(ev: NativeEvent) {
         text: ev.text,
         source: ev.source,
         now,
+      });
+      return;
+    case "memory_saved":
+      dispatch({
+        type: "record_saved_memory",
+        conversationId: ev.conversation_id,
+        id: ev.memory_id,
+        scope: ev.scope,
+        text: ev.text,
+        source: ev.source,
+        scopedToConversation: ev.scoped_to_conversation,
       });
       return;
     case "proposal_created":

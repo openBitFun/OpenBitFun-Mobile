@@ -87,6 +87,13 @@ export interface SpaceItem {
   linkedTaskId?: string;
   linkedArtifactId?: string;
 }
+export interface SavedMemoryNote {
+  id: string;
+  scope: MemoryItem["scope"];
+  text: string;
+  source: string;
+  conversationId?: string;
+}
 export interface MemoryProposal {
   id: string;
   scope: MemoryItem["scope"];
@@ -150,6 +157,7 @@ export interface Message {
   liveApproval?: LiveApprovalRequest;
   genUiCard?: GenUICardRef;
   referencedMemories?: ReferencedMemory[];
+  savedMemories?: SavedMemoryNote[];
   attachments?: AttachmentRef[];
   kind:
     | "text" | "proposal" | "task" | "artifact" | "system"

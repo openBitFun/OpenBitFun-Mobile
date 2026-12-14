@@ -368,6 +368,33 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
             <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
             <Copy size={15} muted>正在回复…</Copy>
           </View> : null}
+        {message.savedMemories?.length ? <View class="pt-1 gap-1.5">
+          {message.savedMemories.map(note => {
+            const exists = () => p.state.memories.some(m => m.id === note.id);
+            const busy = () => memoryWrites()[note.id] === "pending";
+            return <View class="rounded-2xl border border-border bg-card px-3 py-2 flex-row items-center gap-2">
+              <ControlIcon name="memory" size={14} tone={exists() ? "link" : "muted"}/>
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Copy size={12} bold={exists()} muted={!exists()} class={exists() ? "text-obf-link" : ""}>
+                  {exists() ? `已记住 · ${note.scope}` : "已撤销记住"}
+                </Copy>
+                {exists() ? <Copy size={13} lines={2}>{note.text}</Copy> : null}
+              </View>
+              {exists() ? <View class="flex-row items-center gap-1">
+                <Button testID={"saved-memory-edit-" + note.id}
+                  onPress={() => { Keyboard.dismiss(); navigation.push({ name: "settings_memory" }); }}
+                  class="min-h-9 px-2 justify-center rounded-xl active:bg-secondary">
+                  <Copy size={12} bold class="text-obf-link">编辑</Copy>
+                </Button>
+                <Button testID={"saved-memory-undo-" + note.id} disabled={busy()}
+                  onPress={() => { hapticSelection(); void changeMemory({ type: "forget_memory", memoryId: note.id }); }}
+                  class="min-h-9 px-2 justify-center rounded-xl active:bg-secondary">
+                  <Copy size={12} muted>{busy() ? "撤销中" : "撤销"}</Copy>
+                </Button>
+              </View> : null}
+            </View>;
+          })}
+        </View> : null}
         {message.referencedMemories?.length ? <View class="pt-1 gap-1.5">
           <Button testID={"memory-citations-" + message.id}
             onPress={() => {

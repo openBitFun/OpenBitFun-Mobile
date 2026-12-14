@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseRichBlocks } from "./markdown.ts";
+import { parseInlineSpans, parseRichBlocks } from "./markdown.ts";
 
 test("parseRichBlocks parses headings, lists, quotes, code fences, dividers and paragraphs", () => {
   const md = [
@@ -45,4 +45,20 @@ test("parseRichBlocks preserves literal hashtags, links, images, and handles unc
     { type: "code", lang: "ts", text: "const x = 1;" },
   ]);
   assert.deepEqual(parseRichBlocks("   "), []);
+});
+
+test("parseInlineSpans parses bold and inline code while keeping links and stray markers literal", () => {
+  assert.deepEqual(
+    parseInlineSpans("一台**在线**，约 **515 条**，调用 `web_fetch` 查看 https://example.com 和 *未闭合"),
+    [
+      { type: "text", text: "一台" },
+      { type: "bold", text: "在线" },
+      { type: "text", text: "，约 " },
+      { type: "bold", text: "515 条" },
+      { type: "text", text: "，调用 " },
+      { type: "code", text: "web_fetch" },
+      { type: "text", text: " 查看 https://example.com 和 *未闭合" },
+    ],
+  );
+  assert.deepEqual(parseInlineSpans("普通文本"), [{ type: "text", text: "普通文本" }]);
 });

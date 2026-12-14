@@ -65,6 +65,14 @@ pub enum NativeEvent {
         text: String,
         source: String,
     },
+    MemorySaved {
+        conversation_id: String,
+        memory_id: String,
+        scope: String,
+        text: String,
+        source: String,
+        scoped_to_conversation: bool,
+    },
     MemoryReferenced {
         conversation_id: String,
         memories: Vec<ReferencedMemory>,

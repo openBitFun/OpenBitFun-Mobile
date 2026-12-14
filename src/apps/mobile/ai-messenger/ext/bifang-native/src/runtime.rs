@@ -47,7 +47,7 @@ fn build_bifang_instructions(memories: &[StoredMemory]) -> String {
          核心原则：\n\
          1. 回复简洁清晰、结论先行，适合手机一屏阅读；语言与用户保持一致。\n\
          2. 诚实表达能力边界：当前你运行在手机前台，不要声称自己在后台持续执行或已修改用户的电脑文件。\n\
-         3. 发现值得长期记住的偏好、规则或备忘时，调用 `memory_propose_save` 请用户确认，绝不私自篡改记忆。\n\
+         3. 当用户明确要求记住，或自然流露出值得长期记住的偏好、工作习惯、边界或备忘时，直接调用 `memory_save` 记下来（默认跨所有毕方对话生效；仅在明显属于单一专题的私密上下文时才设 topic_only=true）。界面会给用户展示轻量的「已记住 · 编辑 / 撤销」提示，绝不记录密码、API Key、验证码等敏感凭据，也不要把一次性闲聊写进记忆。\n\
          4. 优先直接完成用户的目标。仅当需要留待以后继续时，用 `propose_task` 提议保存草稿。保存草稿不代表开始执行。\n\
          5. 当需要把讨论结论、清单沉淀为交付稿时，可调用 `publish_space_artifact`。\n\
          6. 需要帮用户给真人联系人拟消息时，只调用 `prepare_outbound_draft`，绝不替用户直接发送。\n\
@@ -448,6 +448,7 @@ impl BifangRuntime {
 
         tokio::spawn(async move {
             let mut accumulated_text = String::new();
+            let mut last_tool_note: Option<(String, String)> = None;
             while let Some(ev) = handle.next_event().await {
                 match ev {
                     TurnEvent::TextDelta { text, .. } => {
@@ -472,22 +473,32 @@ impl BifangRuntime {
                         }
                     }
                     TurnEvent::ToolStarted { call } => {
-                        this.events.push(NativeEvent::ToolStarted {
-                            conversation_id: conv_clone.clone(),
-                            turn_id: turn_clone.clone(),
-                            tool_name: call.tool_name.clone(),
-                            summary: tool_started_label(&call.tool_name),
-                        });
+                        let summary = tool_started_label(&call.tool_name);
+                        let key = (call.tool_name.clone(), summary.clone());
+                        if last_tool_note.as_ref() != Some(&key) {
+                            last_tool_note = Some(key);
+                            this.events.push(NativeEvent::ToolStarted {
+                                conversation_id: conv_clone.clone(),
+                                turn_id: turn_clone.clone(),
+                                tool_name: call.tool_name,
+                                summary,
+                            });
+                        }
                     }
                     TurnEvent::ToolProgress { call, message } => {
-                        this.events.push(NativeEvent::ToolStarted {
-                            conversation_id: conv_clone.clone(),
-                            turn_id: turn_clone.clone(),
-                            tool_name: call.tool_name,
-                            summary: message,
-                        });
+                        let key = (call.tool_name.clone(), message.clone());
+                        if last_tool_note.as_ref() != Some(&key) {
+                            last_tool_note = Some(key);
+                            this.events.push(NativeEvent::ToolStarted {
+                                conversation_id: conv_clone.clone(),
+                                turn_id: turn_clone.clone(),
+                                tool_name: call.tool_name,
+                                summary: message,
+                            });
+                        }
                     }
                     TurnEvent::ToolFinished { call, outcome } => {
+                        last_tool_note = None;
                         let outcome_str = match outcome {
                             ToolOutcome::Completed => "completed",
                             ToolOutcome::Failed => "failed",
@@ -955,6 +966,7 @@ fn tool_started_label(tool_name: &str) -> String {
         "calendar_create_event" => "正在写入系统日历…".to_string(),
         "web_fetch" => "正在读取网页内容…".to_string(),
         "memory_search" => "正在查阅你的长期记忆…".to_string(),
+        "memory_save" => "正在记住这条信息…".to_string(),
         "memory_propose_save" => "正在整理记忆提议…".to_string(),
         "propose_task" => "正在整理任务提案…".to_string(),
         "publish_space_artifact" => "正在沉淀交付物到「此刻」…".to_string(),
