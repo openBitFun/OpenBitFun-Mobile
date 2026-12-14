@@ -182,6 +182,7 @@ export type NativeEvent =
       purpose: string;
       arguments_preview: string;
       host_decision?: boolean | null;
+      work_label?: string | null;
       expires_at: number;
     }
   | {

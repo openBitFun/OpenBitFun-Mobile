@@ -97,6 +97,7 @@ export interface LiveApprovalRequest {
   purpose: string;
   argumentsPreview: string;
   hostDecision?: boolean;
+  workLabel?: string;
   expiresAt: number;
   status: "pending" | "approved" | "denied" | "expired" | "cancelled";
   reason?: string;

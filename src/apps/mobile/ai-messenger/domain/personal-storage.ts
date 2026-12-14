@@ -210,7 +210,10 @@ const liveStorageKey = "bifang.live.state";
 
 // These three built-in suggestions never had a scheduler or an actual subscription.
 function liveState(state: State) {
-  return { ...state, remoteSessions: [], routines: state.routines.filter(item => !["rt-1", "rt-2", "rt-3"].includes(item.id)) };
+  // A lookup name is a transient aid to review, not part of the durable authorization.
+  const messages = state.messages.map(message => message.liveApproval?.workLabel
+    ? { ...message, liveApproval: { ...message.liveApproval, workLabel: undefined } } : message);
+  return { ...state, messages, remoteSessions: [], routines: state.routines.filter(item => !["rt-1", "rt-2", "rt-3"].includes(item.id)) };
 }
 
 function readLiveSnapshot(raw: string) {

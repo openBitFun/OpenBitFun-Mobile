@@ -262,6 +262,7 @@ function handleNativeEvent(ev: NativeEvent) {
         purpose: ev.purpose,
         argumentsPreview: ev.arguments_preview,
         hostDecision: ev.host_decision ?? undefined,
+        workLabel: ev.work_label ?? undefined,
         expiresAt: ev.expires_at,
         now,
       });

@@ -16,9 +16,19 @@ test("show the exact response and open its message between older and newer recor
   expect(app.texts()).toContain("发送拒绝");
   expect(app.texts()).toContain("将一并发送拒绝原因：需要先核对反馈。");
   expect(app.texts().some(t => t.startsWith("先别改发布说明"))).toBe(true);
+  const identifiers = "工作电脑 · 会话 launch · 请求 review";
+  const label = "工作电脑 · 移动端 · 「发布说明修订」";
+  await app.waitFor("text:" + label);
+  expect(app.texts()).not.toContain(identifiers);
   await app.screenshot(".nsh/review/decision.png");
+  await app.press("id:approval-target-choice");
+  await app.waitFor("text:" + identifiers);
+  await app.screenshot(".nsh/review/decision-identifiers.png");
+  await app.press("id:approval-target-choice");
+  await app.waitFor("text:" + identifiers, { state: "gone" });
   await app.press("id:approval-source-choice");
   await app.waitFor("id:chat-history");
+  await app.waitFor("text:" + label);
   await app.waitUntil(() => {
     const item = app.layout("id:live-approve-choice");
     const view = app.layout("id:chat-history");
@@ -41,5 +51,7 @@ test("a legacy request cannot misrepresent the decision", async () => {
   const app = await choice("unknown");
   await app.waitFor("text:无法核实电脑上的请求");
   expect(app.texts()).toContain("无法确认");
+  expect(app.texts()).toContain("工作电脑 · 会话 launch · 请求 review");
+  expect(app.shows("id:approval-target-choice")).toBe(false);
   expect(app.texts()).not.toContain("将一并发送拒绝原因：需要先核对反馈。");
 }, 60000);

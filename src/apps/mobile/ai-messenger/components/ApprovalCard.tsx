@@ -1,4 +1,5 @@
-import { View } from "nsh";
+import { signal, View } from "nsh";
+import { Button } from "nsh/base";
 import type { LiveApprovalRequest } from "../domain/types";
 import { actionable } from "../domain/attention";
 import { approvalFeedback, decideLiveApproval, hapticImpact, hapticSelection } from "../store";
@@ -30,6 +31,9 @@ export function ApprovalCard(p: {
   onSource?: () => void;
 }) {
   const id = () => p.request.approvalId;
+  const showTarget = signal(false);
+  const target = () => p.request.workLabel && p.request.deviceName
+    ? p.request.deviceName + " · " + p.request.workLabel : undefined;
   const pending = () => actionable(p.request, Math.max(Date.now(), p.clock));
   const delegated = () => p.request.toolName === "remote_decide_host_permission";
   const unclear = () => delegated() && typeof p.request.hostDecision !== "boolean";
@@ -52,7 +56,15 @@ export function ApprovalCard(p: {
     </View> : null}
     <View class="gap-1">
       <Copy bold size={18}>{operation(p.request)}</Copy>
-      <Copy size={14} muted>{p.request.resource}</Copy>
+      {target() ? <View>
+        <Button expanded={showTarget()} testID={"approval-target-" + id()}
+          onPress={() => showTarget.set(!showTarget())}
+          class="min-h-11 flex-row items-center gap-2 active:opacity-60">
+          <Copy size={15} class="min-w-0 flex-1">{target()}</Copy>
+          <Copy size={13} class="text-obf-link">{showTarget() ? "收起" : "核对编号"}</Copy>
+        </Button>
+        {showTarget() ? <Copy size={13} muted>{p.request.resource}</Copy> : null}
+      </View> : <Copy size={14} muted>{p.request.resource}</Copy>}
     </View>
     {p.request.purpose && p.request.purpose !== p.goal ? <Copy size={15}>{p.request.purpose}</Copy> : null}
     {unclear() ? <Copy size={14} class="text-obf-warning-ink">请回到电脑核对，手机无法确认答复内容。</Copy> : p.request.argumentsPreview ? <View class="border-l-2 border-border pl-3 py-0.5">

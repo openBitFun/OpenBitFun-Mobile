@@ -72,6 +72,7 @@ export type Action =
       purpose: string;
       argumentsPreview: string;
       hostDecision?: boolean;
+      workLabel?: string;
       expiresAt: number;
       now: number;
     }
@@ -949,6 +950,7 @@ export function reduce(state: State, action: Action): State {
           purpose: action.purpose,
           argumentsPreview: action.argumentsPreview,
           hostDecision: action.hostDecision,
+          workLabel: action.workLabel,
           expiresAt: action.expiresAt,
           status: "pending",
         },

@@ -10,7 +10,7 @@ use crate::remote::manager::RemoteManager;
 use crate::secret_store::{SandboxSecretStore, SecretStore};
 use crate::storage::{LocalStore, StoredMemory, WriteJournalEntry};
 use obf_agent_core::ports::InterruptedCall;
-use crate::tools::{build_bifang_tools, is_auto_approved_tool, ToolEnv};
+use crate::tools::{build_bifang_tools, is_auto_approved_tool, ToolEnv, TurnLookup};
 use anyhow::{anyhow, ensure, Context, Result};
 use obf_agent_core::ModelProvider;
 use obf_agent_providers::AIClient;
@@ -310,7 +310,7 @@ impl BifangRuntime {
         })
     }
 
-    fn open_agent(&self, conversation_id: &str) -> Result<Agent> {
+    fn open_agent(&self, conversation_id: &str) -> Result<(Agent, TurnLookup)> {
         let memories = self.store.list_memories(Some(conversation_id))?;
         let instructions = build_bifang_instructions(&memories);
         let mut builder = if let Some(factory) = &self.override_provider {
@@ -324,7 +324,9 @@ impl BifangRuntime {
             }
         };
         builder = builder.instructions(instructions);
+        let lookup = TurnLookup::default();
         let env = ToolEnv {
+            lookup: lookup.clone(),
             store: self.store.clone(),
             events: self.events.clone(),
             remote: self.remote.clone(),
@@ -333,7 +335,7 @@ impl BifangRuntime {
         for tool in build_bifang_tools(env, conversation_id)? {
             builder = builder.tool(tool)?;
         }
-        builder.open(&self.workspace_root, &self.data_root)
+        Ok((builder.open(&self.workspace_root, &self.data_root)?, lookup))
     }
 
     async fn open_or_create_session(&self, agent: &Agent, conversation_id: &str) -> Result<Session> {
@@ -370,14 +372,14 @@ impl BifangRuntime {
         ensure!(!prompt.is_empty(), "消息内容不能为空");
         ensure!(!conversation_id.trim().is_empty(), "会话 ID 不能为空");
 
-        let agent = self.open_agent(&conversation_id)?;
+        let (agent, lookup) = self.open_agent(&conversation_id)?;
         let session = self.open_or_create_session(&agent, &conversation_id).await?;
         let cancel = CancellationToken::new();
         let handle = session.start_turn(prompt, cancel.clone()).await;
         let turn_id = handle.id().to_string();
         let message_id = format!("msg-ai-{}", Uuid::new_v4());
 
-        self.spawn_turn_driver(conversation_id, turn_id.clone(), message_id.clone(), cancel, handle)
+        self.spawn_turn_driver(conversation_id, turn_id.clone(), message_id.clone(), cancel, handle, lookup)
             .await;
 
         Ok(SendMessageResult {
@@ -393,6 +395,7 @@ impl BifangRuntime {
         message_id: String,
         cancel: CancellationToken,
         mut handle: obf_agent_runtime::TurnHandle,
+        lookup: TurnLookup,
     ) {
         self.active_cancels
             .lock()
@@ -525,6 +528,13 @@ impl BifangRuntime {
                                         continue;
                                     }
                                 };
+                            let work_label = match (device_id.as_deref(), args["session_id"].as_str()) {
+                                (Some(device), Some(session)) if matches!(tool_name.as_str(),
+                                    "remote_send_session_input" | "remote_decide_host_permission" | "remote_control_session"
+                                ) => this.store.load_account_meta().ok().flatten().and_then(|meta|
+                                    lookup.target(&meta.user_id, &meta.relay_url, device, session.trim())),
+                                _ => None,
+                            };
                             let expires_at = now_ms() + 15 * 60 * 1000;
                             let (tx, rx) = oneshot::channel();
                             this.pending_approvals.lock().await.insert(
@@ -550,6 +560,7 @@ impl BifangRuntime {
                                 purpose,
                                 arguments_preview: preview,
                                 host_decision,
+                                work_label,
                                 expires_at,
                             });
                             let reply = match tokio::time::timeout(Duration::from_secs(15 * 60), rx).await {
@@ -723,7 +734,7 @@ impl BifangRuntime {
         if mappings.is_empty() {
             return Ok(Vec::new());
         }
-        let Ok(agent) = self.open_agent("") else {
+        let Ok((agent, _)) = self.open_agent("") else {
             return Ok(Vec::new());
         };
         let mut items = Vec::new();
@@ -765,7 +776,7 @@ impl BifangRuntime {
     ) -> Result<SendMessageResult> {
         ensure!(self.store.get_session_id(&conversation_id)?.as_deref() == Some(session_id.as_str()),
             "原对话已变化，请重新核对");
-        let agent = self.open_agent(&conversation_id)?;
+        let (agent, lookup) = self.open_agent(&conversation_id)?;
         // Recovery must never replace a missing or unreadable original with a new session.
         let session = agent.restore_session(&session_id).await?;
         self.session_conversations.write().expect("session_conversations lock")
@@ -848,7 +859,7 @@ impl BifangRuntime {
         let cancel = CancellationToken::new();
         let handle = session.start_tool_recovery(&turn_id, cancel.clone()).await;
         let message_id = format!("msg-rec-{}", Uuid::new_v4());
-        self.spawn_turn_driver(conversation_id, turn_id.clone(), message_id.clone(), cancel, handle)
+        self.spawn_turn_driver(conversation_id, turn_id.clone(), message_id.clone(), cancel, handle, lookup)
             .await;
         Ok(SendMessageResult {
             turn_id,
@@ -1534,6 +1545,93 @@ mod tests {
             }
         }
         assert!(final_reply.contains("run_ui_tests"));
+    }
+
+    struct LookupThenApprove(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl ModelProvider for LookupThenApprove {
+        fn model_id(&self) -> &str { "lookup-approval-test" }
+
+        async fn stream(&self, messages: Vec<ModelMessage>, _: Vec<ToolDefinition>) -> Result<ModelStream> {
+            let step = self.0.fetch_add(1, Ordering::SeqCst);
+            let (name, args) = match step {
+                0 => ("remote_list_sessions", serde_json::json!({"query": "发布说明"})),
+                1 => {
+                    assert!(messages.iter().any(|m| m.content.as_deref().is_some_and(|t| t.contains("发布说明修订"))));
+                    ("remote_send_session_input", serde_json::json!({
+                        "device_id":"desk", "session_id":"launch", "content":"检查日期", "purpose":"核对发布说明"
+                    }))
+                }
+                _ => return Ok(ModelStream::new(futures::stream::iter([Ok(UnifiedResponse {
+                    text: Some("已取消".into()), finish_reason: Some("stop".into()), ..Default::default()
+                })]))),
+            };
+            Ok(ModelStream::new(futures::stream::iter([Ok(UnifiedResponse {
+                tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                    tool_call_index: Some(0), id: Some(format!("action-{step}")),
+                    name: Some(name.into()), arguments: Some(args.to_string()), arguments_is_snapshot: true,
+                }),
+                finish_reason: Some("tool_calls".into()), ..Default::default()
+            })])))
+        }
+    }
+
+    struct LookupCatalog(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl crate::remote::host_stream::RemoteHostTransport for LookupCatalog {
+        async fn invoke_device_command(&self, device: &str, cmd: serde_json::Value, _: Duration) -> Result<serde_json::Value> {
+            assert_eq!(device, "desk");
+            self.0.fetch_add(1, Ordering::SeqCst);
+            if cmd["cmd"] == "get_workspace_info" {
+                return Ok(serde_json::json!({"resp":"workspace_info","capabilities":["host_stream_v1"]}));
+            }
+            assert_eq!(cmd["cmd"], "read_stream");
+            assert_eq!(cmd["stream_id"], "@host/catalog");
+            Ok(serde_json::json!({
+                "resp":"stream_page", "stream_id":"@host/catalog", "epoch":1, "cursor":1, "oldest_seq":1,
+                "has_more":false, "truncated":false, "events":[{"seq":1,"event":"catalog-snapshot",
+                "payload":{"sessions":[{"session_id":"launch", "title":"发布说明修订",
+                    "workspace_path":"/private/移动端","headline":"hidden preview"}]}}]
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn lookup_in_the_same_turn_labels_the_approval_without_reading_message_bodies() {
+        use crate::remote::manager::{PublicConnectedDevice, SECRET_RELAY_TOKEN};
+        let dir = tempfile::tempdir().unwrap();
+        let base = BifangRuntime::open(dir.path()).unwrap();
+        base.secrets.set(SECRET_RELAY_TOKEN, "fixture-only").unwrap();
+        base.store.save_account_meta(&crate::remote::account::PersistedAccountMeta {
+            relay_url: "https://fixture.invalid".into(), login: "example".into(), user_id: "user".into(),
+            device_id: "phone".into(), device_name: "手机".into(),
+        }, now_ms()).unwrap();
+        let catalog = Arc::new(LookupCatalog(AtomicUsize::new(0)));
+        let remote = Arc::new(RemoteManager::new(base.store.clone(), base.secrets.clone(), base.events.clone())
+            .unwrap().with_override_transport(catalog.clone()));
+        remote.set_cached_devices_for_test(vec![PublicConnectedDevice {
+            id: "desk".into(), name: "工作电脑".into(), platform: "macOS".into(), online: true,
+            compatible: true, awareness_enabled: true, presence_unknown: false, summary: String::new(),
+        }]).await;
+        let rt = Arc::new(base.with_override_remote(remote)
+            .with_override_provider(|| Box::new(LookupThenApprove(AtomicUsize::new(0)))));
+        rt.send_message("primary".into(), "请电脑检查发布说明".into()).await.unwrap();
+        let mut seq = 0;
+        for _ in 0..20 {
+            for e in rt.next_events(seq, 100).await {
+                seq = e.seq;
+                if let NativeEvent::ApprovalRequested { approval_id, work_label, resource, .. } = e.event {
+                    assert_eq!(work_label.as_deref(), Some("移动端 · 「发布说明修订」"));
+                    assert_eq!(resource, "工作电脑 · 会话 launch");
+                    assert_eq!(catalog.0.load(Ordering::SeqCst), 2);
+                    rt.decide_approval(&approval_id, "deny").await.unwrap();
+                    return;
+                }
+            }
+        }
+        panic!("expected an approval after the title lookup");
     }
 
     struct RemoteWriteToolProvider {

@@ -50,6 +50,7 @@ pub struct ToolEnv {
     pub store: Arc<LocalStore>,
     pub events: Arc<EventHub>,
     pub remote: Arc<RemoteManager>,
+    pub lookup: TurnLookup,
     /// Maps obf-agent-runtime `session_id` -> UI `conversation_id`.
     pub session_conversations: Arc<RwLock<HashMap<String, String>>>,
 }
@@ -244,13 +245,52 @@ struct RemoteListSessionsOutput {
 }
 
 // A title lookup must not forward message previews or host filesystem paths.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionReference {
     id: String,
     device_id: String,
     workspace_name: String,
     title: String,
+}
+
+// A fresh agent is opened for each send or recovery. Keep only the latest scoped
+// title lookup for that turn, never the catalog, preview or filesystem path.
+#[derive(Clone, Default)]
+pub struct TurnLookup(Arc<RwLock<Option<LookupResult>>>);
+
+struct LookupResult {
+    account: String,
+    relay: String,
+    rows: Vec<SessionReference>,
+}
+
+impl TurnLookup {
+    fn replace(&self, value: Option<LookupResult>) {
+        *self.0.write().expect("turn lookup lock") = value;
+    }
+
+    pub fn target(&self, account: &str, relay: &str, device: &str, session: &str) -> Option<String> {
+        let current = self.0.read().ok()?;
+        let result = current.as_ref()?;
+        if result.account != account || result.relay != relay || account.is_empty() {
+            return None;
+        }
+        let mut matches = result.rows.iter().filter(|row| row.device_id == device && row.id == session);
+        let row = matches.next()?;
+        let title = row.title.trim();
+        if matches.next().is_some() || title.is_empty() || title == "未命名会话" ||
+            result.rows.iter().any(|other| other.device_id == device && other.id != session &&
+                other.title.trim() == title && other.workspace_name == row.workspace_name) {
+            return None;
+        }
+        let workspace = row.workspace_name.trim();
+        Some(if workspace.is_empty() || workspace == "工作区" {
+            format!("「{title}」")
+        } else {
+            format!("{workspace} · 「{title}」")
+        })
+    }
 }
 
 fn session_references(rows: Vec<ProjectedRemoteSession>, query: Option<&str>) -> RemoteListSessionsOutput {
@@ -603,7 +643,9 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
         "Read-only: Locate requested desktop work by title or workspace keywords using query. Scope by device_id when specified. Ask when ambiguous. Never call for a presence question.",
         move |args: RemoteListSessionsArgs, _ctx: ToolContext| {
             let remote = env_sess.remote.clone();
+            let lookup = env_sess.lookup.clone();
             async move {
+                lookup.replace(None);
                 let auth = remote.auth_state().await?;
                 if !auth.signed_in {
                     return Ok(RemoteListSessionsOutput {
@@ -619,7 +661,15 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                 let sessions = remote
                     .list_sessions(args.device_id.as_deref())
                     .await?;
-                Ok(session_references(sessions, args.query.as_deref()))
+                let result = session_references(sessions, args.query.as_deref());
+                if args.query.is_some() && !result.more_matches {
+                    if let Some(account) = auth.user_id {
+                        lookup.replace(Some(LookupResult {
+                            account, relay: auth.relay_url, rows: result.sessions.clone(),
+                        }));
+                    }
+                }
+                Ok(result)
             }
         },
     )?;
@@ -890,4 +940,29 @@ fn goal_lookup_returns_only_relevant_titles_and_safe_workspace_names() {
     let json = serde_json::to_string(&result).unwrap();
     assert!(!json.contains("private") && !json.contains("hidden"));
     assert_eq!(session_references(rows, None).sessions.len(), 5);
+}
+
+#[test]
+fn target_labels_require_exact_scope_and_an_unambiguous_title() {
+    let lookup = TurnLookup::default();
+    let row = SessionReference {
+        id: "work".into(), device_id: "desk".into(), workspace_name: "移动端".into(), title: "发布说明".into(),
+    };
+    let set = |rows| lookup.replace(Some(LookupResult { account: "a".into(), relay: "r".into(), rows }));
+    let target = || lookup.target("a", "r", "desk", "work");
+    set(vec![row.clone()]);
+    assert_eq!(target().as_deref(), Some("移动端 · 「发布说明」"));
+    assert!(lookup.target("b", "r", "desk", "work").is_none());
+    assert!(lookup.target("a", "other", "desk", "work").is_none());
+    assert!(lookup.target("a", "r", "different", "work").is_none());
+    assert!(lookup.target("a", "r", "desk", "different").is_none());
+    assert!(TurnLookup::default().target("a", "r", "desk", "work").is_none());
+    set(vec![row.clone(), SessionReference { id: "other".into(), ..row.clone() }]);
+    assert!(target().is_none());
+    set(vec![row.clone(), row.clone()]);
+    assert!(target().is_none());
+    set(vec![SessionReference { title: "未命名会话".into(), ..row }]);
+    assert!(target().is_none());
+    lookup.replace(None);
+    assert!(target().is_none());
 }

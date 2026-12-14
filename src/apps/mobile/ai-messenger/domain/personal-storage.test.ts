@@ -187,3 +187,17 @@ test("live state never advertises built-in background monitoring on first use or
   await archive.save(state, defaultWardrobe);
   assert.deepEqual(JSON.parse((await disk.getItem())!).state.routines, [actual]);
 });
+
+test("a scoped work title helps live approval but never enters the UI archive", async () => {
+  const state = reduce(createCleanState(), { type: "live_approval_requested", conversationId: "primary",
+    turnId: "turn", approvalId: "approval", toolName: "remote_send_session_input", resource: "电脑 · 会话 A",
+    workLabel: "临时匹配的工作标题", operation: "write", argumentsPreview: "检查进度", purpose: "检查",
+    expiresAt: 1000, now: 1 });
+  const disk = memoryDisk();
+  const archive = liveArchive(disk, () => {});
+  await archive.load();
+  await archive.save(state, defaultWardrobe);
+  assert.equal(state.messages[0].liveApproval?.workLabel, "临时匹配的工作标题");
+  assert.equal((await disk.getItem())!.includes("临时匹配的工作标题"), false);
+  assert.equal((await archive.load())?.state.messages[0].liveApproval?.resource, "电脑 · 会话 A");
+});

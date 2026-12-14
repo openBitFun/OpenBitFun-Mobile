@@ -26,6 +26,7 @@ function DecisionApp() {
       messageId: "review", requestId: state.messages.at(-1)!.id, now });
     state = reduce(state, { type: "live_approval_requested", conversationId, approvalId: "choice",
       turnId: "turn", toolName: "remote_decide_host_permission", hostDecision,
+      workLabel: hostDecision === undefined ? undefined : "移动端 · 「发布说明修订」",
       deviceName: "工作电脑", resource: "工作电脑 · 会话 launch · 请求 review",
       operation: "execute", purpose: hostDecision ? "允许检查发布说明" : "暂停修改发布说明",
       argumentsPreview: hostDecision ? "电脑将收到同意答复，相关操作可以继续。" : "将一并发送拒绝原因：需要先核对反馈。",
