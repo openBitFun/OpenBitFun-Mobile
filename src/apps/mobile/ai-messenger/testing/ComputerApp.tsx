@@ -1,10 +1,15 @@
 import { effect, mount, signal, View } from "nsh";
 import AppShell from "../AppShell";
 import { createCleanState, reduce } from "../domain/model";
-import { activeTab, appState, authState, chatDrafts, deviceListStatus, nativeBootReady } from "../store";
+import { activeTab, appState, authState, chatDrafts, deviceSource, deviceListStatus, nativeBootReady } from "../store";
 import { defaultPublicAuthState } from "../runtime/bridge";
 import { sessionSource } from "../components/DeviceSessions";
 
+let refreshes = 0;
+deviceSource.refresh = async () => {
+  if (++refreshes === 1) throw new Error("Offline");
+  return { devices: appState().devices, sessions: [] };
+};
 let attempts = 0;
 sessionSource.list = async deviceId => {
   if (++attempts === 1) throw new Error("Host stream unavailable");
@@ -22,7 +27,7 @@ function ComputerApp() {
   effect(() => {
     if (!nativeBootReady()) return;
     appState.set(reduce(createCleanState(), { type: "sync_remote_devices", devices: [
-      { id: "laptop", name: "工作 MacBook", platform: "macOS", online: true, summary: "个人电脑" },
+      { id: "laptop", name: "工作 MacBook", platform: "macOS", online: true, summary: "可按需查看会话" },
       { id: "desk", name: "书房电脑", platform: "Windows", online: false, summary: "个人电脑" },
     ], sessions: [], now: Date.now() }));
     authState.set({ ...defaultPublicAuthState, signedIn: true, userId: "owner" });

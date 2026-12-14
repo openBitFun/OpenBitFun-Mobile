@@ -218,3 +218,8 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 - 此刻 → 设备 → 查看会话 → 引用 appends a question to the primary Bifang draft. Only the computer name, workspace basename and visible title are quoted. The user can edit before sending. This does not read message bodies or resume execution. Account settings retain their read-only list.
 - Computer.ios.test.tsx uses an isolated session provider with a failed request, retry, mismatched device, Windows path and an existing draft. Repeating the reference leaves the draft unchanged. Standard and SE dark simulator passed. Reviewed [before](review-v2/implementation-2026-12-14/computer-before.jpg), [after](review-v2/implementation-2026-12-14/computer-light.jpg), [dark](review-v2/implementation-2026-12-14/computer-dark.jpg) and [draft](review-v2/implementation-2026-12-14/computer-draft-light.jpg). Now, TaskDetail, Quote, root checks and NSH check/build passed.
 - Real desktop session retrieval, title disambiguation and permission-gated follow-up remain unverified. Next check device presence freshness and interrupted access.
+
+## Computer presence freshness · 2026-12-14
+
+- Cached computer names remain visible after refresh failure. Current presence, capability summaries and session lookup wait for fresh data. Computer.ios.test.tsx injected failure and recovery in the standard simulator. Reviewed [before](review-v2/implementation-2026-12-14/stale-before.jpg) and [after](review-v2/implementation-2026-12-14/stale-after.jpg). Now, App, root checks and NSH check/build passed.
+- Design direction under discussion is to prioritize work outcomes and requests in chat and 此刻. Keep manual source lookup collapsed for now. Automatic identification of the intended desktop context is unverified.

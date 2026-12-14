@@ -5,7 +5,7 @@ import { accountSignIn } from "./accountSignIn";
 import { fontScale, keyboardFrame, Scroll, signal, View, windowSize } from "nsh";
 import { Input } from "nsh/base";
 import {
-  appState, authState, deviceListStatus, bifangColor, bifangFinish,
+  appState, authState, computerPresence, deviceListStatus, bifangColor, bifangFinish,
   checkModelConnection, clearLocalChatCache, clearModelApiKey, changeMemory, hapticSelection,
   hapticSuccess, modelConfig, notificationPrefs, pendingLogin,
   refreshAccountDevices, saveModelSettings, setBifangColor, setBifangFinish, signOutAccount,
@@ -75,7 +75,7 @@ export function SettingsAccountScreen() {
       hapticSuccess();
       feedback.set({ ok: true, text: "已刷新电脑列表" });
     } catch (error) {
-      feedback.set({ ok: false, text: "刷新失败：" + String(error) });
+      feedback.set({ ok: false, text: "暂时无法刷新电脑列表，请稍后重试。" });
     } finally {
       busy.set(false);
     }
@@ -141,10 +141,10 @@ export function SettingsAccountScreen() {
             <View class="min-w-0 flex-1 gap-0.5">
               <View class="flex-row items-center gap-2">
                 <Copy bold size={15}>{dev.name}</Copy>
-                <Copy size={11} muted>{dev.presenceUnknown ? "状态待确认" : dev.online ? "在线" : "离线"}</Copy>
+                <Copy size={11} muted>{computerPresence(dev)}</Copy>
               </View>
-              <Copy size={12} muted>{dev.platform} · {dev.summary}</Copy>
-              {dev.online && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id}/> : null}
+              <Copy size={12} muted>{dev.platform}{deviceListStatus() === "ready" && dev.summary ? " · " + dev.summary : ""}</Copy>
+              {computerPresence(dev) === "在线" && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id}/> : null}
             </View>
             <View role="switch" focusable accessibilityState={{ checked: dev.awarenessEnabled !== false }}
               onPress={() => { hapticSelection(); void toggleDeviceAwareness(dev.id, dev.awarenessEnabled === false); }}

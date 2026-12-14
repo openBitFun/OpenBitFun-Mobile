@@ -5,7 +5,7 @@ import { DeviceSessions } from "../components/DeviceSessions";
 import { LocalReminders } from "../components/LocalReminders";
 import { computed, Scroll, signal, View } from "nsh";
 import { isAvailable } from "nsh/mobile";
-import { authState, recoveryItems, removeChatReadingPosition, deviceListStatus, hapticSelection, refreshAccountDevices } from "../store";
+import { authState, recoveryItems, removeChatReadingPosition, computerPresence, deviceListStatus, hapticSelection, refreshAccountDevices } from "../store";
 import { ApprovalCard } from "../components/ApprovalCard";
 import type { pendingApprovals } from "../domain/attention";
 import { navigation, openChat } from "../navigation";
@@ -123,15 +123,15 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
               <View class="px-5 py-3.5 flex-row items-center justify-between gap-2">
                 <View class="min-w-0 flex-1 gap-0.5">
                   <Copy bold size={17}>{dev.name}</Copy>
-                  <Copy size={13} muted>{dev.platform} · {dev.summary}</Copy>
+                  <Copy size={13} muted>{dev.platform}{deviceListStatus() === "ready" && dev.summary ? " · " + dev.summary : ""}</Copy>
                 </View>
-                <View class={`rounded-full px-2.5 py-1 ${dev.online ? "bg-accent" : "bg-secondary"}`}>
-                  <Copy size={13} bold class={dev.online ? "text-accent-foreground" : "text-muted-foreground"}>
-                    {dev.presenceUnknown ? "状态待确认" : dev.online ? "在线" : "离线"}
+                <View class={`rounded-full px-2.5 py-1 ${computerPresence(dev) === "在线" ? "bg-accent" : "bg-secondary"}`}>
+                  <Copy size={13} bold class={computerPresence(dev) === "在线" ? "text-accent-foreground" : "text-muted-foreground"}>
+                    {computerPresence(dev)}
                   </Copy>
                 </View>
               </View>
-              {dev.online && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id} allowQuote/> : null}
+              {computerPresence(dev) === "在线" && dev.awarenessEnabled !== false ? <DeviceSessions deviceId={dev.id} allowQuote/> : null}
             </View>;
           })}
         </View>}

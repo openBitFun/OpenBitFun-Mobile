@@ -11,7 +11,7 @@ export function MeTab(p: { state: State }) {
   const auth = () => authState();
   const cfg = () => modelConfig();
   const coat = () => BIFANG_COLORS.find(c => c.key === bifangColor()) ?? BIFANG_COLORS[0];
-  const onlineCount = () => p.state.devices.filter(d => d.online).length;
+  const onlineCount = () => p.state.devices.filter(d => d.online && !d.presenceUnknown).length;
 
   return <View class="flex-1 bg-background">
     <Scroll class="flex-1" contentClass={isAvailable ? "pb-24" : "pb-10"}>

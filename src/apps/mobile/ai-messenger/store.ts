@@ -604,11 +604,19 @@ export async function signOutAccount(): Promise<PublicAuthState> {
   return updated;
 }
 
+export function computerPresence(device: State["devices"][number]) {
+  if (deviceListStatus() === "loading") return "确认中";
+  if (deviceListStatus() !== "ready" || device.presenceUnknown) return "状态待确认";
+  return device.online ? "在线" : "离线";
+}
+
+export const deviceSource = { refresh: refreshRemoteDevices };
+
 export async function refreshAccountDevices(): Promise<void> {
   const account = authState().userId;
   deviceListStatus.set("loading");
   try {
-    const { devices, sessions } = await refreshRemoteDevices();
+    const { devices, sessions } = await deviceSource.refresh();
     if (!authState().signedIn || authState().userId !== account) return;
     dispatch({ type: "sync_remote_devices", devices, sessions, now: Date.now() });
     deviceListStatus.set("ready");
