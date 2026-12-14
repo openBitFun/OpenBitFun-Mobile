@@ -378,7 +378,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
               <ControlIcon name="memory" size={14} tone={exists() ? "link" : "muted"}/>
               <View class="min-w-0 flex-1 gap-0.5">
                 <Copy size={12} bold={exists()} muted={!exists()} class={exists() ? "text-obf-link" : ""}>
-                  {exists() ? `已记住 · ${note.scope}` : "已撤销记住"}
+                  {exists() ? `${note.updated ? "已更新记忆" : "已记住"} · ${note.scope}` : "已撤销记住"}
                 </Copy>
                 {exists() ? <Copy size={13} lines={2}>{note.text}</Copy> : null}
               </View>

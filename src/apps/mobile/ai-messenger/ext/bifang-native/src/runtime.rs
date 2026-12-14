@@ -47,7 +47,7 @@ fn build_bifang_instructions(memories: &[StoredMemory]) -> String {
          核心原则：\n\
          1. 回复简洁清晰、结论先行，适合手机一屏阅读；语言与用户保持一致。\n\
          2. 诚实表达能力边界：当前你运行在手机前台，不要声称自己在后台持续执行或已修改用户的电脑文件。\n\
-         3. 当用户明确要求记住，或自然流露出值得长期记住的偏好、工作习惯、边界或备忘时，直接调用 `memory_save` 记下来（默认跨所有毕方对话生效；仅在明显属于单一专题的私密上下文时才设 topic_only=true）。界面会给用户展示轻量的「已记住 · 编辑 / 撤销」提示，绝不记录密码、API Key、验证码等敏感凭据，也不要把一次性闲聊写进记忆。\n\
+         3. 主动记忆（不要等用户说“记住”二字）：只要用户在正常对话中自然流露出有长期价值的个人偏好、表达习惯（回复风格/语言/详略）、长期项目背景、常用设备或工作区、边界禁忌或待记备忘，且尚未记在下方已有记忆中，就顺手调用 `memory_save` 直接记下来（默认跨所有毕方对话生效；仅明显属于单一专题的私密上下文才设 topic_only=true）。若新信息更新或纠正了下方某条已有记忆，传入 `replace_memory_id` 原地更新以免产生重复冲突；用户明确要求忘掉某条记忆时调用 `memory_forget`。界面会在回复下展示轻量的「已记住 · 编辑 / 撤销」条，无需反复请用户确认；绝不记录密码、API Key、验证码、一次性闲聊或工具原始输出。\n\
          4. 优先直接完成用户的目标。仅当需要留待以后继续时，用 `propose_task` 提议保存草稿。保存草稿不代表开始执行。\n\
          5. 当需要把讨论结论、清单沉淀为交付稿时，可调用 `publish_space_artifact`。\n\
          6. 需要帮用户给真人联系人拟消息时，只调用 `prepare_outbound_draft`，绝不替用户直接发送。\n\
@@ -59,9 +59,9 @@ fn build_bifang_instructions(memories: &[StoredMemory]) -> String {
     prompt.push_str("10. 用户询问今天/本周日程或空闲时段时，可调用 `calendar_list_events` 查询本机 iPhone 日历；用户明确要求创建日程时调用 `calendar_create_event`，会先在手机上弹出预览供用户确认。\n\
          11. 用户明确要求若干秒、分钟或小时后提醒时，调用 `schedule_reminder`，系统会请用户确认，成功后才能说已设好。只支持从确认时起计时的一次性固定内容通知。指定钟点时请用户确认相对时长。当前无法安排周期性晨报或在将来读取邮箱或外部设备。\n");
     if !memories.is_empty() {
-        prompt.push_str("\n用户已确认的长期记忆（仅供参考，请尊重其中边界）：\n");
+        prompt.push_str("\n用户已有的长期记忆（仅供参考，请尊重其中边界；若用户更新或要求遗忘某条，使用对应 id）：\n");
         for item in memories.iter().take(24) {
-            prompt.push_str(&format!("- [{}] {}（来源：{}）\n", item.scope, item.text, item.source));
+            prompt.push_str(&format!("- [id:{}] [{}] {}（来源：{}）\n", item.id, item.scope, item.text, item.source));
         }
     }
     prompt
@@ -967,6 +967,7 @@ fn tool_started_label(tool_name: &str) -> String {
         "web_fetch" => "正在读取网页内容…".to_string(),
         "memory_search" => "正在查阅你的长期记忆…".to_string(),
         "memory_save" => "正在记住这条信息…".to_string(),
+        "memory_forget" => "正在移除这条记忆…".to_string(),
         "memory_propose_save" => "正在整理记忆提议…".to_string(),
         "propose_task" => "正在整理任务提案…".to_string(),
         "publish_space_artifact" => "正在沉淀交付物到「此刻」…".to_string(),
@@ -2360,6 +2361,144 @@ mod tests {
             .unwrap_err();
         assert!(retry_err.to_string().contains("禁止自动重复执行"));
         assert_eq!(lost_writes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn proactive_memory_save_updates_dedupes_and_forgets_across_topics() {
+        struct ScriptedMemoryProvider {
+            step: Arc<AtomicUsize>,
+            saved_id: Arc<std::sync::Mutex<String>>,
+        }
+
+        #[async_trait::async_trait]
+        impl ModelProvider for ScriptedMemoryProvider {
+            fn model_id(&self) -> &str { "proactive-mem-test" }
+            async fn stream(
+                &self,
+                _messages: Vec<ModelMessage>,
+                _tools: Vec<ToolDefinition>,
+            ) -> Result<ModelStream> {
+                let idx = self.step.fetch_add(1, Ordering::SeqCst);
+                let id = self.saved_id.lock().unwrap().clone();
+                let resp = match idx {
+                    0 => UnifiedResponse {
+                        tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                            tool_call_index: Some(0),
+                            id: Some("call_save_1".into()),
+                            name: Some("memory_save".into()),
+                            arguments: Some(r#"{"scope":"偏好","text":"汇报先说结论，最多列 3 点。"}"#.into()),
+                            arguments_is_snapshot: true,
+                        }),
+                        finish_reason: Some("tool_calls".into()),
+                        ..Default::default()
+                    },
+                    2 => UnifiedResponse {
+                        tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                            tool_call_index: Some(0),
+                            id: Some("call_save_dup".into()),
+                            name: Some("memory_save".into()),
+                            arguments: Some(r#"{"scope":"偏好","text":"汇报先说结论最多列3点"}"#.into()),
+                            arguments_is_snapshot: true,
+                        }),
+                        finish_reason: Some("tool_calls".into()),
+                        ..Default::default()
+                    },
+                    4 => UnifiedResponse {
+                        tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                            tool_call_index: Some(0),
+                            id: Some("call_save_upd".into()),
+                            name: Some("memory_save".into()),
+                            arguments: Some(serde_json::json!({
+                                "scope": "工作",
+                                "text": "汇报时展开细节，不限 3 点",
+                                "replace_memory_id": id
+                            }).to_string()),
+                            arguments_is_snapshot: true,
+                        }),
+                        finish_reason: Some("tool_calls".into()),
+                        ..Default::default()
+                    },
+                    6 => UnifiedResponse {
+                        tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                            tool_call_index: Some(0),
+                            id: Some("call_forget_1".into()),
+                            name: Some("memory_forget".into()),
+                            arguments: Some(serde_json::json!({ "memory_id": id }).to_string()),
+                            arguments_is_snapshot: true,
+                        }),
+                        finish_reason: Some("tool_calls".into()),
+                        ..Default::default()
+                    },
+                    _ => UnifiedResponse {
+                        text: Some("好的".into()),
+                        finish_reason: Some("stop".into()),
+                        ..Default::default()
+                    },
+                };
+                Ok(ModelStream::new(futures::stream::iter([Ok(resp)])))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let step = Arc::new(AtomicUsize::new(0));
+        let saved_id = Arc::new(std::sync::Mutex::new(String::new()));
+        let sf = step.clone();
+        let idf = saved_id.clone();
+        let rt = Arc::new(
+            BifangRuntime::open(dir.path())
+                .unwrap()
+                .with_override_provider(move || Box::new(ScriptedMemoryProvider { step: sf.clone(), saved_id: idf.clone() })),
+        );
+
+        let mut seq = 0u64;
+        async fn run_turn(rt: Arc<BifangRuntime>, conv: &str, text: &str, mut seq: u64) -> (u64, Vec<NativeEvent>) {
+            rt.send_message(conv.into(), text.into()).await.unwrap();
+            let mut events = Vec::new();
+            for _ in 0..30 {
+                for item in rt.next_events(seq, 200).await {
+                    seq = item.seq;
+                    let done = matches!(item.event, NativeEvent::TurnFinished { .. });
+                    events.push(item.event);
+                    if done { return (seq, events); }
+                }
+            }
+            panic!("turn timed out");
+        }
+
+        // 1. Save global memory from topic-a
+        let (next_seq, ev1) = run_turn(rt.clone(), "topic-a", "以后汇报先说结论", seq).await;
+        seq = next_seq;
+        let mem_id = ev1.iter().find_map(|e| match e {
+            NativeEvent::MemorySaved { memory_id, updated, scoped_to_conversation, .. } => {
+                assert!(!updated);
+                assert!(!scoped_to_conversation);
+                Some(memory_id.clone())
+            }
+            _ => None,
+        }).expect("expected MemorySaved");
+        *saved_id.lock().unwrap() = mem_id.clone();
+        assert_eq!(rt.store.list_memories("", Some("primary")).unwrap().len(), 1);
+        assert_eq!(rt.store.list_memories("", Some("topic-b")).unwrap().len(), 1);
+
+        // 2. Duplicate normalized save is deduplicated (no second MemorySaved event, still 1 row)
+        let (next_seq, ev2) = run_turn(rt.clone(), "topic-b", "重复说一遍", seq).await;
+        seq = next_seq;
+        assert!(!ev2.iter().any(|e| matches!(e, NativeEvent::MemorySaved { .. })));
+        assert_eq!(rt.list_memories().unwrap().len(), 1);
+
+        // 3. In-place update via replace_memory_id
+        let (next_seq, ev3) = run_turn(rt.clone(), "primary", "改成详细汇报", seq).await;
+        seq = next_seq;
+        assert!(ev3.iter().any(|e| matches!(e, NativeEvent::MemorySaved { memory_id, updated: true, .. } if memory_id == &mem_id)));
+        let rows = rt.store.list_memories("", Some("topic-a")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].scope, "工作");
+        assert_eq!(rows[0].text, "汇报时展开细节，不限 3 点");
+
+        // 4. Natural-language forget via memory_forget
+        let (_, ev4) = run_turn(rt.clone(), "primary", "把那条汇报偏好忘掉", seq).await;
+        assert!(ev4.iter().any(|e| matches!(e, NativeEvent::MemoryForgotten { memory_id, .. } if memory_id == &mem_id)));
+        assert!(rt.list_memories().unwrap().is_empty());
     }
 }
 

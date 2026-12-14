@@ -93,6 +93,7 @@ export interface SavedMemoryNote {
   text: string;
   source: string;
   conversationId?: string;
+  updated?: boolean;
 }
 export interface MemoryProposal {
   id: string;

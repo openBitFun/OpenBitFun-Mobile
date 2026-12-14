@@ -47,7 +47,7 @@ export type Action =
   | { type: "add_memory"; nativeConfirmed?: boolean; conversationId: string | null; id: string; scope: MemoryItem["scope"]; text: string; source: string }
   | { type: "update_memory"; nativeConfirmed?: boolean; id: string; scope: MemoryItem["scope"]; text: string; conversationId?: string }
   | { type: "attach_memory_references"; conversationId: string; memories: ReferencedMemory[] }
-  | { type: "record_saved_memory"; conversationId: string; id: string; scope: MemoryItem["scope"]; text: string; source: string; scopedToConversation: boolean }
+  | { type: "record_saved_memory"; conversationId: string; id: string; scope: MemoryItem["scope"]; text: string; source: string; scopedToConversation: boolean; updated?: boolean }
   | { type: "complete"; taskId: string; artifactId: string; title: string; body: string; messageId: string; now: number }
   | { type: "mark_read"; conversationId: string }
   | { type: "stream_start"; conversationId: string; turnId: string; messageId: string; now: number; requestId?: string; model?: string }
@@ -732,6 +732,7 @@ export function reduce(state: State, action: Action): State {
             text,
             source: action.source,
             ...(scopedConv ? { conversationId: scopedConv } : {}),
+            ...(action.updated ? { updated: true } : {}),
           }],
         };
       }) : state.messages;

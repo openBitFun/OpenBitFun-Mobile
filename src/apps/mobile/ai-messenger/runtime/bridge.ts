@@ -155,7 +155,8 @@ export type NativeEvent =
   | { type: "tool_started"; conversation_id: string; turn_id: string; tool_name: string; summary: string }
   | { type: "tool_finished"; conversation_id: string; turn_id: string; tool_name: string; outcome: string }
   | { type: "memory_proposed"; conversation_id: string; proposal_id: string; scope: MemoryItem["scope"]; text: string; source: string }
-  | { type: "memory_saved"; conversation_id: string; memory_id: string; scope: MemoryItem["scope"]; text: string; source: string; scoped_to_conversation: boolean }
+  | { type: "memory_saved"; conversation_id: string; memory_id: string; scope: MemoryItem["scope"]; text: string; source: string; scoped_to_conversation: boolean; updated?: boolean }
+  | { type: "memory_forgotten"; conversation_id: string; memory_id: string }
   | { type: "memory_referenced"; conversation_id: string; memories: ReferencedMemory[] }
   | {
       type: "proposal_created";

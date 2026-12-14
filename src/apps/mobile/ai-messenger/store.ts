@@ -293,7 +293,11 @@ function handleNativeEvent(ev: NativeEvent) {
         text: ev.text,
         source: ev.source,
         scopedToConversation: ev.scoped_to_conversation,
+        updated: ev.updated,
       });
+      return;
+    case "memory_forgotten":
+      dispatch({ type: "forget_memory", memoryId: ev.memory_id });
       return;
     case "proposal_created":
       dispatch({

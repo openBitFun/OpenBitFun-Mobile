@@ -72,6 +72,11 @@ pub enum NativeEvent {
         text: String,
         source: String,
         scoped_to_conversation: bool,
+        updated: bool,
+    },
+    MemoryForgotten {
+        conversation_id: String,
+        memory_id: String,
     },
     MemoryReferenced {
         conversation_id: String,

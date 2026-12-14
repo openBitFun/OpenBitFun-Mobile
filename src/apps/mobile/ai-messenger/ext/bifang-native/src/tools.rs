@@ -34,6 +34,7 @@ pub fn is_auto_approved_tool(tool_name: &str) -> bool {
         tool_name,
         "memory_search"
             | "memory_save"
+            | "memory_forget"
             | "memory_propose_save"
             | "propose_task"
             | "publish_space_artifact"
@@ -101,6 +102,9 @@ struct MemorySaveArgs {
     scope: String,
     /// Concise, user-readable statement to remember (never store passwords, API keys, or OTP codes).
     text: String,
+    /// Optional existing memory ID (from the known memories list) to update in place when a preference or fact changes.
+    #[serde(default)]
+    replace_memory_id: Option<String>,
     /// Set true ONLY when the memory should stay private to this single topic; defaults to false (available across all Bifang chats).
     #[serde(default)]
     topic_only: bool,
@@ -114,7 +118,52 @@ struct MemorySaveOutput {
     memory_id: String,
     scope: String,
     scoped_to_conversation: bool,
+    updated: bool,
     status: &'static str,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MemoryForgetArgs {
+    /// Existing memory ID to forget at the user's request.
+    memory_id: String,
+}
+
+#[derive(Serialize)]
+struct MemoryForgetOutput {
+    memory_id: String,
+    removed: bool,
+}
+
+fn normalize_memory_key(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '，' | '。' | '、' | '！' | '？' | '：' | '；' | ',' | '.' | '!' | '?' | ':' | ';' | '“' | '”' | '"' | '\'' | '（' | '）' | '(' | ')'))
+        .flat_map(|ch| ch.to_lowercase())
+        .collect()
+}
+
+fn looks_like_secret(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if lower.contains("sk-")
+        || lower.contains("ghp_")
+        || lower.contains("gho_")
+        || lower.contains("bearer ")
+        || lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("-----begin ")
+    {
+        return true;
+    }
+    let has_sensitive_word = lower.contains("密码")
+        || lower.contains("口令")
+        || lower.contains("验证码")
+        || lower.contains("password")
+        || lower.contains("secret")
+        || lower.contains("token");
+    if has_sensitive_word && text.chars().filter(|c| c.is_ascii_alphanumeric()).count() >= 6 {
+        return true;
+    }
+    false
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -489,7 +538,7 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
     let env_save_mem = env.clone();
     let memory_save = Tool::new(
         "memory_save",
-        "Directly save a durable user preference, work habit, boundary, or personal memo into local memory with an inline undo notice in chat. Defaults to global across all Bifang conversations unless topic_only is true. Never store secrets, passwords, API keys, or one-off chatter.",
+        "Proactively save or update a durable user preference, work habit, project context, boundary, or memo in local memory without waiting for the user to say 'remember'. Pass `replace_memory_id` to update an existing memory in place when a preference changes. Defaults to global across all Bifang chats unless `topic_only` is true. Never store secrets, passwords, API keys, OTPs, or one-off chatter.",
         move |args: MemorySaveArgs, ctx: ToolContext| {
             let env = env_save_mem.clone();
             async move {
@@ -497,14 +546,47 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                 if text.is_empty() {
                     anyhow::bail!("记忆内容不能为空");
                 }
+                if looks_like_secret(&text) {
+                    anyhow::bail!("出于安全边界，不能将密码、密钥、令牌或验证码存入记忆。");
+                }
                 let conversation_id = env.conversation_id_for(&ctx);
-                let memory_id = format!("mem-{}", Uuid::new_v4());
                 let scope = match args.scope.trim() {
                     "偏好" | "工作" | "边界" | "备忘" => args.scope.trim().to_string(),
                     _ => "偏好".to_string(),
                 };
+                let existing_all = env.store.list_memories(&env.account_id, None)?;
+                let replace_id = args
+                    .replace_memory_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|id| existing_all.iter().find(|m| m.id == id).map(|m| m.id.clone()));
+
+                let normalized_new = normalize_memory_key(&text);
+                if replace_id.is_none() && !normalized_new.is_empty() {
+                    if let Some(dup) = existing_all
+                        .iter()
+                        .find(|m| normalize_memory_key(&m.text) == normalized_new)
+                    {
+                        return Ok(MemorySaveOutput {
+                            memory_id: dup.id.clone(),
+                            scope: dup.scope.clone(),
+                            scoped_to_conversation: dup
+                                .conversation_id
+                                .as_deref()
+                                .is_some_and(|c| !c.is_empty()),
+                            updated: false,
+                            status: "already_saved",
+                        });
+                    }
+                }
+
+                let updated = replace_id.is_some();
+                let memory_id = replace_id.unwrap_or_else(|| format!("mem-{}", Uuid::new_v4()));
                 let default_source = if conversation_id == "primary" {
-                    "主对话 · 自动记住".to_string()
+                    if updated { "主对话 · 自动更新".to_string() } else { "主对话 · 自动记住".to_string() }
+                } else if updated {
+                    "专题 · 自动更新".to_string()
                 } else {
                     "专题 · 自动记住".to_string()
                 };
@@ -514,10 +596,11 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                     .filter(|s| !s.is_empty())
                     .unwrap_or(default_source);
                 let scoped_to_conversation = args.topic_only && conversation_id != "primary";
+                // Empty string "" marks a confirmed global memory in SQLite (distinct from legacy NULL).
                 let stored_conv = if scoped_to_conversation {
-                    Some(conversation_id.clone())
+                    conversation_id.clone()
                 } else {
-                    None
+                    String::new()
                 };
                 let memory = StoredMemory {
                     id: memory_id.clone(),
@@ -525,9 +608,9 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                     text: text.clone(),
                     source: source.clone(),
                     created_at: now_ms(),
-                    conversation_id: stored_conv.clone(),
+                    conversation_id: Some(stored_conv.clone()),
                 };
-                env.store.upsert_memory(&env.account_id, &memory, stored_conv.as_deref())?;
+                env.store.upsert_memory(&env.account_id, &memory, Some(&stored_conv))?;
                 env.events.push(NativeEvent::MemorySaved {
                     conversation_id,
                     memory_id: memory_id.clone(),
@@ -535,13 +618,39 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                     text,
                     source,
                     scoped_to_conversation,
+                    updated,
                 });
                 Ok(MemorySaveOutput {
                     memory_id,
                     scope,
                     scoped_to_conversation,
-                    status: "saved",
+                    updated,
+                    status: if updated { "updated" } else { "saved" },
                 })
+            }
+        },
+    )?;
+
+    let env_forget_mem = env.clone();
+    let memory_forget = Tool::new(
+        "memory_forget",
+        "Delete an existing local memory by ID when the user explicitly asks to forget or remove it.",
+        move |args: MemoryForgetArgs, ctx: ToolContext| {
+            let env = env_forget_mem.clone();
+            async move {
+                let id = args.memory_id.trim().to_string();
+                if id.is_empty() {
+                    anyhow::bail!("memory_id 不能为空");
+                }
+                let conversation_id = env.conversation_id_for(&ctx);
+                let removed = env.store.delete_memory(&env.account_id, &id)?;
+                if removed {
+                    env.events.push(NativeEvent::MemoryForgotten {
+                        conversation_id,
+                        memory_id: id.clone(),
+                    });
+                }
+                Ok(MemoryForgetOutput { memory_id: id, removed })
             }
         },
     )?;
@@ -1090,6 +1199,7 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
         web_fetch,
         memory_search,
         memory_save,
+        memory_forget,
         memory_propose_save,
         propose_task,
         publish_space_artifact,
@@ -1153,4 +1263,17 @@ fn target_labels_require_exact_scope_and_an_unambiguous_title() {
     assert!(target().is_none());
     lookup.replace(None);
     assert!(target().is_none());
+}
+
+#[test]
+fn proactive_memory_helpers_normalize_and_guard_secrets() {
+    assert_eq!(
+        normalize_memory_key("汇报时，先用一句话说结论！"),
+        normalize_memory_key("汇报时先用一句话说结论")
+    );
+    assert!(looks_like_secret("我的 API key 是 sk-1234567890abcdef"));
+    assert!(looks_like_secret("登录验证码 849201"));
+    assert!(looks_like_secret("GitHub token ghp_abcdef123456"));
+    assert!(!looks_like_secret("我平时主要用 MacBook Pro 和 wgq_server"));
+    assert!(!looks_like_secret("回复结论先行，最多列 3 条重点"));
 }
