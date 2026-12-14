@@ -189,3 +189,10 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 
 - Successful native saves and list reads mark confirmed rows. Startup reconciles these against a successful full list, including an empty list. Failed reads, Web and legacy unconfirmed records retain their local data.
 - Serialized stale archive regression passed for empty and partial remaining sets. Root checks (20 + 57 + 3), color audit, NSH check/build and MemoryProposal iOS E2E passed. A process kill between the native and archive writes has not been reproduced on iOS. Next inspect editing and leaving the outbound draft preview.
+
+## Outbound preview · 2026-12-14
+
+- Reproduced a clipped send button with a long display name and lost edits on return. The recipient now has a dedicated row with the login when available. The source card and preview share edits keyed by account, thread, peer and source message. Session reset clears this transient state. No additional unsent text is archived.
+- Uncommitted IME input disables sending. Recheck account and recipient at submission. Unknown results retain the draft and link to the conversation. Resending requires confirmation. Acknowledged submissions are labelled submitted since the outbox can queue offline.
+- Outbound.ios.test.tsx opens a seeded suggestion, composes, edits, returns, reopens, simulates a lost acknowledgement, cancels and confirms retry. The test transport accepts only the expected body and thread. No real message sent. Passed light and dark SE, Quote, Threads, root checks and NSH check/build. Reviewed [before](review-v2/implementation-2026-12-14/outbound-before.jpg), [after](review-v2/implementation-2026-12-14/outbound-light.jpg), [dark](review-v2/implementation-2026-12-14/outbound-dark.jpg) and [pending verification](review-v2/implementation-2026-12-14/outbound-card.jpg).
+- Remaining P1 work includes the ordinary direct composer retry path and distinction between rejected and unknown submissions. Restart loses transient edits and preview status. Real relay delivery remains unverified.

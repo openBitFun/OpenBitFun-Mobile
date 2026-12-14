@@ -64,9 +64,13 @@ const readingArchive = chatReadingArchive(Storage, message => {
 });
 
 export const directSendState = signal<Record<string, "sending" | "unknown" | "signedOut" | undefined>>({});
+type PreviewEdit = { body: string; status: "editing" | "sending" | "unknown" | "submitted" };
+export const previewEdits = signal<Record<string, PreviewEdit | undefined>>({});
+export const previewTransport = { send: sendDirectImMessage };
 let chatSession = 0;
 function clearChatSession() {
   chatSession++;
+  previewEdits.set({});
   memoryWrites.set({});
   recoveryItems.set([]);
   recovering.set(null);

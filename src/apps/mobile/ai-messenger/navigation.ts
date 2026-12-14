@@ -4,6 +4,8 @@ import { activeConversationId, activeTab } from "./store";
 
 export type OutboundDraft = {
   kind: "direct_im";
+  editKey: string;
+  login?: string;
   threadId: string;
   recipient: string;
   requestedRecipient: string;

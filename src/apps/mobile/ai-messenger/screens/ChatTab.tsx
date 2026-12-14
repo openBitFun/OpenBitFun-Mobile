@@ -1,7 +1,7 @@
 import { RecoveryCard } from "../components/RecoveryCard";
 import { computed, effect, Keyboard, keyboardFrame, List, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { Button } from "nsh/base";
-import { activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
+import { previewEdits, activeConversationId, activeTab, activeTurnConversationId, activeTurnId, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, submitDirectDraft, sendToBifang } from "../store";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
 import { ApprovalCard } from "../components/ApprovalCard";
@@ -196,18 +196,20 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       const sug = message.outboundDraft;
       const matchedThread = resolveDraftRecipient(p.state.conversations, sug.recipient);
       const accountId = authState().userId;
+      const editKey = JSON.stringify([accountId, matchedThread?.id, matchedThread?.peerUserId, message.id]);
+      const edit = () => previewEdits()[editKey];
       return <View class="items-start w-full">
         <View class="w-full max-w-[356px] rounded-2xl border border-border bg-card p-4 gap-2">
-          <Copy size={11} bold class="text-obf-link">拟给「{sug.recipient}」的草稿（不会自动发出）</Copy>
-          <View testID={"draft-body-" + message.id}><Copy size={14}>{sug.body}</Copy></View>
+          <Copy size={13} bold class={edit()?.status === "unknown" ? "text-obf-warning-ink" : "text-obf-link"}>给 {sug.recipient} · {edit()?.status === "unknown" ? "发送结果待核对" : edit()?.status === "sending" ? "发送中" : edit()?.status === "submitted" ? "已提交" : edit() ? "已编辑草稿" : "草稿"}</Copy>
+          <View testID={"draft-body-" + message.id}><Copy size={16}>{edit()?.body ?? sug.body}</Copy></View>
           {sug.note ? <Copy size={12} muted>仅自己可见 · {sug.note}</Copy> : null}
           {matchedThread?.peerUserId && accountId ? <View role="button" focusable
-            onPress={() => navigation.push({
+            onPress={() => edit()?.status === "submitted" ? openChat(matchedThread.id) : navigation.push({
               name: "outbound_preview",
-              draft: { kind: "direct_im", threadId: matchedThread.id, recipient: matchedThread.title, requestedRecipient: sug.recipient, peerUserId: matchedThread.peerUserId!, accountId, initialText: sug.body },
+              draft: { kind: "direct_im", editKey, login: matchedThread.peerLogin, threadId: matchedThread.id, recipient: matchedThread.title, requestedRecipient: sug.recipient, peerUserId: matchedThread.peerUserId!, accountId, initialText: sug.body },
             })}
-            class="self-start rounded-full bg-primary px-3.5 py-1.5 mt-1">
-            <Copy size={12} bold class="text-primary-foreground">编辑并预览发送 ›</Copy>
+            class="self-start min-h-11 justify-center rounded-full bg-primary px-4 mt-1">
+            <Copy size={14} bold class="text-primary-foreground">{edit()?.status === "submitted" ? "查看会话" : edit()?.status === "unknown" ? "核对发送结果" : "编辑并预览发送"}</Copy>
           </View> : <Copy size={12} muted>{accountId ? "请用联系人的完整账号核对收件人。" : "登录并关联联系人后可发送。"}</Copy>}
         </View>
       </View>;
