@@ -51,6 +51,7 @@ export interface RemoteSession {
   linkedTaskId?: string;
 }
 export interface MemoryItem {
+  nativeConfirmed?: boolean;
   id: string;
   scope: "偏好" | "工作" | "边界" | "备忘";
   text: string;

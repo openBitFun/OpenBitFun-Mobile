@@ -468,3 +468,16 @@ test("stale unread snapshots cannot reopen a read conversation", () => {
   state = reduce(state, { ...snapshot, lastServerSeq: 5, unreadCount: 1 });
   assert.equal(conversationById(state, "inbox")?.unreadCount, 1);
 });
+
+test("a complete native list reconciles stale confirmed rows and preserves legacy memories", () => {
+  const base = { ...initialState(), memories: [] };
+  const local = { type: "add_memory", scope: "偏好", text: "简短", source: "手动添加", conversationId: null } as const;
+  const legacy = reduce(base, { ...local, id: "legacy" });
+  const saved = reduce(legacy, { ...local, id: "saved", nativeConfirmed: true });
+  const restored = JSON.parse(JSON.stringify(saved));
+  const empty = reduce(restored, { type: "sync_memories", memories: [] });
+  assert.deepEqual(empty.memories.map(item => item.id), ["legacy"]);
+  const listed = reduce(restored, { type: "sync_memories", memories: legacy.memories });
+  assert.deepEqual(listed.memories.map(item => item.id), ["legacy"]);
+  assert.deepEqual(reduce(listed, { type: "sync_memories", memories: [] }).memories, []);
+});

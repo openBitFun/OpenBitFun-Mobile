@@ -128,7 +128,7 @@ async function initNativeRuntime() {
     const [cfg, auth, memories, recovery] = await Promise.all([
       loadModelConfig().catch(() => defaultPublicModelConfig),
       restoreAuth().catch(() => defaultPublicAuthState),
-      listNativeMemories().catch(() => []),
+      platform.os === "web" ? null : listNativeMemories().catch(() => null),
       reconcileAgentRecovery().catch(() => []),
     ]);
     modelConfig.set(cfg);
@@ -136,7 +136,7 @@ async function initNativeRuntime() {
     if (!auth.signedIn || auth.requiresDeviceAuthorization) {
       dispatch({ type: "sync_remote_devices", devices: [], sessions: [], now: Date.now() });
     }
-    if (memories.length) {
+    if (memories && (memories.length || appState().memories.length)) {
       dispatch({ type: "sync_memories", memories });
     }
     recoveryItems.set(recovery);
@@ -381,7 +381,7 @@ export async function changeMemory(action: MemoryChange): Promise<boolean> {
       }
     }
     if (session !== chatSession) return false;
-    dispatch(action);
+    dispatch(action.type === "forget_memory" || platform.os === "web" ? action : { ...action, nativeConfirmed: true });
     const remaining = { ...memoryWrites() };
     delete remaining[id];
     memoryWrites.set(remaining);

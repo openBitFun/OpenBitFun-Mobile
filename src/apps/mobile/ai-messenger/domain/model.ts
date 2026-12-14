@@ -43,7 +43,7 @@ export type Action =
   | { type: "set_connected_online"; online: boolean; now: number }
   | { type: "toggle_routine"; routineId: string }
   | { type: "forget_memory"; memoryId: string }
-  | { type: "add_memory"; conversationId: string | null; id: string; scope: MemoryItem["scope"]; text: string; source: string }
+  | { type: "add_memory"; nativeConfirmed?: boolean; conversationId: string | null; id: string; scope: MemoryItem["scope"]; text: string; source: string }
   | { type: "complete"; taskId: string; artifactId: string; title: string; body: string; messageId: string; now: number }
   | { type: "mark_read"; conversationId: string }
   | { type: "stream_start"; conversationId: string; turnId: string; messageId: string; now: number; requestId?: string; model?: string }
@@ -52,7 +52,7 @@ export type Action =
   | { type: "stream_tool_note"; messageId: string; note?: string }
   | { type: "stream_finish"; messageId: string; status: "completed" | "cancelled" | "failed" | "unknown"; text: string }
   | { type: "propose_memory"; conversationId: string; proposalId: string; scope: MemoryItem["scope"]; text: string; source: string; now: number }
-  | { type: "decide_memory_proposal"; messageId: string; decision: "accept" | "dismiss" }
+  | { type: "decide_memory_proposal"; nativeConfirmed?: boolean; messageId: string; decision: "accept" | "dismiss" }
   | { type: "sync_memories"; memories: MemoryItem[] }
   | { type: "publish_space_artifact"; conversationId: string; artifactId: string; spaceId: string; title: string; kind: SpaceItem["kind"]; summary: string; body: string; metric: string; now: number }
   | { type: "suggest_outbound_draft"; conversationId: string; recipient: string; body: string; note?: string; now: number }
@@ -629,7 +629,7 @@ export function reduce(state: State, action: Action): State {
       if (!text || state.memories.some(m => m.id === action.id)) return state;
       return {
         ...state,
-        memories: [{ id: action.id, scope: action.scope, text, source: action.source }, ...state.memories]
+        memories: [{ nativeConfirmed: action.nativeConfirmed, id: action.id, scope: action.scope, text, source: action.source }, ...state.memories]
       };
     }
     case "complete": {
@@ -780,7 +780,7 @@ export function reduce(state: State, action: Action): State {
       if (!target || !prop || prop.status !== "pending") return state;
       const status = action.decision === "accept" ? "accepted" : "dismissed";
       const memories = action.decision === "accept" && !state.memories.some(m => m.id === prop.id)
-        ? [{ id: prop.id, scope: prop.scope, text: prop.text, source: prop.source }, ...state.memories]
+        ? [{ nativeConfirmed: action.nativeConfirmed, id: prop.id, scope: prop.scope, text: prop.text, source: prop.source }, ...state.memories]
         : state.memories;
       return {
         ...state,
@@ -794,9 +794,10 @@ export function reduce(state: State, action: Action): State {
     }
     case "sync_memories": {
       const byId = new Map<string, MemoryItem>();
-      for (const item of action.memories) byId.set(item.id, item);
+      for (const item of action.memories) byId.set(item.id, { ...item, nativeConfirmed: true });
       for (const item of state.memories) {
-        if (!byId.has(item.id)) byId.set(item.id, item);
+        // Only a confirmed native row can be removed by its absence in a full list.
+        if (item.nativeConfirmed !== true && !byId.has(item.id)) byId.set(item.id, item);
       }
       return { ...state, memories: Array.from(byId.values()) };
     }

@@ -184,3 +184,8 @@ Surface genuine published results on 此刻, clarify their origin in chat and re
 - Settings exposes the category and shared scope before saving. An unchanged retry keeps its original ID. GenUI distinguishes deletion from saving. Reviewed [before](review-v2/implementation-2026-12-14/memory-scope-before.jpg), [after](review-v2/implementation-2026-12-14/memory-note.jpg), [retry](review-v2/implementation-2026-12-14/mem-retry-light.jpg) and [small dark](review-v2/implementation-2026-12-14/mem-retry-dark.jpg).
 - MemoryFailure.ios.test.tsx injects the first save and delete errors at the persistence boundary. Retry uses the native bridge. Editing during delayed save preserves the new input. Both simulators passed, along with Memory, MemoryProposal, Card, root checks and NSH check/build. No physical storage failure induced. Default type is the visual reference, with targeted accessibility checks for critical controls.
 - Remaining risk is stale archive data after native deletion. Check how to reconcile confirmed native records without discarding legacy local data.
+
+## Memory archive reconciliation · 2026-12-14
+
+- Successful native saves and list reads mark confirmed rows. Startup reconciles these against a successful full list, including an empty list. Failed reads, Web and legacy unconfirmed records retain their local data.
+- Serialized stale archive regression passed for empty and partial remaining sets. Root checks (20 + 57 + 3), color audit, NSH check/build and MemoryProposal iOS E2E passed. A process kill between the native and archive writes has not been reproduced on iOS. Next inspect editing and leaving the outbound draft preview.
