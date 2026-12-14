@@ -87,6 +87,20 @@ export function Home() {
       {tab() === "此刻" ? <NowTab approvals={approvals()} clock={attentionClock()} state={state()} topInset={safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
       {tab() === "我的" ? <MeTab state={state()} topInset={safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
     </View>
+    {/* Progressive feathered edge fade at top & bottom (no hard borders or opaque slabs) */}
+    <View class="absolute left-0 right-0 bg-background" style={{
+      top: 0,
+      height: safeArea().top + headerHeight() + 26,
+      pointerEvents: "none",
+      backdropFilter: "blur(10px)",
+      maskImage: "linear-gradient(to bottom, black 0%, black 44%, rgba(0,0,0,0.55) 72%, transparent 100%)",
+    }}/>
+    {keyboardFrame().height > 0 || tab() === "对话" ? null : <View class="absolute left-0 right-0 bottom-0 bg-background" style={{
+      height: tabBarHeight() + 36,
+      pointerEvents: "none",
+      backdropFilter: "blur(10px)",
+      maskImage: "linear-gradient(to top, black 0%, black 42%, rgba(0,0,0,0.55) 72%, transparent 100%)",
+    }}/>}
     <View class="absolute left-0 right-0" style={{ top: safeArea().top + 4, pointerEvents: "box-none" }}
       onLayout={e => headerHeight.set(Math.max(44, e.bounds.size.height))}>
       <View class="px-4 pb-1 flex-row items-center gap-2" style={{ pointerEvents: "box-none" }}>

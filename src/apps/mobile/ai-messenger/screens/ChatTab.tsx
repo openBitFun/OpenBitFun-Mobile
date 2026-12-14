@@ -702,6 +702,12 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
 
   return <View class="flex-1 bg-background">
     {historyForThread(threadId())}
+    <View class="absolute left-0 right-0 bottom-0 bg-background" style={{
+      height: bottomInset() + composerHeight() + 26,
+      pointerEvents: "none",
+      backdropFilter: "blur(10px)",
+      maskImage: "linear-gradient(to top, black 0%, black 44%, rgba(0,0,0,0.55) 74%, transparent 100%)",
+    }}/>
     {composerForThread(threadId())}
   </View>;
 }
