@@ -37,11 +37,15 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   });
 
   effect(() => {
-    if (conversation().unreadCount > 0) {
-      dispatch({ type: "mark_read", conversationId: conversation().id });
-      if (conversation().isLiveIm && conversation().lastServerSeq) {
-        markLiveImRead(conversation().id, conversation().lastServerSeq!);
-      }
+    const thread = conversation();
+    if (!thread.unreadCount) return;
+    // A snapshot can arrive before its history. Don't acknowledge an unseen message
+    // if the pull is slow or fails while this chat is open.
+    if (thread.isLiveIm && thread.lastServerSeq &&
+        !messages().some(message => message.serverSeq === thread.lastServerSeq)) return;
+    dispatch({ type: "mark_read", conversationId: thread.id });
+    if (authState().signedIn && thread.isLiveIm && thread.lastServerSeq) {
+      markLiveImRead(thread.id, thread.lastServerSeq);
     }
   });
 

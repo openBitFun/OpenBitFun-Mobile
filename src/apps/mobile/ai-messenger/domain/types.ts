@@ -147,6 +147,7 @@ export interface Conversation {
   peerUserId?: string;
   peerLogin?: string;
   lastServerSeq?: number;
+  unreadCoveredThrough?: number;
 }
 export interface ProposalApprovalTemplate {
   resource: string;

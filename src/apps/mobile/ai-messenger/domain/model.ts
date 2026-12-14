@@ -268,7 +268,10 @@ export function reduce(state: State, action: Action): State {
       return sendText(state, action.conversationId, action.authorId, action.text, action.now);
     case "mark_read":
       return { ...state, conversations: state.conversations.map(item =>
-        item.id === action.conversationId ? { ...item, unreadCount: 0 } : item) };
+        item.id === action.conversationId ? {
+          ...item, unreadCount: 0,
+          ...(item.isLiveIm ? { unreadCoveredThrough: item.lastServerSeq } : {}),
+        } : item) };
     case "create_topic": {
       const title = action.title.trim();
       if (!action.id.trim() || !title || state.conversations.some(item => item.id === action.id)) return state;
@@ -1031,7 +1034,8 @@ export function reduce(state: State, action: Action): State {
                   isLiveIm: true,
                   peerUserId: action.peerUserId,
                   peerLogin: action.peerLogin,
-                  unreadCount: Math.max(c.unreadCount, action.unreadCount),
+                  unreadCount: action.lastServerSeq < (c.lastServerSeq ?? 0) ? c.unreadCount : action.unreadCount,
+                  unreadCoveredThrough: Math.max(c.unreadCoveredThrough ?? 0, action.lastServerSeq),
                   lastServerSeq: Math.max(c.lastServerSeq ?? 0, action.lastServerSeq),
                 }
               : c
@@ -1051,6 +1055,7 @@ export function reduce(state: State, action: Action): State {
         peerUserId: action.peerUserId,
         peerLogin: action.peerLogin,
         lastServerSeq: action.lastServerSeq,
+        unreadCoveredThrough: action.lastServerSeq,
       };
       return {
         ...state,
@@ -1105,7 +1110,9 @@ export function reduce(state: State, action: Action): State {
             ? {
                 ...c,
                 messageIds: [...c.messageIds, message.id],
-                unreadCount: action.isMine ? c.unreadCount : c.unreadCount + 1,
+                // The thread snapshot already counts messages returned by history sync.
+                unreadCount: action.isMine || (action.seq > 0 && action.seq <= (c.unreadCoveredThrough ?? 0))
+                  ? c.unreadCount : c.unreadCount + 1,
                 revision: c.revision + 1,
                 lastServerSeq: Math.max(c.lastServerSeq ?? 0, action.seq),
               }

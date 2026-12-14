@@ -429,3 +429,31 @@ test("unknown outcomes remain distinct from start failures and cannot borrow ano
   assert.equal(state.messages.at(-1)?.sourceMessageId, undefined);
   assert.equal(state.messages.at(-1)?.replyFailure, "unknown");
 });
+
+test("unread totals cover history without losing later arrivals or cross-device reads", () => {
+  const snapshot = { type: "upsert_live_im_thread" as const, threadId: "inbox", peerUserId: "peer",
+    peerDisplayName: "小林", peerLogin: "lin", unreadCount: 1, lastServerSeq: 3 };
+  let state = reduce(initialState(), snapshot);
+  const count = () => conversationById(state, "inbox")?.unreadCount;
+  function receive(seq: number) {
+    state = reduce(state, { type: "receive_live_im_message", threadId: "inbox", messageId: "im-" + seq,
+      clientMsgId: "client-" + seq, seq, authorId: "peer", body: "消息", createdAt: seq,
+      deliveryStatus: "delivered", isMine: false });
+  }
+  receive(3);
+  receive(1);
+  assert.equal(count(), 1);
+  receive(5);
+  receive(4);
+  receive(4);
+  assert.equal(count(), 3);
+  state = reduce(state, snapshot);
+  assert.equal(count(), 3);
+  state = reduce(state, { ...snapshot, lastServerSeq: 5, unreadCount: 0 });
+  assert.equal(count(), 0);
+  receive(6);
+  assert.equal(count(), 1);
+  state = reduce(state, { type: "mark_read", conversationId: "inbox" });
+  receive(2);
+  assert.equal(count(), 0);
+});

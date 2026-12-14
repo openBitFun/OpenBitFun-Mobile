@@ -1,11 +1,9 @@
-import { Keyboard, keyboardFrame, safeArea, Scroll, signal, View } from "nsh";
+import { fontScale, Keyboard, keyboardFrame, safeArea, Scroll, signal, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { activeConversationId, activeTab, appState, authState, dispatch, hapticSelection, openDirectContact } from "../store";
+import { activeConversationId, activeTab, chatDrafts, appState, authState, dispatch, hapticSelection, openDirectContact } from "../store";
 import { navigation, openChat } from "../navigation";
-import { latestMessages } from "../domain/model";
-import { ControlIcon } from "../ui";
 import type { Conversation } from "../domain/types";
-import { Copy } from "../ui";
+import { ControlIcon, Copy } from "../ui";
 
 export function TopicsScreen(p: { close: () => void }) {
   const creating = signal<"topic" | "direct" | null>(null);
@@ -51,22 +49,31 @@ export function TopicsScreen(p: { close: () => void }) {
   function threadRow(conv: Conversation) {
     const active = activeTab() === "对话" && activeConversationId() === conv.id;
     const direct = conv.kind === "direct";
-    const preview = direct ? latestMessages(state(), conv.id).at(-1)?.text : undefined;
+    const hasDraft = () => !!chatDrafts()[conv.id]?.trim();
+    const lastId = conv.messageIds.at(-1);
+    const preview = direct && lastId ? state().messages.find(m => m.id === lastId && m.conversationId === conv.id)?.text : undefined;
     const label = conv.kind === "primary" ? "主对话" : conv.title;
     return <Button testID={"thread-" + conv.id} selected={active}
-      accessibilityLabel={conv.unreadCount ? label + "，" + conv.unreadCount + " 条未读" : label}
+      accessibilityLabel={label + (conv.unreadCount ? "，" + conv.unreadCount + " 条未读" : "") + (hasDraft() ? "，有草稿" : "")}
       onPress={() => { hapticSelection(); select(conv.id); }}
-      class={`min-h-12 px-3 py-1.5 flex-row items-center gap-3 rounded-[14px] active:opacity-60 ${active ? "bg-border" : ""}`}>
+      class={`min-h-12 px-3 py-2 flex-row items-center gap-3 rounded-[14px] active:opacity-60 ${active ? "bg-border" : ""}`}>
       <View class="w-6 items-center justify-center">
-        {direct ? <View class="w-7 h-7 rounded-full bg-background items-center justify-center">
+        {direct ? <View class="rounded-full bg-background items-center justify-center" style={{ width: Math.max(28, 21 * fontScale()), height: Math.max(28, 21 * fontScale()) }}>
           <Copy bold size={14}>{Array.from(label)[0]}</Copy>
         </View> : <ControlIcon name={conv.kind === "primary" ? "chat" : "topic"}/>}
       </View>
-      <View class="min-w-0 flex-1">
-        <Copy lines={1} size={16} bold={active}>{label}</Copy>
-        {preview ? <Copy lines={1} muted size={12}>{preview}</Copy> : null}
+      <View class="min-w-0 flex-1 gap-0.5">
+        <View class="flex-row items-center gap-2">
+          <View class="min-w-0 flex-1"><Copy lines={1} size={16} bold={active || !!conv.unreadCount}>{label}</Copy></View>
+          {conv.unreadCount ? <View class="px-1 rounded-full bg-primary items-center justify-center" style={{ minWidth: Math.max(20, 18 * fontScale()), minHeight: Math.max(20, 18 * fontScale()) }}>
+            <Copy size={12} bold class="text-primary-foreground">{conv.unreadCount > 99 ? "99+" : conv.unreadCount}</Copy>
+          </View> : null}
+        </View>
+        {hasDraft() || preview ? <View class="flex-row items-center gap-2">
+          {hasDraft() ? <Copy size={13} bold class="text-obf-link">草稿</Copy> : null}
+          {preview ? <View class="min-w-0 flex-1"><Copy lines={1} muted size={13}>{preview}</Copy></View> : null}
+        </View> : null}
       </View>
-      {conv.unreadCount ? <Copy size={12} bold>{conv.unreadCount}</Copy> : null}
     </Button>;
   }
 
@@ -112,7 +119,7 @@ export function TopicsScreen(p: { close: () => void }) {
   return <View class="flex-1 bg-muted" style={{
     paddingTop: safeArea().top, paddingBottom: Math.max(keyboardFrame().height, safeArea().bottom),
   }}>
-    <View class="h-14 px-5 flex-row items-center justify-between">
+    <View class="min-h-14 px-5 flex-row items-center justify-between">
       <Copy size={25} bold>毕方</Copy>
       <Button accessibilityLabel="关闭会话列表" onPress={p.close} class="w-11 h-11 items-center justify-center active:opacity-60">
         <ControlIcon name="close" size={18}/>

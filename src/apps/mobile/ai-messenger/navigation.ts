@@ -1,6 +1,6 @@
 import type { ModelMode } from "./runtime/bridge";
 import { createNavStack } from "nsh/base";
-import { activeConversationId, activeTab, dispatch } from "./store";
+import { activeConversationId, activeTab } from "./store";
 
 export type OutboundDraft = {
   kind: "direct_im";
@@ -31,7 +31,7 @@ export const navigation = createNavStack<Route>([{ name: "home" }]);
 
 export function openChat(conversationId = "primary") {
   activeConversationId.set(conversationId);
-  dispatch({ type: "mark_read", conversationId });
+  // ChatTab acknowledges unread messages when the destination is mounted.
   activeTab.set("对话");
   navigation.popToRoot();
 }
