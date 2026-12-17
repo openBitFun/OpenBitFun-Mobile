@@ -12,7 +12,7 @@ import { DeliveryPreview } from "../components/DeliveryPreview";
 import { Action, ControlIcon, Copy, EdgeFade, MessageComposer } from "../ui";
 import { ProposalCard } from "../components/ProposalCard";
 import { TaskCard } from "../components/TaskCard";
-import { GenUICard } from "../components/GenUICard";
+import { GenUICard, GenUIStreamingCard } from "../components/GenUICard";
 import { MiniAppMessageCard } from "../components/MiniAppMessageCard";
 import type { Message, State } from "../domain/types";
 
@@ -451,6 +451,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           <View class="h-1.5 w-1.5 rounded-full bg-obf-link"/>
           <Copy size={12} bold class="text-accent-foreground">{message.toolNote}</Copy>
         </View> : null}
+        {message.streaming ? <GenUIStreamingCard messageId={message.id}/> : null}
         {message.text ? <View role={!message.streaming ? "button" : undefined} focusable={!message.streaming}
           testID={!message.streaming ? "assistant-reply-" + message.id : undefined}
           onPress={!message.streaming ? () => toggleMessage(message.id) : undefined}

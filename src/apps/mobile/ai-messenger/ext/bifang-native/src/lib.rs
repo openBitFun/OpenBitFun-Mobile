@@ -38,6 +38,8 @@ mod storage;
 #[cfg(not(target_arch = "wasm32"))]
 mod tools;
 #[cfg(not(target_arch = "wasm32"))]
+mod ui_stream;
+#[cfg(not(target_arch = "wasm32"))]
 mod web;
 
 /// What `bifang-native` exports to TSX (`import { Agent, Auth, Calendar, Devices, Im, Memory, ModelSettings, Reminders } from "bifang-native"`).

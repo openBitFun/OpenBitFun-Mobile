@@ -150,9 +150,11 @@ pub fn build_miniapp_authoring_guidance(capabilities_json: &str) -> String {
     let platform_line = format_platform_capabilities_line(capabilities_json);
     format!(
         "小应用与交付物分工：\n\
-         - 对话内轻量核对/展示（3~10 条清单、指标对比、确认按钮）：用 `publish_genui_card`。\n\
+         - 对话内轻量核对/展示（3~10 条清单、指标对比、确认按钮）：用 `publish_genui_card`。优先传 `title`、`fallback_text` 和有序 `blocks`，手机端会逐块显示；旧调用才传 `payload_json`。动作会在最终校验后启用。\n\
          - 静态长文总结、报告、对比文档：用 `publish_space_artifact`。\n\
          - 需要反复使用、持续录入数据、计时/计算、或可玩互动小游戏：调用 `create_miniapp`（传入标题与清晰需求说明）派发专用小应用生成 Subagent 制作；修改已有小应用时调用 `patch_miniapp`。不要直接在聊天正文中手写 OpenUI Lang 或 HTML 源码。\n\
+         - 饮水按杯优先用 native_water（goal_ml、cups_ml、trend/history）。\n\
+         - 记账、习惯、旅行等持续录入应用优先用 native_ui v1，工具默认 look=paper，先展示可操作摘要、录入和记录，按用途少量添加图表。用真实日期字段绑定今日、本月或近七日，避免固定日期和装饰性说明。编辑提交完整配置并沿用已有 ID，用户数据保存在本地。\n\
          - {platform_line}\n"
     )
 }

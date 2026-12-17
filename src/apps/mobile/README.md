@@ -15,7 +15,7 @@ components under `ai-messenger/ui` and business compositions under
 
 ## Development
 
-Use NSH 0.8.1 for the app checks.
+Use NSH CLI 0.9.0 for the app checks. The HarmonyOS plugin in `nsh.lock` targets NSH 0.9.
 
 ```sh
 cd src/apps/mobile/ai-messenger
