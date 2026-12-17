@@ -2,6 +2,10 @@ import { effect, signal, View, windowSize } from "nsh";
 import type { MiniAppRecord } from "../domain/miniapp";
 import { getMiniAppNative } from "../runtime/bridge";
 import { completeMiniAppVerification, pendingMiniAppVerification } from "../store";
+import { waterPage, waterState } from "../domain/water";
+import { NativeWaterTracker } from "./NativeWaterTracker";
+import { NativeUiApp } from "./NativeUiApp";
+import { nativeUiPage, nativeUiState } from "../domain/native-ui";
 import { MiniAppWebHost } from "./MiniAppWebHost";
 
 export function MiniAppProbeHost() {
@@ -27,6 +31,7 @@ export function MiniAppProbeHost() {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       if (activeKey !== key) return;
+      timer = undefined;
       void completeMiniAppVerification(
         req.appId,
         req.candidateRevision,
@@ -43,6 +48,20 @@ export function MiniAppProbeHost() {
           req.candidateRevision,
           JSON.stringify([{ name: "actual-render", result: "unverified", detail: "未找到待校验候选源码" }]),
         );
+        return;
+      }
+      if (record.candidateRevision !== req.candidateRevision || record.status !== "checking") return;
+      if (record.kind === "native_water" && (!waterPage(record.candidateSource) || !waterState(record.stateJson))) {
+        if (timer) clearTimeout(timer);
+        void completeMiniAppVerification(req.appId, req.candidateRevision,
+          JSON.stringify([{ name: "actual-render", result: "unverified", detail: "饮水记录配置或数据无效" }]));
+        return;
+      }
+      if (record.kind === "native_ui" && (!nativeUiPage(record.candidateSource) ||
+          !nativeUiState(nativeUiPage(record.candidateSource)!, record.stateJson))) {
+        if (timer) clearTimeout(timer);
+        void completeMiniAppVerification(req.appId, req.candidateRevision,
+          JSON.stringify([{ name: "actual-render", result: "unverified", detail: "原生组件配置或数据无效" }]));
         return;
       }
       candidate.set(record);
@@ -76,7 +95,30 @@ export function MiniAppProbeHost() {
           opacity: 0.001,
           pointerEvents: "none",
         }}>
-        <MiniAppWebHost
+        {item.kind === "native_water" ? <NativeWaterTracker
+          title={item.title}
+          source={item.candidateSource ?? ""}
+          stateJson={item.stateJson}
+          onReady={() => {
+            if (activeKey !== item.id + ":" + item.candidateRevision || !timer) return;
+            clearTimeout(timer);
+            timer = undefined;
+            void completeMiniAppVerification(item.id, item.candidateRevision!,
+              JSON.stringify([{ name: "actual-render", result: "passed", detail: "饮水快捷操作已布局" }]));
+          }}
+        /> : item.kind === "native_ui" ? <NativeUiApp
+          title={item.title}
+          source={item.candidateSource ?? ""}
+          stateJson={item.stateJson}
+          reloadSerial={item.candidateRevision}
+          onReady={() => {
+            if (activeKey !== item.id + ":" + item.candidateRevision || !timer) return;
+            clearTimeout(timer);
+            timer = undefined;
+            void completeMiniAppVerification(item.id, item.candidateRevision!,
+              JSON.stringify([{ name: "actual-render", result: "passed", detail: "原生页面组件已布局" }]));
+          }}
+        /> : <MiniAppWebHost
           appId={item.id}
           kind="openui"
           title={item.title}
@@ -94,7 +136,7 @@ export function MiniAppProbeHost() {
             const rev = item.candidateRevision ?? 1;
             void completeMiniAppVerification(item.id, rev, JSON.stringify(checks), mergedSource);
           }}
-        />
+        />}
       </View>;
     }}
   </View>;

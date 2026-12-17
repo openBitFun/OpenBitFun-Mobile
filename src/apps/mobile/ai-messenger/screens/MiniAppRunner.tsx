@@ -1,5 +1,7 @@
 import { Clipboard, effect, Keyboard, keyboardFrame, platform, safeArea, signal, View } from "nsh";
 import { Button, Input, Sheet } from "nsh/base";
+import { NativeWaterTracker } from "../components/NativeWaterTracker";
+import { NativeUiApp } from "../components/NativeUiApp";
 import { MiniAppWebHost, type MiniAppCalendarRequest } from "../components/MiniAppWebHost";
 import {
   formatCalendarActionSummary,
@@ -29,6 +31,7 @@ import {
   miniAppReloadSerials,
   requestMiniAppEdit,
   resetMiniAppData,
+  saveMiniAppState,
   revertMiniAppRevision,
   setMiniAppOrientation,
   toggleMiniAppHideCoverPreview,
@@ -63,11 +66,13 @@ export function MiniAppRunnerScreen(p: {
   const record = () => miniAppRecords().find(item => item.id === p.id);
   const summary = () => miniAppCatalog().find(item => item.id === p.id);
   const builtin = () => getBuiltinMiniApp(p.id);
-  const isOpenUi = () => record()?.kind === "openui";
+  const isWater = () => record()?.kind === "native_water";
+  const isNativeUi = () => record()?.kind === "native_ui";
+  const isCustom = () => isWater() || isNativeUi() || record()?.kind === "openui";
   const available = () => {
     if (builtin()) return true;
     const rec = record();
-    return !!rec && rec.kind === "openui" && rec.source.trim().length > 0;
+    return !!rec && isCustom() && rec.source.trim().length > 0;
   };
   const title = () => record()?.title ?? summary()?.title ?? builtin()?.name ?? p.id;
   const pinned = () => record()?.pinnedToNow ?? summary()?.pinnedToNow ?? false;
@@ -270,9 +275,29 @@ export function MiniAppRunnerScreen(p: {
   }
 
   return <View testID={"miniapp-runner-" + p.id} class="flex-1 bg-background">
-    <MiniAppWebHost
+    {isWater() ? <NativeWaterTracker
+      title={title()}
+      source={record()?.source ?? ""}
+      stateJson={record()?.stateJson ?? ""}
+      onSave={async json => {
+        const current = record();
+        if (!current || current.kind !== "native_water") throw new Error("找不到饮水记录");
+        await saveMiniAppState(p.id, current.sourceRevision, current.stateRevision, json);
+        hapticSuccess();
+      }}
+    /> : isNativeUi() ? <NativeUiApp reloadSerial={miniAppReloadSerials()[p.id] ?? 0}
+      title={title()}
+      source={record()?.source ?? ""}
+      stateJson={record()?.stateJson ?? "{}"}
+      onSave={async json => {
+        const current = record();
+        if (!current || current.kind !== "native_ui") throw new Error("找不到这个应用");
+        await saveMiniAppState(p.id, current.sourceRevision, current.stateRevision, json);
+        hapticSuccess();
+      }}
+    /> : <MiniAppWebHost
       appId={p.id}
-      kind={isOpenUi() ? "openui" : "builtin"}
+      kind={isCustom() ? "openui" : "builtin"}
       title={title()}
       source={record()?.source}
       sourceRevision={record()?.sourceRevision}
@@ -281,7 +306,7 @@ export function MiniAppRunnerScreen(p: {
       conversationId={record()?.conversationId}
       reloadSerial={miniAppReloadSerials()[p.id] ?? 0}
       onCalendarRequest={req => calendarRequest.set(req)}
-    />
+    />}
 
     <View class="absolute left-0 right-0" style={{ top: safeArea().top + 4, pointerEvents: "box-none" }}>
       <View class="px-4 pb-1 flex-row items-center justify-between gap-2" style={{ pointerEvents: "box-none" }}>
@@ -332,7 +357,7 @@ export function MiniAppRunnerScreen(p: {
           <View class="min-w-0 flex-1 gap-0.5">
             <Copy bold size={17} lines={1}>{title()}</Copy>
             <Copy size={12} muted lines={1}>
-              {isOpenUi()
+              {isCustom()
                 ? `个人小应用 · 第 ${Math.max(1, record()?.sourceRevision ?? 1)} 版${pinned() ? " · 已置顶到此刻" : ""}`
                 : (pinned() ? "内置小应用 · 已置顶到此刻" : "内置小应用 · 离线本地存储")}
             </Copy>
@@ -343,7 +368,7 @@ export function MiniAppRunnerScreen(p: {
           </Button>
         </View>
 
-        {isOpenUi() ? <Button testID="miniapp-runner-edit"
+        {isCustom() ? <Button testID="miniapp-runner-edit"
           onPress={() => {
             hapticSelection();
             menuOpen.set(false);
@@ -357,7 +382,7 @@ export function MiniAppRunnerScreen(p: {
           <Copy size={12} class="text-primary-foreground">保留数据</Copy>
         </Button> : null}
 
-        {isOpenUi() && record()?.prevSource ? <Button testID="miniapp-runner-revert"
+        {isCustom() && record()?.prevSource ? <Button testID="miniapp-runner-revert"
           onPress={() => {
             menuOpen.set(false);
             void revertMiniAppRevision(p.id);
@@ -370,7 +395,7 @@ export function MiniAppRunnerScreen(p: {
           <Copy size={12} muted>保留当前数据</Copy>
         </Button> : null}
 
-        {isOpenUi() ? <Button testID="miniapp-runner-toggle-save"
+        {isCustom() ? <Button testID="miniapp-runner-toggle-save"
           onPress={() => {
             void toggleMiniAppSaved(p.id);
             menuOpen.set(false);
@@ -409,7 +434,7 @@ export function MiniAppRunnerScreen(p: {
           {hideCover() ? <Copy size={12} bold class="text-obf-link">已隐藏</Copy> : null}
         </Button>
 
-        {isOpenUi() ? <Button testID="miniapp-runner-toggle-digest"
+        {isCustom() ? <Button testID="miniapp-runner-toggle-digest"
           onPress={() => {
             void toggleMiniAppShareNowDigest(p.id);
             menuOpen.set(false);
@@ -457,7 +482,7 @@ export function MiniAppRunnerScreen(p: {
           </Copy>
         </View> : null}
 
-        {isOpenUi() && record()?.conversationId && p.source !== "chat" ? <Button testID="miniapp-runner-origin"
+        {isCustom() && record()?.conversationId && p.source !== "chat" ? <Button testID="miniapp-runner-origin"
           onPress={jumpToSourceMessage}
           class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
           <View class="flex-row items-center gap-3">
@@ -491,7 +516,7 @@ export function MiniAppRunnerScreen(p: {
           <Copy size={15} bold class="text-destructive">重置应用数据</Copy>
         </Button>}
 
-        {isOpenUi() ? (confirmingDelete() ? <View class="rounded-2xl border border-border bg-background p-3.5 gap-2.5">
+        {isCustom() ? (confirmingDelete() ? <View class="rounded-2xl border border-border bg-background p-3.5 gap-2.5">
           <Copy size={13} muted>将彻底删除此小应用及其保存在本机的数据，无法恢复。</Copy>
           <View class="flex-row gap-2">
             <Button onPress={() => confirmingDelete.set(false)}
@@ -531,7 +556,7 @@ export function MiniAppRunnerScreen(p: {
         </View>
 
         <View class="flex-row flex-wrap gap-2">
-          {QUICK_EDIT_SUGGESTIONS.map(chip =>
+          {(isWater() ? ["目标改为 1800 毫升", "快捷杯量改为 200、300、500 毫升"] : QUICK_EDIT_SUGGESTIONS).map(chip =>
             <Button onPress={() => {
               hapticSelection();
               const cur = editDraft().trim();
@@ -545,7 +570,7 @@ export function MiniAppRunnerScreen(p: {
         <Input testID="miniapp-edit-input" value={editDraft()}
           onChange={({ value }) => editDraft.set(value)}
           onSubmit={() => void submitEdit()}
-          placeholder="描述你想调整的界面、配色或新功能…"
+          placeholder={isWater() ? "输入每日目标或快捷杯量…" : "描述你想调整的界面、配色或新功能…"}
           class="min-h-11 rounded-2xl border border-border bg-background px-3.5 text-foreground"/>
 
         <View class="flex-row items-center justify-between gap-3 pt-0.5">

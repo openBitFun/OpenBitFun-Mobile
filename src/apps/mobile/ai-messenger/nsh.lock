@@ -17,10 +17,10 @@
     },
     {
       "name": "nsh-platform-harmonyos",
-      "version": "0.9.0",
+      "version": "0.10.0",
       "source": "crates.io",
-      "checksum": "sha256-fc68bb77d443362e7acadc304bc28e1c919d0c39b6b47f8fd0ba5950557ef70d",
-      "dir": "nsh-platform-harmonyos/0.9.0",
+      "checksum": "sha256-f772df311567835ca61f293fd38aa3c9e74f94e9bfcfc678399ca3dd3379f18e",
+      "dir": "nsh-platform-harmonyos/0.10.0",
       "platform": "harmonyos"
     }
   ]

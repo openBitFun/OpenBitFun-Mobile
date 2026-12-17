@@ -114,6 +114,64 @@ fn sanitize_values_json(values: Option<Value>) -> Option<String> {
     }
 }
 
+/// Only fixed, host-owned controls can be selected by the generator.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WaterOptions {
+    /// Daily goal in millilitres, 250..10000.
+    pub goal_ml: Option<u32>,
+    /// One to three distinct buttons in millilitres, each 1..2000.
+    pub cups_ml: Option<Vec<u32>>,
+    /// Host-owned sections to show, in order. Supported values are trend and history.
+    pub sections: Option<Vec<WaterSection>>,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WaterSection {
+    Trend,
+    History,
+}
+
+fn default_water_sections() -> Vec<WaterSection> {
+    vec![WaterSection::Trend, WaterSection::History]
+}
+
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct WaterPage {
+    version: u8,
+    goal_ml: u32,
+    cups_ml: Vec<u32>,
+    #[serde(default = "default_water_sections")]
+    sections: Vec<WaterSection>,
+}
+
+impl WaterOptions {
+    fn source(self, prior: Option<&str>) -> Result<String> {
+        let previous = match prior {
+            Some(raw) => serde_json::from_str::<WaterPage>(raw)?,
+            None => WaterPage { version: 1, goal_ml: 2000, cups_ml: vec![150, 250, 350], sections: default_water_sections() },
+        };
+        ensure!(previous.version == 1, "不支持此版本的饮水记录");
+        let goal_ml = self.goal_ml.unwrap_or(previous.goal_ml);
+        let cups_ml = self.cups_ml.unwrap_or(previous.cups_ml);
+        let sections = self.sections.unwrap_or(previous.sections);
+        ensure!((250..=10000).contains(&goal_ml), "目标范围为 250 到 10000 毫升");
+        ensure!(
+            (1..=3).contains(&cups_ml.len()) && cups_ml.iter().enumerate().all(|(i, ml)| {
+                (1..=2000).contains(ml) && !cups_ml[..i].contains(ml)
+            }),
+            "请提供 1 到 3 个不同的快捷杯量，每个 1 到 2000 毫升"
+        );
+        ensure!(
+            sections.len() <= 2 && sections.iter().enumerate().all(|(i, section)| !sections[..i].contains(section)),
+            "sections 只能包含 trend 和 history，且不能重复"
+        );
+        Ok(serde_json::to_string(&WaterPage { version: 1, goal_ml, cups_ml, sections })?)
+    }
+}
+
 /// Fallback extractor when a model emits raw OpenUI Lang in text instead of invoking the submit tool.
 pub(crate) fn extract_fallback_openui(text: &str) -> Option<String> {
     let trimmed = text.trim();
@@ -304,6 +362,78 @@ impl MiniAppSubagentDeps {
         }
     }
 
+    pub fn stage_water(
+        &self,
+        conversation: &str,
+        app_id: Option<&str>,
+        title: &str,
+        options: WaterOptions,
+    ) -> Result<StoredMiniApp> {
+        let id = app_id.map(str::to_owned).unwrap_or_else(|| format!("miniapp-{}", Uuid::new_v4()));
+        let prior = self.store.get_miniapp(&id)?;
+        if app_id.is_some() {
+            let old = prior.as_ref().ok_or_else(|| anyhow!("找不到饮水记录"))?;
+            ensure!(old.kind == "native_water" && old.status == "ready", "只能修改已就绪的原生饮水记录");
+            ensure!(options.goal_ml.is_some() || options.cups_ml.is_some() || options.sections.is_some(), "请指定每日目标、快捷杯量或显示区块");
+        } else {
+            ensure!((1..=80).contains(&title.trim().chars().count()), "请提供 1 到 80 字的标题");
+        }
+        let source = options.source(prior.as_ref().map(|r| r.source.as_str()))?;
+        let staged = self.store.stage_native_candidate(
+            "native_water",
+            &id, title.trim(), &source, conversation, prior.as_ref(), now_ms(),
+        )?;
+        push_miniapp_event(&self.events, conversation, &staged);
+        Ok(staged)
+    }
+
+    pub fn stage_native_ui(
+        &self,
+        conversation: &str,
+        app_id: Option<&str>,
+        title: &str,
+        page: Value,
+    ) -> Result<StoredMiniApp> {
+        let object = page.as_object().ok_or_else(|| anyhow!("原生页面必须是 JSON 对象"))?;
+        ensure!(object.get("version").and_then(Value::as_u64) == Some(1), "原生页面版本无效");
+        ensure!(matches!(object.get("look").and_then(Value::as_str), Some("paper" | "celadon" | "blueprint" | "aurora")), "原生页面风格无效");
+        for (key, max) in [("fields", 12usize), ("collections", 4), ("sections", 40)] {
+            let values = object.get(key).and_then(Value::as_array).ok_or_else(|| anyhow!("原生页面缺少 {key}"))?;
+            ensure!(values.len() <= max && (key != "sections" || !values.is_empty()), "原生页面 {key} 数量超出限制");
+        }
+        ensure!(object.keys().all(|key| ["version", "look", "subtitle", "fields", "collections", "sections"].contains(&key.as_str())), "原生页面含有未知属性");
+        let source = serde_json::to_string(&page)?;
+        ensure!(source.len() <= 32 * 1024, "原生页面配置不能超过 32 KiB");
+        let id = app_id.map(str::to_owned).unwrap_or_else(|| format!("miniapp-{}", Uuid::new_v4()));
+        let prior = self.store.get_miniapp(&id)?;
+        if let Some(old) = prior.as_ref() {
+            ensure!(old.kind == "native_ui" && old.status == "ready", "只能修改已就绪的原生组件应用");
+            let previous: Value = serde_json::from_str(&old.source)?;
+            for key in ["fields", "collections"] {
+                for prior in previous[key].as_array().into_iter().flatten() {
+                    let next = page[key].as_array().unwrap().iter().find(|item| item["id"] == prior["id"])
+                        .ok_or_else(|| anyhow!("修改时必须保留原有字段和集合"))?;
+                    ensure!(next["kind"] == prior["kind"] && next["dateField"] == prior["dateField"],
+                        "修改时必须保留字段类型和日期关联");
+                    for list in ["fields", "options"] {
+                        for value in prior[list].as_array().into_iter().flatten() {
+                            ensure!(next[list].as_array().is_some_and(|values| values.contains(value)),
+                                "修改时必须保留原有记录列和选项");
+                        }
+                    }
+                }
+            }
+        } else {
+            ensure!(app_id.is_none(), "未找到要修改的小应用");
+            ensure!((1..=80).contains(&title.trim().chars().count()), "请提供 1 到 80 字的标题");
+        }
+        let staged = self.store.stage_native_candidate(
+            "native_ui", &id, title.trim(), &source, conversation, prior.as_ref(), now_ms(),
+        )?;
+        push_miniapp_event(&self.events, conversation, &staged);
+        Ok(staged)
+    }
+
     pub async fn create_via_subagent(
         &self,
         conversation_id: String,
@@ -392,6 +522,8 @@ impl MiniAppSubagentDeps {
             .store
             .get_miniapp(app_id.trim())?
             .ok_or_else(|| anyhow!("找不到对应的小应用"))?;
+        ensure!(existing.kind != "native_water", "此饮水记录仅支持通过 native_water 修改目标、快捷杯量和显示区块");
+        ensure!(existing.kind != "native_ui", "原生组件应用请通过 native_ui 提交完整配置");
         ensure!(existing.kind != "builtin", "内置小应用不支持代码修改");
         let instr_trimmed = instruction.trim();
         ensure!(!instr_trimmed.is_empty(), "修改说明不能为空");
@@ -837,5 +969,50 @@ mod tests {
             let last_json: Value = serde_json::to_value(&events.last().unwrap().event).unwrap();
             assert_eq!(last_json["type"], "mini_app_updated");
         });
+    }
+
+    #[test]
+    fn native_water_sections_keep_old_pages_editable() {
+        let old = r#"{"version":1,"goalMl":1600,"cupsMl":[200]}"#;
+        let parse = |json| serde_json::from_str::<WaterOptions>(json).unwrap();
+        let patch = parse(r#"{"sections":["history"]}"#).source(Some(old)).unwrap();
+        let updated = parse(r#"{"goal_ml":2000}"#).source(Some(&patch)).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(value["sections"], serde_json::json!(["history"]));
+        assert_eq!(value["cupsMl"], serde_json::json!([200]));
+        assert!(parse(r#"{"sections":["trend","trend"]}"#).source(None).is_err());
+        assert!(serde_json::from_str::<WaterOptions>(r#"{"sections":["html"]}"#).is_err());
+    }
+
+    #[test]
+    fn native_water_edits_and_rollback_keep_records_and_reject_stale_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = make_deps(&dir, Arc::new(|| panic!("native pages need no code generator")));
+        let options = |raw| serde_json::from_str::<WaterOptions>(raw).unwrap();
+        assert!(serde_json::from_str::<WaterOptions>(r#"{"script":"alert(1)"}"#).is_err());
+        assert!(deps.stage_water("chat", None, "喝水", options(r#"{"cups_ml":[250,250]}"#)).is_err());
+        let first = deps.stage_water("chat", None, "喝水", options(r#"{"goal_ml":1800,"cups_ml":[300,500]}"#)).unwrap();
+        let id = &first.id;
+        assert_eq!(first.kind, "native_water");
+        assert_eq!(first.status, "checking");
+        let source = first.candidate_source.unwrap();
+        assert_eq!(source, r#"{"version":1,"goalMl":1800,"cupsMl":[300,500],"sections":["trend","history"]}"#);
+        deps.store.promote_miniapp_candidate(id, 1, &source, None, 2).unwrap();
+        let data = r#"{"days":{"2026-12-16":300}}"#;
+        deps.store.save_miniapp_state(id, 1, 0, data, 3).unwrap();
+        deps.store.save_miniapp_state(id, 1, 0, "{}", 4).unwrap();
+        let edit = deps.stage_water("chat", Some(id), "", options(r#"{"goal_ml":2100}"#)).unwrap();
+        let next = edit.candidate_source.unwrap();
+        assert_eq!(next, r#"{"version":1,"goalMl":2100,"cupsMl":[300,500],"sections":["trend","history"]}"#);
+        let edited = deps.store.promote_miniapp_candidate(id, 2, &next, None, 5).unwrap().unwrap();
+        assert_eq!(edited.state_json, data);
+        let reverted = deps.store.revert_miniapp_revision(id, 6).unwrap().unwrap();
+        assert_eq!(reverted.source, source);
+        assert_eq!(reverted.state_json, data);
+        let reopened = LocalStore::open(dir.path().join("bifang.db")).unwrap();
+        assert_eq!(reopened.get_miniapp(id).unwrap().unwrap().state_json, data);
+        reopened.reset_miniapp_data(id, 7).unwrap();
+        let stale = reopened.save_miniapp_state(id, 3, 1, data, 8).unwrap().unwrap();
+        assert_eq!(stale.state_json, "{}");
     }
 }

@@ -50,7 +50,7 @@ export function MiniAppMessageCard(p: {
     {p.card.phase === "checking" || p.card.phase === "repairing" ? <View class="rounded-xl bg-secondary px-3 py-2.5">
       <Copy size={12} muted>
         {p.card.phase === "checking"
-          ? "正在沙箱中检查排版与组件兼容性，完成后可直接打开。"
+          ? "正在检查页面布局，完成后可直接打开。"
           : p.card.detail || "检测到排版异常，毕方正在自动调整语句…"}
       </Copy>
     </View> : null}

@@ -31,7 +31,7 @@ import { Action, FormField } from "../ui";
 
 ## 运行与检查
 
-使用 NSH 0.8.1。从仓库根目录进入原型：
+使用 NSH CLI 0.9.0。从仓库根目录进入原型。
 
 ```sh
 cd src/apps/mobile/ai-messenger
@@ -65,7 +65,6 @@ nsh test App.ios.test.tsx --target ios
 HarmonyOS / OpenHarmony（ArkUI, API 20+）可使用社区扩展：
 
 ```sh
-nsh add nsh-platform-harmonyos
 nsh run . --target harmonyos
 ```
 

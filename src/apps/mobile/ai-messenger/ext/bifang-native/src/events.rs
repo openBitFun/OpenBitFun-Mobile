@@ -58,6 +58,13 @@ pub enum NativeEvent {
         tool_name: String,
         outcome: String,
     },
+    GenUiPreview {
+        conversation_id: String,
+        turn_id: String,
+        tool_call_id: String,
+        payload_json: String,
+        fallback_text: String,
+    },
     MemoryProposed {
         conversation_id: String,
         proposal_id: String,

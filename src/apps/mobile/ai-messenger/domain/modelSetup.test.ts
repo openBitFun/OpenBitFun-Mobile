@@ -23,6 +23,8 @@ test("empty fields and switching endpoints without a new credential block saving
     assert.equal(modelSetupState(saved, { ...saved, ...changes }).canSave, false);
   }
   assert.ok(modelSetupState(saved, { ...saved, baseUrl: "https://other.example.org", apiKey: "new" }).canSave);
+  assert.ok(modelSetupState(saved, { ...saved, baseUrl: "http://example.org:8080/v1" }).canSave);
+  assert.equal(modelSetupState(saved, { ...saved, baseUrl: "https://other.example.org/v1" }).canSave, false);
   assert.equal(modelSetupState({ ...saved, ready: false, hasApiKey: false }, { ...saved, apiKey: " " }).canSave, false);
 });
 

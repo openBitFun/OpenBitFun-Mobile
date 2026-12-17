@@ -317,6 +317,26 @@ impl BifangRuntime {
         let settings = self.store.load_model_settings()?;
         let ai_config = settings.build_ai_config(self.secrets.as_ref())?;
         let started = std::time::Instant::now();
+        #[cfg(target_env = "ohos")]
+        if ai_config.format == "openai" {
+            let provider = crate::openai_direct::DirectOpenAiStreamProvider::new(&ai_config)?;
+            return match provider.test_connection().await {
+                Ok(text) => Ok(ConnectionCheckResponse {
+                    ok: true,
+                    message: if text.trim().is_empty() {
+                        "连接成功，端侧直连已就绪".to_string()
+                    } else {
+                        format!("连接成功：{}", text.trim())
+                    },
+                    latency_ms: started.elapsed().as_millis() as u64,
+                }),
+                Err(err) => Ok(ConnectionCheckResponse {
+                    ok: false,
+                    message: format!("连接测试失败：{err}"),
+                    latency_ms: started.elapsed().as_millis() as u64,
+                }),
+            };
+        }
         let client = AIClient::new(ai_config);
         match client.test_connection().await {
             Ok(res) => Ok(ConnectionCheckResponse {
@@ -555,7 +575,8 @@ impl BifangRuntime {
 
         // A checker timeout or an incomplete merge is a host failure. Never
         // publish a raw edit patch or spend the model repair budget on it.
-        let merged_source = merged_source.filter(|source| !source.trim().is_empty());
+        let native = matches!(current.kind.as_str(), "native_water" | "native_ui");
+        let merged_source = merged_source.filter(|source| !native && !source.trim().is_empty());
         let incomplete = checks.is_empty()
             || !checks.iter().any(|check| check.name == "actual-render")
             || checks.iter().any(|check| {
@@ -633,7 +654,7 @@ impl BifangRuntime {
                 .map(|cfg| cfg.ready)
                 .unwrap_or(false);
 
-        if host_failure.is_none() && current.repair_attempts < MAX_MINIAPP_REPAIR_ATTEMPTS && has_model {
+        if !native && host_failure.is_none() && current.repair_attempts < MAX_MINIAPP_REPAIR_ATTEMPTS && has_model {
             if let Some((repairing, repeated)) = self.store.mark_miniapp_repairing(
                 id,
                 candidate_revision,
@@ -753,10 +774,22 @@ impl BifangRuntime {
             .or_else(|| fallback_conversation_id.map(str::to_string))
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "primary".to_string());
+        let mode = if app.kind == "native_water" {
+            "原生饮水记录，仅支持 patch_miniapp 的 native_water 参数修改目标、快捷杯量和 sections 显示顺序，请只传改动字段。"
+        } else if app.kind == "native_ui" {
+            "原生组件应用，仅支持 patch_miniapp 的 native_ui 参数提交完整配置。保留已有 fields、collections 和 sections 的 ID，确保现有数据继续有效，不要把 state_json 发给模型。"
+        } else {
+            "派发小应用生成 Subagent 进行增量修改（保留用户已有数据）。"
+        };
+        let native_config = if app.kind == "native_ui" {
+            format!("\n当前 native_ui 页面配置如下，请基于它修改并完整提交。\n```json\n{}\n```\n", app.source)
+        } else {
+            String::new()
+        };
         let prompt = format!(
-            "请帮我修改小应用「{}」（app_id: {}）：\n{}\n\n\
-             请调用 `patch_miniapp` 派发小应用生成 Subagent 进行增量修改（保留用户已有数据）。",
-            app.title, app.id, trimmed
+            "请帮我修改小应用「{}」（app_id: {}）：\n{}\n{}\n\
+             请调用 `patch_miniapp`。{mode}",
+            app.title, app.id, trimmed, native_config
         );
         self.start_message(target_conv, prompt, false).await
     }
@@ -936,6 +969,8 @@ impl BifangRuntime {
 
         tokio::spawn(async move {
             let mut accumulated_text = String::new();
+            let mut streamed_genui_args: HashMap<String, String> = HashMap::new();
+            let mut streamed_genui_preview: HashMap<String, String> = HashMap::new();
             let mut last_tool_note: Option<(String, String)> = None;
             while let Some(ev) = handle.next_event().await {
                 match ev {
@@ -985,7 +1020,40 @@ impl BifangRuntime {
                             });
                         }
                     }
+                    TurnEvent::ToolArgumentsDelta { call, text, is_snapshot, .. }
+                        if call.tool_name == "publish_genui_card" => {
+                        let buffer = streamed_genui_args.entry(call.tool_call_id.clone()).or_default();
+                        if is_snapshot { buffer.clear(); }
+                        if buffer.len().saturating_add(text.len()) <= 32 * 1024 { buffer.push_str(&text); }
+                        else { buffer.clear(); streamed_genui_preview.remove(&call.tool_call_id); continue; }
+                        if let Some(payload_json) = crate::ui_stream::preview_payload(buffer) {
+                            if streamed_genui_preview.get(&call.tool_call_id) != Some(&payload_json) {
+                                streamed_genui_preview.insert(call.tool_call_id.clone(), payload_json.clone());
+                                this.events.push(NativeEvent::GenUiPreview {
+                                    conversation_id: conv_clone.clone(), turn_id: turn_clone.clone(),
+                                    tool_call_id: call.tool_call_id, payload_json,
+                                    fallback_text: "正在生成交互界面".to_string(),
+                                });
+                            }
+                        }
+                    }
+                    TurnEvent::ToolCallInterrupted { call, .. } if call.tool_name == "publish_genui_card" => {
+                        streamed_genui_args.remove(&call.tool_call_id);
+                        streamed_genui_preview.remove(&call.tool_call_id);
+                        this.events.push(NativeEvent::GenUiPreview {
+                            conversation_id: conv_clone.clone(), turn_id: turn_clone.clone(),
+                            tool_call_id: call.tool_call_id, payload_json: String::new(), fallback_text: String::new(),
+                        });
+                    }
                     TurnEvent::ToolFinished { call, outcome } => {
+                        if call.tool_name == "publish_genui_card" {
+                            streamed_genui_args.remove(&call.tool_call_id);
+                            streamed_genui_preview.remove(&call.tool_call_id);
+                            this.events.push(NativeEvent::GenUiPreview {
+                                conversation_id: conv_clone.clone(), turn_id: turn_clone.clone(),
+                                tool_call_id: call.tool_call_id.clone(), payload_json: String::new(), fallback_text: String::new(),
+                            });
+                        }
                         last_tool_note = None;
                         let outcome_str = match outcome {
                             ToolOutcome::Completed => "completed",
@@ -2052,6 +2120,7 @@ mod tests {
     }
 
     struct ToolCallingProvider {
+        call: Option<(&'static str, String)>,
         step: Arc<AtomicUsize>,
     }
 
@@ -2073,11 +2142,9 @@ mod tests {
                         tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
                             tool_call_index: Some(0),
                             id: Some("call_mem_1".into()),
-                            name: Some("memory_propose_save".into()),
-                            arguments: Some(
-                                r#"{"scope":"偏好","text":"优先周末下午看展","source":"主对话 · 刚刚"}"#
-                                    .into(),
-                            ),
+                            name: Some(self.call.as_ref().map_or("memory_propose_save", |c| c.0).into()),
+                            arguments: Some(self.call.as_ref().map(|c| c.1.clone()).unwrap_or_else(|| r#"{"scope":"偏好","text":"优先周末下午看展","source":"主对话 · 刚刚"}"#
+                                    .into())),
                             arguments_is_snapshot: true,
                         }),
                         finish_reason: Some("tool_calls".into()),
@@ -2087,12 +2154,173 @@ mod tests {
             } else {
                 Ok(ModelStream::new(futures::stream::iter([Ok(
                     UnifiedResponse {
-                        text: Some("我已经整理好记忆提议，你点确认后我再记住。".into()),
+                        text: Some("已提交".into()),
                         finish_reason: Some("stop".into()),
                         ..Default::default()
                     },
                 )])))
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_calls_native_tools_and_publishes_only_after_layout() {
+        for kind in ["native_water", "native_ui"] {
+            exercise_native_tools(kind).await;
+        }
+    }
+
+    struct StreamingGenUiProvider {
+        step: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ModelProvider for StreamingGenUiProvider {
+        fn model_id(&self) -> &str { "streaming-genui-test" }
+
+        async fn stream(&self, _messages: Vec<ModelMessage>, _tools: Vec<ToolDefinition>) -> Result<ModelStream> {
+            if self.step.fetch_add(1, Ordering::SeqCst) == 0 {
+                let first = r#"{"title":"计划","fallback_text":"正在生成","blocks":[{"type":"callout","tone":"accent","text":"先看这一步"},"#;
+                let second = r#"{"title":"计划","fallback_text":"正在生成","blocks":[{"type":"callout","tone":"accent","text":"先看这一步"},{"type":"metric_row","items":[{"label":"进度","value":"1/3"}]}]}"#;
+                Ok(ModelStream::new(futures::stream::iter([
+                    Ok(UnifiedResponse { tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                        tool_call_index: Some(0), id: Some("call_stream_1".into()),
+                        name: Some("publish_genui_card".into()), arguments: Some(first.into()), arguments_is_snapshot: true,
+                    }), finish_reason: None, ..Default::default() }),
+                    Ok(UnifiedResponse { tool_call: Some(obf_agent_core::stream::UnifiedToolCall {
+                        tool_call_index: Some(0), id: Some("call_stream_1".into()),
+                        name: None, arguments: Some(second.into()), arguments_is_snapshot: true,
+                    }), finish_reason: Some("tool_calls".into()), ..Default::default() }),
+                ])))
+            } else {
+                Ok(ModelStream::new(futures::stream::iter([Ok(UnifiedResponse {
+                    text: Some("已生成".into()), finish_reason: Some("stop".into()), ..Default::default()
+                })])))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn streamed_genui_preview_precedes_final_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(BifangRuntime::open(dir.path()).unwrap().with_override_provider(|| {
+            Box::new(StreamingGenUiProvider { step: Arc::new(AtomicUsize::new(0)) })
+        }));
+        runtime.send_message("primary".into(), "生成计划卡片".into()).await.unwrap();
+        let mut seq = 0;
+        let mut previews = 0;
+        let mut saw_partial = false;
+        let mut published = false;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                for item in runtime.next_events(seq, 500).await {
+                    seq = item.seq;
+                    match item.event {
+                        NativeEvent::GenUiPreview { payload_json, .. } if !payload_json.is_empty() => {
+                            previews += 1;
+                            let value: serde_json::Value = serde_json::from_str(&payload_json).unwrap();
+                            saw_partial |= value["blocks"].as_array().unwrap().len() == 1;
+                        }
+                        NativeEvent::GenUiPublished { payload_json, .. } => {
+                            published = true;
+                            let value: serde_json::Value = serde_json::from_str(&payload_json).unwrap();
+                            assert_eq!(value["blocks"].as_array().unwrap().len(), 2);
+                        }
+                        NativeEvent::TurnFinished { .. } => return (),
+                        _ => {}
+                    }
+                }
+            }
+        }).await.unwrap();
+        assert!(previews >= 1);
+        assert!(saw_partial);
+        assert!(published);
+    }
+
+    async fn exercise_native_tools(kind: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let next = Arc::new(std::sync::Mutex::new(("create_miniapp", serde_json::json!({
+            "title": "喝水", "requirements": "记录每天喝水", "native_water": {"goal_ml": 1800}
+        }).to_string())));
+        let mut page = serde_json::json!({
+            "version":1,"look":"paper","fields":[],"collections":[],
+            "sections":[{"id":"tasks","type":"checklist","title":"行李","items":[{"id":"pass","label":"护照"}]}]
+        });
+        if kind == "native_ui" {
+            *next.lock().unwrap() = ("create_miniapp", serde_json::json!({
+                "title":"行李清单","requirements":"旅行准备","native_ui":page
+            }).to_string());
+        }
+        let call = next.clone();
+        let rt = Arc::new(BifangRuntime::open(dir.path()).unwrap().with_override_provider(move || {
+            Box::new(ToolCallingProvider {
+                call: Some(call.lock().unwrap().clone()),
+                step: Arc::new(AtomicUsize::new(0)),
+            })
+        }));
+        let mut seq = 0;
+        let mut id = String::new();
+        for rev in [1, 2] {
+            if rev == 1 {
+                rt.send_message("primary".into(), "创建小应用".into()).await.unwrap();
+            } else if kind == "native_ui" {
+                page["look"] = serde_json::json!("celadon");
+                *next.lock().unwrap() = ("patch_miniapp", serde_json::json!({
+                    "app_id": id, "instruction":"换成青瓷","native_ui":page
+                }).to_string());
+                rt.request_miniapp_edit(&id, "换成青瓷", None).await.unwrap();
+            } else {
+                *next.lock().unwrap() = ("patch_miniapp", serde_json::json!({
+                    "app_id": id, "instruction": "仅显示趋势", "native_water": {"sections":["trend"]}
+                }).to_string());
+                rt.request_miniapp_edit(&id, "仅显示趋势", None).await.unwrap();
+            }
+            let mut done = false;
+            let mut checking = false;
+            for _ in 0..20 {
+                for event in rt.next_events(seq, 300).await {
+                    seq = event.seq;
+                    match event.event {
+                        NativeEvent::MiniAppUpdated { app_id, phase, kind: actual, .. } if phase == "checking" => {
+                            assert_eq!(actual, kind);
+                            if rev == 2 { assert_eq!(id, app_id); }
+                            id = app_id;
+                            checking = true;
+                        }
+                        NativeEvent::TurnFinished { status, .. } => {
+                            assert_eq!(status, "completed");
+                            done = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if done { break; }
+            }
+            assert!(done && checking);
+            let report = r#"[{"name":"actual-render","result":"passed"}]"#;
+            let ready = rt.submit_miniapp_verification(&id, rev, report, Some("ignored".into()))
+                .await.unwrap().unwrap();
+            assert_eq!(ready.status, "ready");
+            let config: serde_json::Value = serde_json::from_str(&ready.source).unwrap();
+            if kind == "native_ui" {
+                assert_eq!(config, page);
+                let state = r#"{"checks":{"tasks:pass":true}}"#;
+                if rev == 1 {
+                    rt.store.save_miniapp_state(&id, 1, 0, state, 1).unwrap();
+                } else {
+                    assert_eq!(ready.state_json, state);
+                    let reverted = rt.store.revert_miniapp_revision(&id, 2).unwrap().unwrap();
+                    assert_eq!(reverted.state_json, state);
+                    assert!(reverted.source.contains("paper"));
+                }
+                continue;
+            }
+            assert_eq!(config["goalMl"], 1800);
+            assert_eq!(config["sections"], if rev == 1 {
+                serde_json::json!(["trend", "history"])
+            } else {
+                serde_json::json!(["trend"])
+            });
         }
     }
 
@@ -2106,6 +2334,7 @@ mod tests {
                 .unwrap()
                 .with_override_provider(move || {
                     Box::new(ToolCallingProvider {
+                        call: None,
                         step: step_factory.clone(),
                     })
                 }),

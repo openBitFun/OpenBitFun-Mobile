@@ -259,7 +259,9 @@ struct PublishGenUiCardArgs {
     fallback_text: String,
     /// JSON string matching OpenBitFun GenUI v1 schema (`{ schemaVersion: 1, minRendererVersion: 1, title, fallbackText, blocks: [...] }`).
     /// Allowed block types: section, metric_row, checklist, key_value, callout, action_bar.
-    payload_json: String,
+    payload_json: Option<String>,
+    /// Preferred streaming form. Emit blocks in display order so the client can reveal each completed block.
+    blocks: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Serialize)]
@@ -268,9 +270,56 @@ struct PublishGenUiCardOutput {
     status: &'static str,
 }
 
+// Expose the configuration format to both tools. The native host validates the
+// complete discriminated unions and cross-references before publication.
+fn native_page_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["version","look","fields","collections","sections"],
+        "properties": {
+            "version": {"type":"integer","enum":[1]},
+            "look": {"type":"string","enum":["paper","celadon","blueprint","aurora"]},
+            "subtitle": {"type":"string","maxLength":180},
+            "fields": {"type":"array","maxItems":12,"items":{
+                "type":"object","additionalProperties":false,"required":["id","kind","label","default"],
+                "properties":{
+                    "id":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,31}$"},
+                    "label":{"type":"string"},
+                    "kind":{"type":"string","enum":["number","text","boolean","date","select"]},
+                    "default":{"description":"Match kind. Use YYYY-MM-DD for date, an option for select and an in-range number for number."},
+                    "unit":{"type":"string"},"min":{"type":"number"},"max":{"type":"number"},"required":{"type":"boolean"},
+                    "options":{"type":"array","maxItems":12,"items":{"type":"string"}}
+                }
+            }},
+            "collections":{"type":"array","maxItems":4,"items":{
+                "type":"object","additionalProperties":false,"required":["id","label","fields"],
+                "properties":{
+                    "id":{"type":"string"},"label":{"type":"string"},
+                    "fields":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":8},
+                    "dateField":{"type":"string","description":"Date field ID. Filled with local today on insert unless supplied."},
+                    "maxItems":{"type":"integer","minimum":1,"maximum":200},"emptyText":{"type":"string"}
+                }
+            }},
+            "sections":{"type":"array","minItems":1,"maxItems":40,"items":{
+                "type":"object","required":["type","id"],
+                "properties":{"type":{"type":"string","enum":["overview","cover","ticket","countdown","hero_metric","metric_grid","progress","chart","entry_form","quick_actions","record_list","checklist","timeline","leaderboard","filter_chips","callout","divider"]},"id":{"type":"string"}},
+                "description":"Use stable lowercase IDs. In addition to type and id use only the listed keys. overview(label,collection,dateField,valueField,unit,goal:number,goalLabel) monthly total; entry_form(title,collection,fields:ID[],submitLabel?); quick_actions(collection,actions:[{id,label,values:{fieldID:scalar}}]); record_list(title,collection,columns:[{field,label,kind?:number|date|text,unit?}],filterField?:selectID,limit?); chart(title,collection,dateField,valueField,unit?) last 7 days; checklist(title,items:[{id,label,detail?}]); timeline(title,collection,dateField,titleField,detailField?); leaderboard(title,collection,labelField,valueField); countdown(title,dateField); cover(title,subtitle?,meta?); hero_metric(label,value,unit?); metric_grid(columns:2|3,items:[{label,value,unit?}]); progress(label,value,max,style:bar|ring); ticket(title,badge,value); filter_chips(field,options:[{label,value}]); callout(tone:info|success|warning,text); divider(). A value or max is {kind:literal,value:scalar}, {kind:field,id}, {kind:count,collection} or {kind:sum,collection,field}. Count/sum optionally take period:today|week|month together with dateField. Use numeric fields for valueField and sums. No code or sample records."
+            }}
+        }
+    })
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateMiniAppArgs {
+    /// Only for a simple daily water tracker in ml. Use {} for defaults. Supports seven-day bars and recent history. Omit for games, reminders or unsupported features.
+    #[serde(default)]
+    native_water: Option<crate::miniapp_subagent::WaterOptions>,
+    /// Complete native_ui v1 JSON page. Use for data apps. Page keys are version, look (paper, celadon, blueprint, aurora), fields, collections, sections. Sections include overview, entry_form, quick_actions, record_list, chart, and other supported blocks. Use typed date and numeric fields, stable IDs, and preserve existing IDs on edit.
+    #[serde(default)]
+    #[schemars(schema_with = "native_page_schema")]
+    native_ui: Option<serde_json::Value>,
     /// Short user-facing app title (1-80 chars).
     title: String,
     /// Brief description of what the mini app helps the user do.
@@ -294,6 +343,13 @@ struct CreateMiniAppOutput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PatchMiniAppArgs {
+    /// For existing native water trackers only. Set just the requested goal_ml, cups_ml or sections fields.
+    #[serde(default)]
+    native_water: Option<crate::miniapp_subagent::WaterOptions>,
+    /// Complete replacement native_ui v1 page for an existing native UI app. Preserve the current behavior and fields unless asked to change them.
+    #[serde(default)]
+    #[schemars(schema_with = "native_page_schema")]
+    native_ui: Option<serde_json::Value>,
     /// Existing miniapp ID to update.
     app_id: String,
     /// Clear description of the requested edit or feature additions for the MiniApp subagent.
@@ -821,23 +877,28 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
     let env_genui = env.clone();
     let publish_genui_card = Tool::new(
         "publish_genui_card",
-        "Render a structured, declarative GenUI card inline in the conversation using allowlisted components (section, metric_row, checklist, key_value, callout, action_bar). Never executable code; max 16 KiB JSON.",
+        "Render a structured GenUI card inline in the conversation using allowlisted components. Prefer the streaming form with title, fallback_text, and blocks as an ordered array. The client progressively previews each complete block, then enables actions after final validation. Legacy payload_json remains supported. Never provide executable code; max 16 KiB.",
         move |args: PublishGenUiCardArgs, ctx: ToolContext| {
             let env = env_genui.clone();
             async move {
-                anyhow::ensure!(
-                    args.payload_json.len() <= 16 * 1024,
-                    "GenUI payload exceeds 16 KiB safety limit"
-                );
-                // Ensure valid JSON before emitting; the NSH frontend enforces the full allowlist schema.
-                let _: serde_json::Value = serde_json::from_str(&args.payload_json)
+                anyhow::ensure!(!(args.blocks.is_some() && args.payload_json.is_some()), "Use blocks or payload_json, not both");
+                let payload_json = if let Some(blocks) = args.blocks {
+                    serde_json::to_string(&serde_json::json!({
+                        "schemaVersion": 1, "minRendererVersion": 1, "title": args.title,
+                        "fallbackText": args.fallback_text, "blocks": blocks
+                    }))?
+                } else {
+                    args.payload_json.ok_or_else(|| anyhow::anyhow!("GenUI requires blocks or payload_json"))?
+                };
+                anyhow::ensure!(payload_json.len() <= 16 * 1024, "GenUI payload exceeds 16 KiB safety limit");
+                let _: serde_json::Value = serde_json::from_str(&payload_json)
                     .map_err(|e| anyhow::anyhow!("GenUI payload is not valid JSON: {e}"))?;
                 let conversation_id = env.conversation_id_for(&ctx);
                 let card_id = format!("genui-{}", Uuid::new_v4());
                 env.events.push(NativeEvent::GenUiPublished {
                     conversation_id,
                     card_id: card_id.clone(),
-                    payload_json: args.payload_json,
+                    payload_json,
                     fallback_text: if args.fallback_text.trim().is_empty() {
                         args.title
                     } else {
@@ -860,18 +921,25 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
             let env = env_create_app.clone();
             async move {
                 let conversation_id = env.conversation_id_for(&ctx);
-                let staged = env
-                    .miniapp_subagent
-                    .create_via_subagent(
-                        conversation_id,
-                        args.title,
-                        args.description,
-                        args.requirements,
-                        args.kind_hint,
-                        ctx.cancellation.clone(),
-                        &|msg| ctx.report_progress(msg),
-                    )
-                    .await?;
+                let staged = if let Some(page) = args.native_ui {
+                    if args.native_water.is_some() { anyhow::bail!("native_water and native_ui cannot be combined"); }
+                    env.miniapp_subagent.stage_native_ui(&conversation_id, None, &args.title, page)?
+                } else if let Some(options) = args.native_water {
+                    env.miniapp_subagent.stage_water(&conversation_id, None, &args.title, options)?
+                } else {
+                    env
+                        .miniapp_subagent
+                        .create_via_subagent(
+                            conversation_id,
+                            args.title,
+                            args.description,
+                            args.requirements,
+                            args.kind_hint,
+                            ctx.cancellation.clone(),
+                            &|msg| ctx.report_progress(msg),
+                        )
+                        .await?
+                };
                 Ok(CreateMiniAppOutput {
                     app_id: staged.id,
                     title: staged.title,
@@ -890,19 +958,26 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
             let env = env_patch_app.clone();
             async move {
                 let conversation_id = env.conversation_id_for(&ctx);
-                let staged = env
-                    .miniapp_subagent
-                    .edit_via_subagent(
-                        conversation_id,
-                        args.app_id,
-                        args.instruction,
-                        args.title,
-                        args.description,
-                        args.full_rewrite,
-                        ctx.cancellation.clone(),
-                        &|msg| ctx.report_progress(msg),
-                    )
-                    .await?;
+                let staged = if let Some(page) = args.native_ui {
+                    if args.native_water.is_some() { anyhow::bail!("native_water and native_ui cannot be combined"); }
+                    env.miniapp_subagent.stage_native_ui(&conversation_id, Some(&args.app_id), "", page)?
+                } else if let Some(options) = args.native_water {
+                    env.miniapp_subagent.stage_water(&conversation_id, Some(&args.app_id), "", options)?
+                } else {
+                    env
+                        .miniapp_subagent
+                        .edit_via_subagent(
+                            conversation_id,
+                            args.app_id,
+                            args.instruction,
+                            args.title,
+                            args.description,
+                            args.full_rewrite,
+                            ctx.cancellation.clone(),
+                            &|msg| ctx.report_progress(msg),
+                        )
+                        .await?
+                };
                 Ok(PatchMiniAppOutput {
                     app_id: staged.id,
                     title: staged.title,

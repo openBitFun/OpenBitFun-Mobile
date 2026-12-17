@@ -162,6 +162,7 @@ export type NativeEvent =
   | { type: "thinking_delta"; conversation_id: string; turn_id: string; message_id: string; delta: string }
   | { type: "tool_started"; conversation_id: string; turn_id: string; tool_name: string; summary: string }
   | { type: "tool_finished"; conversation_id: string; turn_id: string; tool_name: string; outcome: string }
+  | { type: "gen_ui_preview"; conversation_id: string; turn_id: string; tool_call_id: string; payload_json: string; fallback_text: string }
   | { type: "memory_proposed"; conversation_id: string; proposal_id: string; scope: MemoryItem["scope"]; text: string; source: string }
   | { type: "memory_saved"; conversation_id: string; memory_id: string; scope: MemoryItem["scope"]; text: string; source: string; scoped_to_conversation: boolean; updated?: boolean }
   | { type: "memory_forgotten"; conversation_id: string; memory_id: string }

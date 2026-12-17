@@ -2,6 +2,8 @@
 
 2026-12-15 · OpenBitFun Mobile / NSH Personal Agent（`wgq/miniapp-migration`）
 
+> **实现状态（2026-12-18）**：HarmonyOS 构建已升级到 NSH 0.10.0，并在模拟器完成真实安装、模型请求、原生饮水小应用打开和本地记账验收。文中关于 NSH 0.9 与旧 WebView 小应用的描述属于迁移背景，当前原生 `native_water` / `native_ui` 路径以代码和测试为准。
+
 本文沉淀自对 `origin/1.0.0-backup` 旧三端小应用体系的盘点、当前 `main` 分支毕方（Bifang）架构核对及第一性原理审阅收敛，作为 P0–P3 分阶段落地的权威设计基准。
 
 ---
