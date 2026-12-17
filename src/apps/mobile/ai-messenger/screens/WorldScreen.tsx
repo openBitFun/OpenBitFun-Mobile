@@ -1,0 +1,530 @@
+import {
+  computed,
+  effect,
+  Keyboard,
+  keyboardFrame,
+  lifecycle,
+  safeArea,
+  reduceMotion,
+  signal,
+  View,
+  WebView,
+  windowSize,
+  type WebViewRef,
+} from "nsh";
+import { Button } from "nsh/base";
+import { cartridgeArt } from "../world/cartridges";
+import { CabinPins } from "../components/CabinPins";
+import { WorldWaypoints } from "../components/WorldWaypoints";
+import { BifangAvatar } from "../components/BifangCompanion";
+import { WorldDialogueLayer } from "../components/WorldDialogueLayer";
+import { WorldHubSheet } from "../components/WorldHubSheet";
+import { WorldInteractSheet } from "../components/WorldInteractSheets";
+import { pendingApprovals } from "../domain/attention";
+import {
+  boardNotes,
+  type CabinMarkers,
+  type CabinCue,
+  greetingForTime,
+  resolveTimeOfDay,
+  type AppToWorldMessage,
+  type RoomId,
+  type WorldDialogueMode,
+  type WorldInteractTarget,
+  type WorldToAppMessage,
+} from "../domain/world.ts";
+import {
+  appState,
+  cabinCue,
+  changeActiveRoom,
+  currentWorldSnapshot,
+  hapticSelection,
+  modelConfig,
+  petBifangInWorld,
+  setWorldDialogueMode,
+  worldDialogueMode,
+  worldGreetingDue,
+  worldState,
+} from "../store";
+import { ControlIcon, Copy } from "../ui";
+import { BIFANG_COLORS } from "../domain/appearance.ts";
+import { Cabin } from "../ext/bifang-world/Cabin";
+import { nativeCabinEnabled } from "../world/nativeCabin";
+import { WORLD_SCENE_HTML } from "../world/sceneHtml.generated";
+
+const ROOMS: readonly { key: RoomId; label: string }[] = [
+  { key: "cabin", label: "小屋" },
+  { key: "studio", label: "工作室" },
+  { key: "garden", label: "花园" },
+];
+
+const PET_SPEECHES = [
+  "充能完毕！有什么事可以直接在下面和我说～",
+  "天线球亮着呢，电脑那边我也帮你盯着",
+  "揉揉头！今天也会顺顺利利",
+  "小屋、工作室和花园都为你留着状态呢",
+] as const;
+
+export function WorldScreen() {
+  let webViewRef: WebViewRef | undefined;
+  const webReady = signal(false);
+  const webError = signal<string | null>(null);
+  const activeSheet = signal<Exclude<WorldInteractTarget, "bifang"> | null>(null);
+  const hubOpen = signal(false);
+  const ambientHeight = signal(0);
+  const attentionClock = signal(Date.now());
+  let petIdx = 0;
+  const markers = signal<{ positions: CabinMarkers; aspect?: number } | null>(null);
+  const traveling = signal(false);
+  const nativeFailed = signal(false);
+  const nativeReady = signal(false);
+  const closeUp = signal(false);
+  const nativePet = signal(0);
+  const nativeCue = signal<CabinCue | null>(null);
+  const bubble = signal("");
+  const useCabin = computed(() => nativeCabinEnabled && !nativeFailed());
+  const sceneReady = () => useCabin() ? nativeReady() : webReady() && !webError();
+  const covered = () => !webError() && (!sceneReady() || (!traveling() && !markers()));
+
+  // A failed WebGL startup may never post world_ready. Keep a way home.
+  effect(() => {
+    if (useCabin() || webError() || markers() || lifecycle() !== "active") return;
+    const timer = setTimeout(() => webError.set("场景加载超时"), 15000);
+    return () => clearTimeout(timer);
+  });
+
+  effect(() => {
+    if (webError()) traveling.set(false);
+  });
+
+  // Cold first frame can include shader compilation. Only wait in foreground.
+  effect(() => {
+    if (!useCabin() || nativeReady() || lifecycle() !== "active") return;
+    const timeout = setTimeout(() => nativeFailed.set(true), 5000);
+    return () => clearTimeout(timeout);
+  });
+  effect(() => {
+    if (useCabin()) {
+      webReady.set(false);
+      webViewRef = undefined;
+    } else {
+      nativeReady.set(false);
+      closeUp.set(false);
+      nativePet.set(0);
+      nativeCue.set(null);
+      bubble.set("");
+    }
+  });
+  effect(() => {
+    if (!bubble()) return;
+    const timer = setTimeout(() => bubble.set(""), 2350);
+    return () => clearTimeout(timer);
+  });
+
+  const state = () => appState();
+  const snap = computed(() => currentWorldSnapshot(Math.max(Date.now(), attentionClock()), cartridgeArt()));
+  const approvals = computed(() => pendingApprovals(state(), Math.max(Date.now(), attentionClock())));
+  const unreadDirectCount = () =>
+    state().conversations.reduce((sum, c) => (c.kind === "direct" ? sum + (c.unreadCount || 0) : sum), 0);
+
+  effect(() => {
+    if (lifecycle() !== "active") return;
+    const now = Math.max(Date.now(), attentionClock());
+    const nextHour = new Date(now);
+    nextHour.setMinutes(60, 0, 0);
+    const next = Math.min(nextHour.getTime(), approvals()[0]?.liveApproval.expiresAt ?? Infinity,
+      ...state().approvals.filter(a => a.status === "pending" && a.expiresAt > now).map(a => a.expiresAt));
+    const timer = setTimeout(() => attentionClock.set(Date.now()), Math.max(1, next - now + 1));
+    return () => clearTimeout(timer);
+  });
+
+  function sendToWorld(msg: AppToWorldMessage) {
+    if (useCabin()) {
+      if (msg.type === "trigger_pet" || msg.type === "trigger_celebrate") {
+        const id = Math.abs(nativePet()) + 1;
+        nativePet.set(msg.type === "trigger_celebrate" ? -id : id);
+        bubble.set(msg.speech ?? "");
+      }
+      return;
+    }
+    if (!webReady() || !webViewRef) return;
+    try {
+      webViewRef.postMessage(JSON.stringify(msg));
+    } catch {
+      // WebView may be detaching or unavailable in headless tests
+    }
+  }
+
+  function targetVisibleRatio(): number {
+    if ((!activeSheet() && keyboardFrame().height > 0) || worldDialogueMode() === "veil") return 0.34;
+    if (worldDialogueMode() === "ambient") {
+      const available = 1 - ambientHeight() / Math.max(1, windowSize().height);
+      return Math.min(0.86, Math.max(0.62, available));
+    }
+    if (worldDialogueMode() === "clean") return useCabin() ? 0.94 : 0.84;
+    return 0.62;
+  }
+
+  // A sheet obscures the wall and pauses the native surface. Only consume
+  // the cue once the user can see the full sequence in the cabin.
+  effect(() => {
+    const event = cabinCue();
+    if (!event || lifecycle() !== "active" || worldState().activeRoom !== "cabin" ||
+        !sceneReady() || traveling() || activeSheet() || hubOpen() || closeUp() ||
+        worldDialogueMode() === "veil" || keyboardFrame().height) return;
+    const { seq, kind, slot, color } = event;
+    const cue = { seq, kind, slot, color };
+    if (useCabin()) nativeCue.set(cue);
+    else sendToWorld({ type: "cabin_cue", cue });
+    cabinCue.set(null);
+  });
+
+  // Sync full snapshot to 3D diorama
+  effect(() => {
+    if (!webReady()) return;
+    sendToWorld({ type: "sync_snapshot", snapshot: snap() });
+  });
+
+  // Sync camera framing smoothly across ambient / veil / clean
+  effect(() => {
+    const ratio = targetVisibleRatio();
+    if (!webReady()) return;
+    sendToWorld({ type: "set_stage_framing", visibleRatio: ratio });
+  });
+
+  // Pause 3D render loop only when app is backgrounded
+  effect(() => {
+    if (!webReady()) return;
+    sendToWorld({ type: "set_paused", paused: lifecycle() !== "active" });
+  });
+
+  // Celebrate when AI model connects
+  let wasModelReady = modelConfig().ready;
+  effect(() => {
+    const ready = modelConfig().ready;
+    if (ready && !wasModelReady && sceneReady()) {
+      sendToWorld({ type: "trigger_celebrate", speech: "模型接通啦！现在直接在下面和我聊天吧～" });
+    }
+    wasModelReady = ready;
+  });
+
+  function triggerPet(customSpeech?: string): string {
+    petBifangInWorld();
+    const speech = customSpeech ?? PET_SPEECHES[petIdx % PET_SPEECHES.length];
+    if (!customSpeech) petIdx++;
+    sendToWorld({ type: "trigger_pet", speech });
+    return speech;
+  }
+
+  function handleRoomSelect(room: RoomId) {
+    if (room === worldState().activeRoom) return;
+    traveling.set(!!markers() && sceneReady());
+    closeUp.set(false);
+    bubble.set("");
+    markers.set(null);
+    if (webError()) {
+      webReady.set(false);
+      webError.set(null);
+    }
+    changeActiveRoom(room);
+    sendToWorld({ type: "set_room", room });
+    if (keyboardFrame().height > 0) Keyboard.dismiss();
+    if (worldDialogueMode() === "veil") setWorldDialogueMode("ambient");
+  }
+
+  function travel(room: RoomId) {
+    if (traveling()) return;
+    hapticSelection();
+    handleRoomSelect(room);
+  }
+
+  function handleBackgroundTap() {
+    if (keyboardFrame().height > 0) {
+      Keyboard.dismiss();
+      return;
+    }
+    const mode = worldDialogueMode();
+    if (mode === "veil") {
+      setWorldDialogueMode("ambient");
+    } else if (mode === "ambient") {
+      setWorldDialogueMode("clean");
+    } else {
+      setWorldDialogueMode("ambient");
+    }
+  }
+
+  effect(() => {
+    if (!sceneReady() || !worldGreetingDue()) return;
+    const timer = setTimeout(() => {
+      worldGreetingDue.set(false);
+      const greeting = greetingForTime(resolveTimeOfDay(worldState().timeOverride));
+      sendToWorld({ type: "trigger_pet", speech: `${greeting}～` });
+    }, 420);
+    return () => clearTimeout(timer);
+  });
+
+  function handleWorldMessage(raw: string) {
+    if (useCabin()) return;
+    let msg: WorldToAppMessage;
+    try {
+      msg = JSON.parse(raw) as WorldToAppMessage;
+    } catch {
+      return;
+    }
+    switch (msg.type) {
+      case "markers":
+        if (worldState().activeRoom === msg.room && msg.positions &&
+            [msg.positions.corkboard, msg.positions.workbench, msg.positions.bookshelf,
+             msg.positions.leftExit, msg.positions.rightExit]
+              .every(point => Number.isFinite(point?.x) && Number.isFinite(point?.y))) {
+          // A WKWebView can have a shorter CSS viewport than its NSH host.
+          traveling.set(false);
+          markers.set({ positions: msg.positions, aspect: msg.aspect });
+        }
+        break;
+      case "world_ready": {
+        webReady.set(true);
+        sendToWorld({ type: "sync_snapshot", snapshot: snap() });
+        sendToWorld({ type: "set_stage_framing", visibleRatio: targetVisibleRatio() });
+        sendToWorld({ type: "set_paused", paused: lifecycle() !== "active" });
+        break;
+      }
+      case "interact":
+        if (msg.target === "bifang") {
+          triggerPet();
+          return;
+        }
+        activeSheet.set(msg.target);
+        break;
+      case "bifang_pet":
+        triggerPet();
+        break;
+      case "background_tap":
+        handleBackgroundTap();
+        break;
+    }
+  }
+
+  const cabinRoom = computed(() => {
+    const env = snap().environment;
+    const desk = snap().workstation;
+    return {
+      place: env.activeRoom,
+      reduce: reduceMotion(),
+      stage: env.plantStage,
+      online: desk.onlineDevicesCount > 0,
+      monitor: desk.pendingApprovalsCount ? "waiting" : desk.runningSessionsCount || snap().bifang.activity === "working" ? "running" : desk.modelReady ? "ready" : "",
+      cartridge: desk.cartridge,
+      radio: desk.radio,
+      mail: desk.waitingCount ? "waiting" : desk.runningCount ? "running" : desk.draftCount ? "draft" : "",
+      period: env.timeOfDay,
+      bedtime: env.bedtime,
+      delivered: desk.artifactCount > 0,
+      theme: env.roomTheme,
+      day: env.dayOfMonth,
+      weekday: Math.max(0, "日一二三四五六".indexOf(env.weekdayLabel.slice(-1))),
+      notes: env.notes.map(({ color, done }) => ({ color, done })),
+    };
+  });
+  const activeRoom = () => worldState().activeRoom;
+  const pillClass = "bg-card/95 border border-border/70";
+  const moodDotClass = () => {
+    const mood = snap().bifang.mood;
+    if (mood === "awaiting") return "bg-obf-warning-ink";
+    if (mood === "running") return "bg-obf-brand-dot";
+    if (mood === "done") return "bg-obf-success";
+    return null;
+  };
+  const hasAttentionDot = () => approvals().length > 0 || unreadDirectCount() > 0;
+
+  return <View class="flex-1 bg-background" style={{ position: "relative" }}>
+    {/* Full-screen 3D isometric diorama canvas */}
+    <View class="absolute inset-0">
+      {useCabin() ? (
+        <Cabin
+          near={closeUp() && targetVisibleRatio() > 0.34}
+          room={cabinRoom()}
+          suspended={hubOpen() || !!activeSheet() || worldDialogueMode() === "veil" || keyboardFrame().height > 0}
+          night={snap().environment.timeOfDay === "night" || snap().environment.timeOfDay === "evening"}
+          sleeping={snap().bifang.mood === "sleeping"}
+          mood={snap().bifang.mood}
+          smooth={snap().bifang.finish === "smooth"}
+          color={BIFANG_COLORS.find(c => c.key === snap().bifang.color)?.hex}
+          pet={nativePet()}
+          cue={nativeCue()}
+          ratio={targetVisibleRatio()}
+          onReady={() => nativeReady.set(true)}
+          onMarkers={(positions, room) => {
+            if (!useCabin() || room !== activeRoom()) return;
+            markers.set({ positions });
+            traveling.set(false);
+          }}
+          onPet={() => triggerPet()}
+          onInteract={target => {
+            if (target === "background") handleBackgroundTap();
+            else activeSheet.set(target);
+          }}
+        />
+      ) : webError() ? (
+        <View class="flex-1 items-center justify-center px-8 pb-40 gap-3 bg-muted">
+          <BifangAvatar size={64} mood={snap().bifang.mood} showOrb/>
+          <Copy bold size={16}>毕方小屋</Copy>
+          <Copy size={12} muted class="text-center">
+            3D 场景预览不可用（{webError()}），仍可在下方直接对话与互动。
+          </Copy>
+          <Button testID="world-recover" class="min-h-11 px-4 justify-center rounded-full bg-card"
+            onPress={() => {
+              if (activeRoom() !== "cabin") handleRoomSelect("cabin");
+              else {
+                webReady.set(false);
+                webError.set(null);
+              }
+            }}>
+            <Copy bold>{activeRoom() === "cabin" ? "重新加载" : "回小屋"}</Copy>
+          </Button>
+        </View>
+      ) : (
+        <View testID={webReady() ? "world-web-ready" : "world-web-loading"} class="flex-1">
+          <WebView
+            ref={node => { webViewRef = node; }}
+            html={WORLD_SCENE_HTML}
+            scrollable={false}
+            zoomable={false}
+            onMessage={e => handleWorldMessage(e.data)}
+            onError={e => webError.set(e.message || e.code || "WebView unavailable")}
+            style={{ flex: 1 }}
+          />
+        </View>
+      )}
+    </View>
+
+    {activeRoom() === "cabin" && sceneReady() && markers() && !closeUp() && !hubOpen() && !activeSheet() &&
+     worldDialogueMode() === "ambient" && !keyboardFrame().height && !bubble() ? (
+      <CabinPins positions={markers()!.positions} aspect={markers()!.aspect} work={snap().workstation}
+        todos={boardNotes(worldState()).filter(n => !n.done).length}
+        visit={place => { hapticSelection(); activeSheet.set(place); }}/>
+    ) : null}
+
+    {useCabin() && bubble() ? (
+      <View testID="world-pet-speech" class="absolute left-0 right-0 items-center px-10"
+        style={{ pointerEvents: "none", top: safeArea().top + 60 }}>
+        <View class="rounded-2xl bg-card/95 px-4 py-2">
+          <Copy size={13} class="text-center">{bubble()}</Copy>
+        </View>
+      </View>
+    ) : null}
+
+    {sceneReady() && markers() && !closeUp() && !activeSheet() && !hubOpen() &&
+      worldDialogueMode() !== "veil" && !keyboardFrame().height ? (
+      <WorldWaypoints room={activeRoom()} positions={markers()!.positions}
+        aspect={markers()!.aspect} visit={travel}/>
+    ) : null}
+
+    <View class={`absolute inset-0 bg-background transition-opacity duration-150 motion-reduce:transition-none ${
+      covered() ? "opacity-100" : "opacity-0"
+    }`} style={{ pointerEvents: covered() ? "auto" : "none" }}>
+      {covered() ? (
+        <View class="flex-1 items-center justify-center pb-28 gap-3">
+          <BifangAvatar size={48} mood={snap().bifang.mood} showOrb/>
+          <Copy size={13} muted>毕方带你去{ROOMS.find(room => room.key === activeRoom())?.label}…</Copy>
+        </View>
+      ) : null}
+    </View>
+
+    {traveling() ? <View testID="world-passage" class="absolute inset-0"/> : null}
+    {/* Minimal floating top chrome */}
+    <View class="absolute left-0 right-0 px-4" style={{ top: safeArea().top + 6, pointerEvents: "box-none" }}>
+      <View class="flex-row items-center justify-between gap-2" style={{ pointerEvents: "box-none" }}>
+        <View testID="world-room-indicator" class={`flex-row items-center gap-2 rounded-full px-3 py-2 ${pillClass}`}>
+          <View class="h-1.5 w-1.5 rounded-full bg-obf-brand-dot"/>
+          <Copy size={12} bold>{ROOMS.find(room => room.key === activeRoom())?.label ?? "小屋"}</Copy>
+          {moodDotClass() ? (
+            <View class="pl-1 items-center justify-center">
+              <View class={`h-2 w-2 rounded-full ${moodDotClass()}`}/>
+            </View>
+          ) : null}
+        </View>
+
+        <View class="flex-row items-center gap-2" style={{ pointerEvents: "box-none" }}>
+          {useCabin() && nativeReady() && !traveling() && targetVisibleRatio() > 0.34 ? (
+            <Button testID="world-camera"
+              accessibilityLabel={closeUp() ? "看小屋" : "看毕方"}
+              onPress={() => { hapticSelection(); closeUp.set(!closeUp()); }}
+              class={`w-9 h-9 rounded-full items-center justify-center ${pillClass}`}>
+              <ControlIcon name={closeUp() ? "zoomOut" : "zoomIn"} size={18}/>
+            </Button>
+          ) : null}
+          <Button
+            testID="world-mirror-button"
+            accessibilityLabel="换装与装修"
+            onPress={() => {
+              hapticSelection();
+              activeSheet.set("mirror");
+            }}
+            class={`w-9 h-9 rounded-full items-center justify-center ${pillClass}`}>
+            <ControlIcon name="palette" size={17}/>
+          </Button>
+
+          <Button
+            testID="world-hub-button"
+            accessibilityLabel="世界总览与设置"
+            onPress={() => {
+              Keyboard.dismiss();
+              hapticSelection();
+              hubOpen.set(true);
+            }}
+            class={`w-9 h-9 rounded-full items-center justify-center ${pillClass}`}>
+            <View style={{ position: "relative" }}>
+              <ControlIcon name="menu" size={17}/>
+              {hasAttentionDot() ? (
+                <View
+                  class="h-2 w-2 rounded-full bg-obf-warning-ink"
+                  style={{ position: "absolute", top: -2, right: -3 }}
+                />
+              ) : null}
+            </View>
+          </Button>
+        </View>
+      </View>
+    </View>
+
+    {/* World-native floating dialogue & frosted veil overlay */}
+    <WorldDialogueLayer
+      clock={attentionClock()}
+      state={state()}
+      mode={worldDialogueMode()}
+      sheetOpen={!!activeSheet()}
+      onAmbientHeight={height => ambientHeight.set(height)}
+      onModeChange={(next: WorldDialogueMode) => setWorldDialogueMode(next)}
+      onModelMissingPrompt={() => {
+        triggerPet("我现在还是基础陪伴模式，去工作室工作台连上模型就能自由聊天啦～");
+      }}
+      onOpenStudioModel={() => {
+        handleRoomSelect("studio");
+        activeSheet.set("workbench");
+      }}
+      onOpenHub={() => {
+        Keyboard.dismiss();
+        hapticSelection();
+        hubOpen.set(true);
+      }}
+    />
+
+    {/* Direct room-entity sheets */}
+    <WorldInteractSheet
+      target={activeSheet()}
+      clock={attentionClock()}
+      onOpen={target => activeSheet.set(target)}
+      onClose={() => activeSheet.set(null)}
+      onCelebrate={speech => sendToWorld({ type: "trigger_celebrate", speech })}
+    />
+
+    {/* Unified World Hub bottom sheet */}
+    <WorldHubSheet
+      open={hubOpen()}
+      clock={attentionClock()}
+      onClose={() => hubOpen.set(false)}
+      onOpenInteract={target => activeSheet.set(target)}
+    />
+  </View>;
+}

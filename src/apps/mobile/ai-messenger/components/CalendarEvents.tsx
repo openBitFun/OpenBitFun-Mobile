@@ -23,7 +23,7 @@ function eventTime(ev: CalendarEvent) {
   return `${day} ${fmt(start)}–${fmt(end)}`;
 }
 
-export function CalendarEvents(p: { onVisible: (visible: boolean) => void; onCount?: (count: number) => void }) {
+export function CalendarEvents(p: { onVisible: (visible: boolean) => void; onCount?: (count: number) => void; onPrepare?: () => void }) {
   if (platform.os !== "ios") return null;
   const items = signal<CalendarEvent[]>([]);
 
@@ -54,6 +54,7 @@ export function CalendarEvents(p: { onVisible: (visible: boolean) => void; onCou
     if (current !== prompt && !current.endsWith("\n\n" + prompt)) {
       chatDrafts.set({ ...chatDrafts(), primary: current ? current + "\n\n" + prompt : prompt });
     }
+    p.onPrepare?.();
     openChat("primary");
   }
 

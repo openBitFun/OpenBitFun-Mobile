@@ -1,0 +1,60 @@
+{
+  "name": "Bifang shared-world art",
+  "revision": "2026-12-17",
+  "sourceOfTruth": "../../world-scene and ../../ext/bifang-world/native/src",
+  "generatedAssets": "../../ext/bifang-world/native/src/baked",
+  "references": [
+    {
+      "file": "references/cabin-day.png",
+      "subject": "Cabin island and scene composition",
+      "state": "Rust + wgpu offscreen reference"
+    },
+    {
+      "file": "references/studio-day.png",
+      "subject": "Studio island, furniture and scene composition",
+      "state": "Rust + wgpu offscreen reference"
+    },
+    {
+      "file": "references/garden-day.png",
+      "subject": "Garden island and scene composition",
+      "state": "Rust + wgpu offscreen reference"
+    },
+    {
+      "file": "references/transition-to-garden.png",
+      "subject": "Shared water, light gap and pet wake",
+      "state": "iPhone 17 simulator frame during travel"
+    },
+    {
+      "file": "references/transition-to-studio.png",
+      "subject": "Shared water, light gap and pet wake",
+      "state": "iPhone 17 simulator frame during travel"
+    },
+    {
+      "file": "references/bifang-reading.png",
+      "subject": "Bifang reading expression and pose",
+      "state": "Rust + wgpu offscreen reference"
+    },
+    {
+      "file": "references/bifang-interaction.png",
+      "subject": "Bifang interaction coat and pose",
+      "state": "Rust + wgpu offscreen reference"
+    },
+    {
+      "file": "references/bifang-resting.png",
+      "subject": "Bifang resting expression and pose",
+      "state": "Rust + wgpu offscreen reference"
+    }
+  ],
+  "previews": [
+    {
+      "id": "iphone17-journey",
+      "file": "previews/iphone17-journey.mp4",
+      "description": "iPhone 17 模拟器录屏，展示三个空间的往返过程"
+    },
+    {
+      "id": "iphone17-water-transition",
+      "file": "previews/iphone17-water-transition.png",
+      "description": "iPhone 17 模拟器水面转场的三帧对照"
+    }
+  ]
+}

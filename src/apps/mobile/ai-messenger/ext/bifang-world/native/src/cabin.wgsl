@@ -1,0 +1,313 @@
+// The mesh data is in object space for Bifang and world space for the room.
+// A joint changes the eyes and another bends the antenna independently.
+struct Frame {
+    camera: mat4x4f,
+    light: mat4x4f,
+    body: mat4x4f,
+    eye: vec4f,      // w = night
+    pose: vec4f,     // eyelids, smile, antenna, hair width
+    tint: vec4f,     // linear coat color, w = manual gamma
+    orb: vec4f,      // mood color and bounce
+    contact: vec4f,  // stroke direction in object space and pressure
+    stage: vec4f,    // aspect, center, zoom, morning / evening
+    prop: mat4x4f,
+    leaf: mat4x4f,
+    foot: vec4f,     // shadow origin and prop size
+    paper: vec4f,
+    paws: array<mat4x4f, 4>,  // left sleeve, left mitten, right sleeve, right mitten
+    tide: vec4f, // camera x, crossing intensity, signed turn, time
+}
+@group(0) @binding(0) var<uniform> f: Frame;
+@group(1) @binding(0) var albedo: texture_2d<f32>;
+@group(1) @binding(1) var tile: sampler;
+@group(1) @binding(2) var shadow: texture_depth_2d;
+@group(1) @binding(3) var soft: sampler_comparison;
+
+struct Point {
+    @location(0) p: vec4f,
+    @location(1) n: vec4f,
+    @location(2) color: vec4f,
+}
+struct Surface {
+    @builtin(position) clip: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) color: vec4f,
+    @location(3) uv: vec2f,
+    @location(4) @interpolate(flat) mode: u32,
+}
+
+fn place(point: vec3f, mode: u32) -> vec3f {
+    if mode == 30u { return point; }
+    if mode < 4u || mode == 10u { return point; }
+    if mode >= 17u && mode <= 20u { return (f.paws[mode-17u] * vec4f(point,1)).xyz; }
+    if mode == 16u { return point + f.foot.xyz; }
+    if mode == 12u { return (f.leaf * vec4f(point,1)).xyz; }
+    if mode >= 11u && mode <= 15u { return (f.prop * vec4f(point,1)).xyz; }
+    var p = point;
+    if mode == 5u {
+        let c = vec2f(sign(p.x)*0.092, 0.032);
+        let local = p.xy - c;
+        let closed = max(f.pose.x, abs(f.pose.y));
+        p = vec3f(c + local * vec2f(1+0.51*closed, 1-0.87*closed), p.z);
+        p.y += f.pose.y * (0.0096-0.0218*pow(abs(local.x)/0.032, 2.0));
+    }
+    if mode == 8u {
+        p.y += 0.006 * f.pose.y;
+        p.x *= 1. + 0.13 * f.pose.y;
+    }
+    if mode == 6u {
+        let a = f.pose.z;
+        let base = vec2f(0, 0.244);
+        let r = mat2x2f(vec2f(cos(a),sin(a)), vec2f(-sin(a),cos(a)));
+        p = vec3f(base + r*(p.xy-base), p.z);
+    }
+    return (f.body * vec4f(p,1)).xyz;
+}
+
+@vertex fn depth(v: Point, @location(3) material: vec4f) -> @builtin(position) vec4f {
+    return f.light * vec4f(place(v.p.xyz, u32(material.x)), 1);
+}
+@vertex fn solid(v: Point, @location(3) material: vec4f) -> Surface {
+    let mode = u32(material.x);
+    let p = place(v.p.xyz, mode);
+    let uv = vec2f(v.p.w,v.n.w);
+    if mode == 30u {
+        var q = p;
+        q.y += .015*sin((p.x+p.z)*2.1+f.tide.w)*cos(p.z*1.7-f.tide.w*.6);
+        return Surface(f.camera*vec4f(q,1),q,v.n.xyz,v.color,uv,mode);
+    }
+    if mode == 10u {
+        let atlas = (material.yz + clamp(uv,vec2f(.035),vec2f(.965))) / vec2f(16,14);
+        return Surface(f.camera*vec4f(p,1), p, v.n.xyz, v.color, atlas, 1u);
+    }
+    if mode >= 17u && mode <= 20u {
+        let joint = f.paws[mode-17u];
+        // The sleeve stretches along Z. Transform normals by inverse scale.
+        let normal = normalize(joint[0].xyz * v.n.x / max(1e-9,dot(joint[0].xyz,joint[0].xyz))
+            + joint[1].xyz * v.n.y / max(1e-9,dot(joint[1].xyz,joint[1].xyz))
+            + joint[2].xyz * v.n.z / max(1e-9,dot(joint[2].xyz,joint[2].xyz)));
+        let coat = f.tint.rgb * v.color.rgb;
+        return Surface(f.camera*vec4f(p,1),p,normal,vec4f(coat,1),uv,4u);
+    }
+    if mode == 16u {
+        let height = max(0.,f.body[3].y - f.foot.y - 0.68);
+        return Surface(f.camera*vec4f(p,1),p,v.n.xyz,v.color*vec4f(1,1,1,exp(-2.8*height)),uv,1u);
+    }
+    if mode == 21u {
+        return Surface(f.camera*vec4f(p,1), p, normalize((f.body*vec4f(v.n.xyz,0)).xyz),
+            vec4f(f.tint.rgb,1), uv, 21u);
+    }
+    if mode >= 11u {
+        var n = (f.prop * vec4f(v.n.xyz,0)).xyz;
+        if mode == 12u { n = (f.leaf * vec4f(v.n.xyz,0)).xyz; }
+        let tint = select(vec3f(1),f.paper.xyz,mode==15u && material.y==0.);
+        return Surface(f.camera*vec4f(p,1),p,n,v.color*vec4f(tint,1),uv,0u);
+    }
+    let n = select(v.n.xyz, normalize((f.body * vec4f(v.n.xyz,0)).xyz), mode>=4u);
+    let c = select(v.color*vec4f(material.yzw,1), vec4f(f.tint.rgb,1), mode==4u);
+    return Surface(f.camera*vec4f(p,1), p, n, c, uv, mode);
+}
+
+// A tapered strip at each follicle. Shorten over the face, comb near the
+// cheek, and let the tips follow the inertia of the antenna.
+@vertex fn strand(a: Point, @builtin(vertex_index) i: u32) -> Surface {
+    let p = a.p.xyz;
+    let n = a.n.xyz;
+    let d = normalize(p);
+    let t = vec4f(0,0.48,0.8,1)[i/2u];
+    let face = smoothstep(0.50,0.88,d.z)*(1-smoothstep(0.64,1.0,length(p.xy*vec2f(4.2,5.4))));
+    // Neighbouring roots share a wave but each fibre has its own length.
+    // Comb out from the crown and down over the temples; a few long guard
+    // hairs catch the light along the silhouette.
+    let curl = sin(20*d.x-6*d.z+2*sin(14*d.y+4*d.x));
+    let lock = cos(25*d.y+4*d.z+1.6*curl);
+    // Separate dense down, directional cover and long sparse guard hairs.
+    let layer = a.color.w;
+    let guard = smoothstep(0.90,0.985,layer);
+    let cover = smoothstep(0.55,0.76,layer)*(1.-guard);
+    let down = 1.-smoothstep(0.48,0.66,layer);
+    let press = smoothstep(.72,.995,dot(d,f.contact.xyz))*f.contact.w;
+    let flyaway = sin(7.*d.x+13.*d.y+5.*d.z+f.orb.w*1.7);
+    let flyaway_weight = guard*(0.010+0.007*flyaway);
+    let len = (1.-.66*press)*(0.028+0.012*down+0.020*cover+2.*flyaway_weight+0.004*lock)*(1-0.91*face)*(1-0.81*smoothstep(0.91,1.0,d.y));
+    let sleepy_mess = smoothstep(.18,.72,max(-f.pose.y,0.))*(1.-smoothstep(.82,1.1,max(-f.pose.y,0.)));
+    let sweep = vec3f(.32*curl+.35*d.x+.25*f.pose.z+flyaway*guard*0.38,
+        -.27+.23*lock-.83*face-.19*f.orb.w+sleepy_mess*(.12*sin(17.*d.x+6.*d.z)+.08*curl),
+        -.20*curl+guard*flyaway*.25);
+    let comb = a.color.xyz+sweep+press*(1.9*(d-f.contact.xyz)-vec3f(0,.81,0))
+        +f.orb.w*guard*flyaway*vec3f(.11,.06,.09);
+    let bend = comb-n*dot(n,comb);
+    let pos = p+len*t*(n*(1.-.18*t)+bend*(0.13+0.59*t));
+    let tangent = (f.body*vec4f(n*(1.-.36*t)+bend*(0.13+1.18*t),0)).xyz;
+    let root = (f.body*vec4f(pos,1)).xyz;
+    let side = cross(tangent,f.eye.xyz-root);
+    let sign_x = select(select(-1.,1.,i%2u==1u),0.,i==6u);
+    let world = root+side*inverseSqrt(1e-7+dot(side,side))*sign_x*(1.02-0.76*t)*f.pose.w*1.78;
+    let variety = mix((0.58+0.58*t)*(0.83+layer*0.20+.08*lock),0.79+0.16*t,face)*(1.-.16*down);
+    let normal = normalize((f.body*vec4f(n,0)).xyz);
+    let fibre = normalize(tangent);
+    let h = normalize(normalize(f.eye.xyz-root)+vec3f(.61,.68,-.4));
+    let sheen = pow(saturate(1.-abs(dot(fibre,h)-.28)),4.) * t * (0.38+0.62*guard);
+    return Surface(f.camera*vec4f(world,1),world,normal,
+        vec4f(f.tint.rgb*variety,1),vec2f(t,sheen),9u);
+}
+
+fn film(input: vec3f) -> vec3f {
+    var x = mat3x3f(vec3f(.59719,.076,.0284),vec3f(.35458,.90834,.13383),vec3f(.04823,.01566,.83777))*input*1.75;
+    x = (x*(x+.0245786)-.000090537)/(x*(.983729*x+.432951)+.238081);
+    return saturate(mat3x3f(vec3f(1.60475,-.10208,-.00327),vec3f(-.53108,1.10813,-.07276),vec3f(-.07367,-.00605,1.07602))*x);
+}
+
+fn visibility(p: vec3f) -> f32 {
+    let q = (f.light*vec4f(p,1)).xyz;
+    let uv = q.xy*vec2f(.5,-.5)+.5;
+    var sum = 0.;
+    for(var y=-1;y<=1;y++) {
+        for(var x=-1;x<=1;x++) {
+            sum += textureSampleCompareLevel(shadow,soft,uv+vec2f(f32(x),f32(y))*.0018,q.z-.0016);
+        }
+    }
+    return sum/9;
+}
+
+fn panes(p: vec3f) -> f32 {
+    let uv = p.xy+(p.z+2.28)*vec2f(.33,.53)-vec2f(1.05,1.42);
+    let edge = vec2f(.87,.61)-abs(uv);
+    return smoothstep(-.085,.105,min(edge.x,edge.y))*
+        mix(.22,1.0,smoothstep(.0,.085,min(abs(uv.x),abs(uv.y-.14))))*smoothstep(-2.19,-1.74,p.z);
+}
+
+fn display(rgb: vec3f, alpha: f32) -> vec4f {
+    let srgb = select(1.055*pow(rgb,vec3f(1./2.4))-.055,12.92*rgb,rgb<vec3f(.0031308));
+    return vec4f(select(rgb,srgb,f.tint.w>0.),alpha);
+}
+
+struct SkyPoint {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+}
+@vertex fn backdrop(@builtin(vertex_index) id: u32) -> SkyPoint {
+    let p = array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3))[id];
+    return SkyPoint(vec4f(p,1,1),p*vec2f(.5,-.5)+.5);
+}
+@fragment fn sky(s: SkyPoint) -> @location(0) vec4f {
+    let night = f.eye.w;
+    let dusk = saturate(f.stage.w);
+    let dawn = saturate(-f.stage.w);
+    let top = mix(mix(vec3f(.55,.74,.90),vec3f(.009,.016,.048),night),vec3f(.068,.067,.166),dusk);
+    let bottom = mix(mix(vec3f(.91,.87,.77),vec3f(.035,.059,.121),night),vec3f(.54,.28,.232),dusk);
+    let at = vec2f(s.uv.x-.5,(s.uv.y-f.stage.y)/f.stage.x);
+    let haze = 1.-smoothstep(.05,.93,length(at));
+    let shade = at-vec2f(0,.32);
+    let shadow = .36*exp(-dot(shade*vec2f(7,29),shade))*(1.-f.stage.z);
+    let light = vec3f(.16,.092,.036)*(1.+1.1*dusk);
+    // A sliver of light, widest over the gap between two islands.
+    let slit = at.x + .04*f.tide.z - .065*at.y;
+    let beam = exp(-slit*slit*64.)*.15 + exp(-slit*slit*1600.)*.24;
+    let tide = mix(vec3f(.9,.82,.53),vec3f(.22,.66,.64),night)*beam*
+        f.tide.y*(1.-smoothstep(.08,.55,abs(at.y)));
+    let rgb = mix(top,bottom,smoothstep(.02,.94,s.uv.y)) + light*haze*(.72+.28*dawn)+tide;
+    return display(rgb*(1.-shadow),1.);
+}
+
+@fragment fn shade(s: Surface) -> @location(0) vec4f {
+    let mode = s.mode;
+    let c = s.color * textureSample(albedo,tile,s.uv);
+    if mode == 30u {
+        let p = s.world.xz;
+        let t = f.tide.w;
+        let x = (p.x-p.y)*.707107;
+        let y = (p.x+p.y)*.707107;
+        let night = f.eye.w;
+        let warm = saturate(f.stage.w);
+        let a = sin(x*3.1+t*.52+sin(y*7.-t*.72));
+        let b = sin(y*12.4+t*.8+sin(x*2.4-t*.65)+a*.45);
+        let c1 = sin(x*6.5+y*18.7-t*.72);
+        let ripple = .42*a+.38*b+.2*c1;
+        let distanceToShore = abs(x-clamp(round(x/7.778),-1.,1.)*7.778)+abs(y);
+        let foam = distanceToShore + .075*ripple;
+        let seam = abs(abs(x+.12*ripple)-3.889);
+        let beam = exp(-seam*seam*2.)*.45 + exp(-seam*seam*56.)*.52;
+        let fade = (1.-smoothstep(2.6,6.3,abs(y+.14*ripple)))*
+            (1.-smoothstep(10.,14.,abs(x)));
+        let shore = 1.-smoothstep(3.45,4.48,foam);
+        let glint = smoothstep(.54,.89,ripple);
+        let ring = (1.-smoothstep(.01,.075,abs(foam-3.7-.1*sin(t*1.2))))*shore;
+        var water = mix(vec3f(.28,.65,.68),vec3f(.028,.14,.19),night);
+        water = mix(water,vec3f(.44,.38,.46),warm);
+        water *= 1.+.09*ripple-.44*shore;
+        let ray = mix(vec3f(1.,.86,.52),vec3f(.24,.67,.77),night);
+        water += ray*beam*(.24+.32*f.tide.y+.22*ripple);
+        water += vec3f(.7,.94,.93)*(glint*.38+.23*ring)*(.96-.55*night);
+        // A soft, lagging reflection breaks into rings underneath the pet.
+        let trail = p - f.foot.xz + vec2f(.16,-.16)*f.tide.z;
+        let radius = length(trail);
+        let wake = smoothstep(.76,.99,cos(15.*radius-4.*t+.55*ripple))*
+            smoothstep(.29,.5,radius)*(1.-smoothstep(.55,1.27,radius));
+        water = mix(water,vec3f(.035,.26,.23),.68*f.tide.y*exp(-3.9*dot(trail,trail)));
+        water += vec3f(.7,.94,.93)*wake*f.tide.y*.57;
+        return display(water,fade*(.59+.25*shore+.12*beam));
+    }
+    if mode==2u || mode==7u { return display(c.rgb,c.a); }
+    if mode==1u { return display(film(c.rgb),c.a); }
+    let n = normalize(s.normal);
+    let p = s.world;
+    let v = normalize(f.eye.xyz-p);
+    let night = f.eye.w;
+    let sun = normalize(vec3f(6.5,6.7,-.65));
+    let key = mix(mix(vec3f(1,.83,.63),vec3f(.33,.49,1),night),vec3f(1,.54,.34),saturate(f.stage.w));
+    let sky = mix(vec3f(.69,.68,.66),vec3f(.19,.23,.36),night);
+    let lamp = vec3f(-.35,.71,-1.90)-p;
+    let r2 = dot(lamp,lamp);
+    let gold = vec3f(1,.645,.338)*mix(.66,3.41,night)*(1-smoothstep(6.0,17.64,r2));
+    let nl = dot(n,normalize(lamp));
+    let rim = pow(saturate(1-dot(v,n)),2.4);
+    let window_light = key*panes(p)*.74*(1-night);
+    var rgb: vec3f;
+    if mode==4u || mode==9u || mode==21u {
+        let wrap = smoothstep(-.58,1.0,nl);
+        let warm = gold/(1.1+r2);
+        let floor_bounce = vec3f(.35,.16,.060)*(.68-.65*n.y)*mix(1.,.40,night);
+        let fill = sky*(.75+.36*n.y)+floor_bounce;
+        let light = fill+key*mix(1.07,.39,night)*smoothstep(-.7,1.,dot(n,sun))
+            +warm*(.33+1.1*wrap)+window_light*(.26+.56*max(-n.z,0.));
+        let tip = select(0.,s.uv.x,mode==9u);
+        let coat = mix(c.rgb,vec3f(dot(c.rgb,vec3f(.21,.72,.07))),.11);
+        rgb = (coat+mix(c.rgb,vec3f(1),.36)*(.14*rim+.05*tip*tip))*light
+            +warm*(.044+.86*rim)*wrap*(.65+.35*tip);
+        let sheen = select(0.,s.uv.y,mode==9u);
+        let backlit = smoothstep(-.22,.65,-n.z+.40*n.y);
+        let window = mix(vec3f(1.,.85,.58),vec3f(.39,.59,1.),night);
+        rgb += window * (sheen*.094 + backlit*rim*(.11+.28*tip)) + floor_bounce * .062*tip;
+        rgb *= .47+.53*smoothstep(.03,.65,p.y);
+    } else {
+        let direct = key*mix(.71,.26,night)*max(dot(sun,n),0.0)*visibility(p);
+        let local = gold*(.105+.30*max(0.,nl))/(.08+r2);
+        let fill = sky*(.69+.22*n.y);
+        let edge = smoothstep(vec2f(0),vec2f(.55),p.xz+2.32);
+        let ao = (.72+.28*max(edge.x,edge.y))*(.64+.36*max(min(edge.x,edge.y),smoothstep(.0,.36,p.y)));
+        rgb = c.rgb*(fill+direct+local)*(1+window_light)*ao;
+        if mode==3u { rgb += vec3f(1,.47,.13)*mix(.68,1.87,night); }
+        if mode>=5u {
+            let spec = pow(max(dot(n,normalize(v+vec3f(.4,1,.7))),0.),85.);
+            rgb += vec3f(spec*.82+rim*.16);
+            if mode==5u || mode==8u { rgb += vec3f(.17); }
+            if mode==6u {
+                if c.b > c.r+.04 {
+                    rgb = rgb*.28+.55*pow(abs(n.y),.6)+.06;
+                } else {
+                    // Pearl enamel, reflecting the window and bedside lamp.
+                    let gleam = pow(saturate(dot(n,normalize(v+vec3f(.55,.78,-.23)))),70.);
+                    let reflection = reflect(-v,n);
+                    let pane = smoothstep(.80,.95,dot(reflection,normalize(vec3f(.75,.76,-.35))));
+                    let pearl = f.orb.rgb * (.42+.44*n.y+.19*nl+.34*f.orb.w);
+                    rgb = pearl*(.58+.51*sky) + vec3f(.16,.078,.04)*saturate(-n.y)
+                        + vec3f(.98,.89,.68)*(.32*rim+gleam*1.62)
+                        + pane*key*.37 + gold*.34*rim;
+                }
+            }
+        }
+    }
+    return display(film(rgb),c.a);
+}

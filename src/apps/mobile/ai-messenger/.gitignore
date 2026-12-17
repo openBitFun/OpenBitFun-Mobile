@@ -1,3 +1,5 @@
 .nsh/
 dist/
 ext/*/target/
+world/preview.html
+world/sceneHtml.generated.ts
