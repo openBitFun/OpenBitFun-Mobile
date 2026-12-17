@@ -9,10 +9,11 @@ import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
 import { ApprovalCard } from "../components/ApprovalCard";
 import { DeliveryPreview } from "../components/DeliveryPreview";
-import { Action, ControlIcon, Copy, MessageComposer } from "../ui";
+import { Action, ControlIcon, Copy, EdgeFade, MessageComposer } from "../ui";
 import { ProposalCard } from "../components/ProposalCard";
 import { TaskCard } from "../components/TaskCard";
 import { GenUICard } from "../components/GenUICard";
+import { MiniAppMessageCard } from "../components/MiniAppMessageCard";
 import type { Message, State } from "../domain/types";
 
 const STARTER_PROMPTS = [
@@ -422,6 +423,12 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       </View>;
     }
 
+    if (message.kind === "miniapp" && message.miniAppCard) {
+      return <View class="items-start w-full">
+        <MiniAppMessageCard conversationId={conversation().id} card={message.miniAppCard}/>
+      </View>;
+    }
+
     if (message.kind === "artifact" && message.artifactId) {
       const item = p.state.artifacts.find(a => a.id === message.artifactId && a.conversationId === message.conversationId);
       if (item) return <View class="items-start w-full"><DeliveryPreview state={p.state} item={item} inChat/></View>;
@@ -641,8 +648,9 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     }
 
     return <View class="flex-1">
-      <List testID="chat-history" class="flex-1" contentClass="px-4 gap-3"
+      <List testID="chat-history" class="flex-1" contentClass="gap-3"
         contentStyle={{
+          paddingHorizontal: 16,
           paddingTop: safeArea().top + p.headerHeight + 12,
           paddingBottom: composerHeight() + bottomInset() + 12,
         }}
@@ -814,6 +822,20 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           <ControlIcon name="link" size={15} tone="link"/>
           <Copy size={13} bold>粘贴链接</Copy>
         </Button>
+        <Button testID="attach-create-miniapp" onPress={() => {
+          hapticSelection();
+          attachMenuOpen.set(false);
+          const current = (chatDrafts()[id] ?? "").trim();
+          if (!current) {
+            editDraft("帮我做一个小应用：");
+          } else if (!current.includes("小应用")) {
+            editDraft(`帮我做一个小应用：${current}`);
+          }
+        }}
+          class="min-h-11 rounded-2xl border border-border bg-card px-3.5 flex-row items-center gap-2 active:bg-secondary">
+          <ControlIcon name="apps" size={15} tone="link"/>
+          <Copy size={13} bold>做个小应用</Copy>
+        </Button>
       </View> : null}
       <MessageComposer expandedDraft={!!discussions()[id] && !keyboardFrame().height} sending={status() === "sending"}
         canSend={!direct() && attachmentsFor(id).length > 0}
@@ -843,12 +865,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
 
   return <View class="flex-1 bg-background">
     {historyForThread(threadId())}
-    <View class="absolute left-0 right-0 bottom-0 bg-background" style={{
-      height: bottomInset() + composerHeight() + 26,
-      pointerEvents: "none",
-      backdropFilter: "blur(10px)",
-      maskImage: "linear-gradient(to top, black 0%, black 44%, rgba(0,0,0,0.55) 74%, transparent 100%)",
-    }}/>
+    <EdgeFade edge="bottom" height={bottomInset() + composerHeight() + 26} solidStop={44}/>
     {composerForThread(threadId())}
   </View>;
 }

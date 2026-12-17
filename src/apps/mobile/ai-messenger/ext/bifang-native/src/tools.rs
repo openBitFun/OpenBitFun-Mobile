@@ -39,6 +39,8 @@ pub fn is_auto_approved_tool(tool_name: &str) -> bool {
             | "propose_task"
             | "publish_space_artifact"
             | "publish_genui_card"
+            | "create_miniapp"
+            | "patch_miniapp"
             | "prepare_outbound_draft"
             | "web_fetch"
             | "calendar_list_events"
@@ -56,6 +58,7 @@ pub struct ToolEnv {
     pub events: Arc<EventHub>,
     pub remote: Arc<RemoteManager>,
     pub lookup: TurnLookup,
+    pub miniapp_subagent: crate::miniapp_subagent::MiniAppSubagentDeps,
     /// Maps obf-agent-runtime `session_id` -> UI `conversation_id`.
     pub session_conversations: Arc<RwLock<HashMap<String, String>>>,
 }
@@ -262,6 +265,55 @@ struct PublishGenUiCardArgs {
 #[derive(Serialize)]
 struct PublishGenUiCardOutput {
     card_id: String,
+    status: &'static str,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateMiniAppArgs {
+    /// Short user-facing app title (1-80 chars).
+    title: String,
+    /// Brief description of what the mini app helps the user do.
+    #[serde(default)]
+    description: Option<String>,
+    /// Clear functional requirements, key interactions, and desired data fields for the MiniApp generator subagent.
+    requirements: String,
+    /// Optional hint for app shape: "tracker" | "planner" | "game" | "tool" | "learning".
+    #[serde(default)]
+    kind_hint: Option<String>,
+}
+
+#[derive(Serialize)]
+struct CreateMiniAppOutput {
+    app_id: String,
+    title: String,
+    candidate_revision: i64,
+    status: &'static str,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PatchMiniAppArgs {
+    /// Existing miniapp ID to update.
+    app_id: String,
+    /// Clear description of the requested edit or feature additions for the MiniApp subagent.
+    instruction: String,
+    /// Optional updated title.
+    #[serde(default)]
+    title: Option<String>,
+    /// Optional updated description.
+    #[serde(default)]
+    description: Option<String>,
+    /// Set true ONLY when rewriting the entire program from scratch.
+    #[serde(default)]
+    full_rewrite: bool,
+}
+
+#[derive(Serialize)]
+struct PatchMiniAppOutput {
+    app_id: String,
+    title: String,
+    candidate_revision: i64,
     status: &'static str,
 }
 
@@ -800,6 +852,67 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
         },
     )?;
 
+    let env_create_app = env.clone();
+    let create_miniapp = Tool::new(
+        "create_miniapp",
+        "Dispatch the specialized MiniApp generator subagent to create an interactive personal mini app or playable HtmlView mini game. Use for trackers, calculators, planners, utilities, or games.",
+        move |args: CreateMiniAppArgs, ctx: ToolContext| {
+            let env = env_create_app.clone();
+            async move {
+                let conversation_id = env.conversation_id_for(&ctx);
+                let staged = env
+                    .miniapp_subagent
+                    .create_via_subagent(
+                        conversation_id,
+                        args.title,
+                        args.description,
+                        args.requirements,
+                        args.kind_hint,
+                        ctx.cancellation.clone(),
+                        &|msg| ctx.report_progress(msg),
+                    )
+                    .await?;
+                Ok(CreateMiniAppOutput {
+                    app_id: staged.id,
+                    title: staged.title,
+                    candidate_revision: staged.candidate_revision,
+                    status: "checking",
+                })
+            }
+        },
+    )?;
+
+    let env_patch_app = env.clone();
+    let patch_miniapp = Tool::new(
+        "patch_miniapp",
+        "Dispatch the MiniApp subagent to incrementally edit or repair an existing custom mini app while preserving user data.",
+        move |args: PatchMiniAppArgs, ctx: ToolContext| {
+            let env = env_patch_app.clone();
+            async move {
+                let conversation_id = env.conversation_id_for(&ctx);
+                let staged = env
+                    .miniapp_subagent
+                    .edit_via_subagent(
+                        conversation_id,
+                        args.app_id,
+                        args.instruction,
+                        args.title,
+                        args.description,
+                        args.full_rewrite,
+                        ctx.cancellation.clone(),
+                        &|msg| ctx.report_progress(msg),
+                    )
+                    .await?;
+                Ok(PatchMiniAppOutput {
+                    app_id: staged.id,
+                    title: staged.title,
+                    candidate_revision: staged.candidate_revision,
+                    status: "checking",
+                })
+            }
+        },
+    )?;
+
     let draft_events = env.events.clone();
     let draft_conversation = conversation_id.to_owned();
     let prepare_outbound_draft = Tool::new(
@@ -1176,6 +1289,69 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
     };
 
     #[cfg(target_os = "ios")]
+    let calendar_update_event = {
+        #[derive(Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct CalendarUpdateArgs {
+            /// Existing iPhone Calendar eventIdentifier returned by `calendar_list_events`.
+            event_id: String,
+            /// Updated event title, if changing.
+            #[serde(default)]
+            title: Option<String>,
+            /// Updated start timestamp in Unix milliseconds, if changing.
+            #[serde(default)]
+            start_ms: Option<i64>,
+            /// Updated end timestamp in Unix milliseconds, if changing.
+            #[serde(default)]
+            end_ms: Option<i64>,
+            /// Updated location string, if changing (empty string clears it).
+            #[serde(default)]
+            location: Option<String>,
+            /// Updated notes string, if changing (empty string clears it).
+            #[serde(default)]
+            notes: Option<String>,
+        }
+        Tool::new(
+            "calendar_update_event",
+            "Update an existing event in the user's iPhone Calendar by `event_id` (ALWAYS requires explicit one-time user confirmation).",
+            |args: CalendarUpdateArgs, ctx: ToolContext| async move {
+                ctx.report_progress("正在更新系统日历…".to_string());
+                crate::calendar::update_event(
+                    &args.event_id,
+                    args.title.as_deref(),
+                    args.start_ms,
+                    args.end_ms,
+                    args.location.as_deref(),
+                    args.notes.as_deref(),
+                )
+                .await
+            },
+        )?
+    };
+
+    #[cfg(target_os = "ios")]
+    let calendar_delete_event = {
+        #[derive(Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct CalendarDeleteArgs {
+            /// Existing iPhone Calendar eventIdentifier returned by `calendar_list_events`.
+            event_id: String,
+            /// Human-readable event title for the confirmation preview.
+            #[serde(default)]
+            title: Option<String>,
+        }
+        Tool::new(
+            "calendar_delete_event",
+            "Delete an existing event from the user's iPhone Calendar by `event_id` (ALWAYS requires explicit one-time user confirmation).",
+            |args: CalendarDeleteArgs, ctx: ToolContext| async move {
+                let _ = &args.title;
+                ctx.report_progress("正在删除系统日历日程…".to_string());
+                crate::calendar::delete_event(&args.event_id).await
+            },
+        )?
+    };
+
+    #[cfg(target_os = "ios")]
     let schedule_reminder = {
         #[derive(Deserialize, JsonSchema)]
         #[serde(deny_unknown_fields)]
@@ -1196,6 +1372,10 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
         calendar_list_events,
         #[cfg(target_os = "ios")]
         calendar_create_event,
+        #[cfg(target_os = "ios")]
+        calendar_update_event,
+        #[cfg(target_os = "ios")]
+        calendar_delete_event,
         web_fetch,
         memory_search,
         memory_save,
@@ -1204,6 +1384,8 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
         propose_task,
         publish_space_artifact,
         publish_genui_card,
+        create_miniapp,
+        patch_miniapp,
         prepare_outbound_draft,
         remote_list_devices,
         remote_list_sessions,

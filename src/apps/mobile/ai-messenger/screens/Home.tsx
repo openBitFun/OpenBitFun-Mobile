@@ -7,7 +7,7 @@ import { navigation } from "../navigation";
 import { companionPresence, pendingApprovals } from "../domain/attention";
 import { conversationById } from "../domain/model";
 import { HeaderCompanion } from "../components/HeaderCompanion";
-import { ControlIcon, Copy } from "../ui";
+import { ControlIcon, Copy, EdgeFade } from "../ui";
 import { ChatTab } from "./ChatTab";
 import { NowTab } from "./NowTab";
 import { MeTab } from "./MeTab";
@@ -68,6 +68,7 @@ export function Home() {
   const headerHeight = signal(52);
   const tabBarHeight = signal(80);
   const glassChrome = platform.os === "ios";
+  const useNativeTabBar = isAvailable && glassChrome;
   const floatingPillClass = glassChrome ? "" : "bg-card border border-border";
   const floatingGlassStyle = glassChrome ? { glassEffect: "regular" as const } : undefined;
   effect(() => {
@@ -76,7 +77,7 @@ export function Home() {
     const timer = setTimeout(() => attentionClock.set(Date.now()), Math.max(1, next - Date.now()));
     return () => clearTimeout(timer);
   });
-  return <View class={isAvailable ? "flex-1 bg-muted" : "flex-1 bg-muted pb-[env(safe-area-inset-bottom)]"}>
+  return <View class="flex-1 bg-muted">
     <View class="flex-1 bg-background overflow-hidden" style={{
       transform: drawer() ? `translateX(${drawerWidth()}px)` : "translateX(0px)",
       borderRadius: drawer() ? 28 : 0, transitionProperty: "transform, border-radius",
@@ -87,20 +88,9 @@ export function Home() {
       {tab() === "此刻" ? <NowTab approvals={approvals()} clock={attentionClock()} state={state()} topInset={safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
       {tab() === "我的" ? <MeTab state={state()} topInset={safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
     </View>
-    {/* Progressive feathered edge fade at top & bottom (no hard borders or opaque slabs) */}
-    <View class="absolute left-0 right-0 bg-background" style={{
-      top: 0,
-      height: safeArea().top + headerHeight() + 26,
-      pointerEvents: "none",
-      backdropFilter: "blur(10px)",
-      maskImage: "linear-gradient(to bottom, black 0%, black 44%, rgba(0,0,0,0.55) 72%, transparent 100%)",
-    }}/>
-    {keyboardFrame().height > 0 || tab() === "对话" ? null : <View class="absolute left-0 right-0 bottom-0 bg-background" style={{
-      height: tabBarHeight() + 36,
-      pointerEvents: "none",
-      backdropFilter: "blur(10px)",
-      maskImage: "linear-gradient(to top, black 0%, black 42%, rgba(0,0,0,0.55) 72%, transparent 100%)",
-    }}/>}
+    {/* Progressive feathered edge fade at top & bottom (Liquid Glass on iOS, translucent linear-gradient on HarmonyOS/Android) */}
+    <EdgeFade edge="top" height={safeArea().top + headerHeight() + 26} solidStop={44}/>
+    {keyboardFrame().height > 0 || tab() === "对话" ? null : <EdgeFade edge="bottom" height={tabBarHeight() + 36} solidStop={42}/>}
     <View class="absolute left-0 right-0" style={{ top: safeArea().top + 4, pointerEvents: "box-none" }}
       onLayout={e => headerHeight.set(Math.max(44, e.bounds.size.height))}>
       <View class="px-4 pb-1 flex-row items-center gap-2" style={{ pointerEvents: "box-none" }}>
@@ -143,7 +133,7 @@ export function Home() {
     </View>
     {keyboardFrame().height > 0 ? null : <View class="absolute bottom-0 left-0 right-0"
       style={{ pointerEvents: "box-none" }} onLayout={e => tabBarHeight.set(e.bounds.size.height)}>
-      {isAvailable ? <TabBar
+      {useNativeTabBar ? <TabBar
       testID="main-tab-bar"
       selectedIndex={selectedIndex()}
       items={[
@@ -152,7 +142,8 @@ export function Home() {
         { title: "我的", icon: "person.crop.circle", badge: null }
       ]}
       onChange={({ index }) => switchTab(TABS[index] ?? "对话")}
-    /> : <View role="tablist" class="flex-row border-t border-border bg-card px-2">
+    /> : <View role="tablist" class="flex-row border-t border-border bg-card px-2 pt-1"
+      style={{ paddingBottom: Math.max(8, safeArea().bottom) }}>
       {TABS.map(item =>
         <View role="tab" focusable testID={"tab-" + item} accessibilityState={{ selected: tab() === item }}
           onPress={() => switchTab(item)}

@@ -5,11 +5,12 @@ import { BifangSprite } from "../components/BifangCompanion";
 import { Button } from "nsh/base";
 import { LocalReminders } from "../components/LocalReminders";
 import { CalendarEvents } from "../components/CalendarEvents";
-import { computed, Scroll, signal, View } from "nsh";
-import { chatDrafts, hapticSelection, recoveryItems, removeChatReadingPosition, saveChatReadingPosition } from "../store";
+import { computed, Image, Scroll, signal, View } from "nsh";
+import { miniAppCoverAsset } from "../assets";
+import { chatDrafts, hapticSelection, pinnedMiniApps, recoveryItems, removeChatReadingPosition } from "../store";
 import { ApprovalCard } from "../components/ApprovalCard";
 import { turnGoal, currentWork, type pendingApprovals } from "../domain/attention";
-import { navigation, openChat } from "../navigation";
+import { navigation, openChat, openMessage as navigateToMessage } from "../navigation";
 import { conversationById, deviceById } from "../domain/model";
 import { ControlIcon, Copy } from "../ui";
 import { TaskCard } from "../components/TaskCard";
@@ -43,7 +44,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     return !!device?.online && !device.presenceUnknown && device.awarenessEnabled !== false;
   }));
   const quiet = () => !interrupted().length && !artifacts().length && !p.approvals.length &&
-    !progress().length && !activeRemoteSessions().length && !reminders() && !calendar();
+    !progress().length && !activeRemoteSessions().length && !reminders() && !calendar() && !pinnedMiniApps().length;
   const savedCount = () => drafts().length + memos().length;
   const overviewSignals = computed(() => {
     const items: Array<{ label: string; count: number; highlight?: boolean }> = [];
@@ -70,14 +71,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
 
   // A source link targets a particular message even when history has an older bookmark.
   function openMessage(thread: string, messageId: string) {
-    const ids = conversationById(p.state, thread)?.messageIds;
-    const lastId = ids?.at(-1);
-    if (lastId && lastId !== messageId && ids?.includes(messageId)) {
-      saveChatReadingPosition(thread, { firstId: messageId, offset: 0, lastId });
-    } else {
-      removeChatReadingPosition(thread);
-    }
-    openChat(thread);
+    navigateToMessage(thread, messageId, conversationById(p.state, thread)?.messageIds);
   }
 
   return <Scroll testID="now-body" class="flex-1 bg-background" contentClass="gap-4"
@@ -180,6 +174,35 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
 
     <LocalReminders onVisible={visible => reminders.set(visible)} onCount={count => reminderCount.set(count)}/>
     <CalendarEvents onVisible={visible => calendar.set(visible)} onCount={count => calendarCount.set(count)}/>
+
+    {pinnedMiniApps().length ? <View testID="now-pinned-miniapps" class="px-4 gap-2">
+      <View class="px-1 flex-row items-center justify-between">
+        <Copy size={16} bold>置顶小应用</Copy>
+        <Button testID="now-miniapps-all" onPress={() => { hapticSelection(); navigation.push({ name: "miniapp_list" }); }}
+          class="min-h-9 justify-center active:opacity-60">
+          <Copy size={13} bold class="text-obf-link">全部 ›</Copy>
+        </Button>
+      </View>
+      <Scroll horizontal scrollbar={false} contentClass="flex-row gap-2.5">
+        {pinnedMiniApps().map(app => {
+          const cover = !app.hideCoverPreview ? miniAppCoverAsset(app.id) : undefined;
+          const subtitle = app.nowDigest || "点击打开";
+          return <Button testID={"now-miniapp-" + app.id}
+            onPress={() => { hapticSelection(); navigation.push({ name: "miniapp_runner", id: app.id, source: "now" }); }}
+            class="rounded-2xl border border-border bg-card px-3.5 py-2.5 flex-row items-center gap-2.5 active:bg-secondary">
+            <View class="h-10 w-10 rounded-xl bg-accent overflow-hidden items-center justify-center">
+              {cover
+                ? <Image src={cover} style={{ width: 40, height: 40, objectFit: "cover" }}/>
+                : <ControlIcon name={app.hideCoverPreview ? "eyeOff" : "apps"} size={17} tone={app.hideCoverPreview ? "muted" : "accent"}/>}
+            </View>
+            <View class="gap-0.5 pr-1">
+              <Copy size={14} bold lines={1}>{app.title}</Copy>
+              <Copy size={11} muted lines={1}>{subtitle}</Copy>
+            </View>
+          </Button>;
+        })}
+      </Scroll>
+    </View> : null}
 
     {artifacts().length ? <View class="px-4 gap-2.5">
       <View class="px-1 min-h-10 flex-row items-center justify-between">

@@ -5,6 +5,9 @@ import type { TaskStatus } from "../domain/types";
 import heroCanvas from "./hero-canvas.jpg";
 import coverWorkstation from "./cover-workstation.jpg";
 import coverBrief from "./cover-brief.jpg";
+import gomokuCover from "./miniapps/gomoku-preview.png";
+import regexPlaygroundCover from "./miniapps/regex-playground-preview.png";
+import dailyDivinationCover from "./miniapps/daily-divination-preview.png";
 
 import bifangPlushIdle from "./mascots/bifang-plush-idle.png";
 import bifangPlushRunning from "./mascots/bifang-plush-running.png";
@@ -77,6 +80,16 @@ export const ART = {
   coverWorkstation,
   coverBrief
 };
+
+export const MINIAPP_COVERS: Record<string, ImageAsset> = {
+  "builtin-gomoku": gomokuCover,
+  "builtin-regex-playground": regexPlaygroundCover,
+  "builtin-daily-divination": dailyDivinationCover,
+};
+
+export function miniAppCoverAsset(id: string): ImageAsset | undefined {
+  return MINIAPP_COVERS[id];
+}
 
 export { BIFANG_COLORS, type BifangColor, type BifangColorOption, type BifangFinish } from "../domain/appearance";
 export type BifangMood = "idle" | "running" | "awaiting" | "done" | "sleeping";

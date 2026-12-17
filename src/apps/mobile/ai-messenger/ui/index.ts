@@ -1,6 +1,7 @@
 export { Action } from "./Action";
 export { ControlIcon } from "./ControlIcon";
 export { Copy } from "./Copy";
+export { EdgeFade } from "./EdgeFade";
 export { Feedback } from "./Feedback";
 export { FormField } from "./FormField";
 export { ListRow } from "./ListRow";

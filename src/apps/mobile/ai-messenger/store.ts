@@ -1,9 +1,10 @@
 import { needsDecision } from "./domain/recovery";
-import { platform, signal, Storage } from "nsh";
+import { computed, platform, signal, Storage } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
 import { actionable } from "./domain/attention";
 import { createCleanState, reduce, withoutChatRecords, type Action } from "./domain/model.ts";
 import { composePromptWithAttachments, type StagedAttachment } from "./domain/attachments";
+import { listMiniAppCatalog, type MiniAppOrientationMode, type MiniAppRecord, type MiniAppSummary } from "./domain/miniapp.ts";
 import type { AttachmentRef, State } from "./domain/types.ts";
 import { defaultWardrobe, type BifangColor, type BifangFinish } from "./domain/appearance";
 import { chatReadingArchive, liveArchive, type ChatReadingPosition } from "./domain/personal-storage";
@@ -13,11 +14,15 @@ import {
   decideAgentApproval,
   defaultPublicAuthState,
   defaultPublicModelConfig,
+  deleteMiniAppNative,
+  detachConversationMiniApps,
   flushImOutbox,
   forgetNativeMemory,
   listNativeMemories,
+  loadMiniApps,
   loadModelConfig,
   markImThreadRead,
+  markMiniAppOpenedNative,
   notifyAgentBackground,
   openImDirectThread,
   pollRelayLogin,
@@ -25,13 +30,22 @@ import {
   reconcileAgentRecovery,
   recoverAgentTurn,
   refreshRemoteDevices,
+  requestMiniAppEditNative,
+  resetMiniAppDataNative,
   restoreAuth,
+  revertMiniAppRevisionNative,
+  saveMiniAppStateNative,
   saveModelConfig,
   saveNativeMemory,
   saveRelayUrl,
   sendAgentMessage,
   sendImDirectMessage,
   setDeviceAwarenessEnabled,
+  setMiniAppHideCoverPreviewNative,
+  setMiniAppPinnedNative,
+  setMiniAppSavedNative,
+  setMiniAppShareNowDigestNative,
+  submitMiniAppVerificationNative,
   signOutRelay,
   startNativeEventLoop,
   startRelayLogin,
@@ -162,6 +176,7 @@ export function deleteTopic(id: string): void {
   }
   if (activeConversationId() === id) activeConversationId.set("primary");
   dispatch({ type: "delete_topic", id });
+  void detachConversationMiniApps(id).then(() => refreshMiniApps()).catch(() => {});
 }
 
 export function attachmentsFor(conversationId: string): StagedAttachment[] {
@@ -330,8 +345,10 @@ async function initNativeRuntime() {
         void refreshAccountDevices().catch(() => {});
       }
     }
+    void refreshMiniApps();
   } catch {
     // Keep local mode functional if native runtime is unavailable (e.g. Web).
+    void refreshMiniApps();
   } finally {
     nativeBootReady.set(true);
   }
@@ -529,6 +546,54 @@ function handleNativeEvent(ev: NativeEvent) {
         now,
       });
       return;
+    case "mini_app_updated": {
+      const targetConv = appState().conversations.some(c => c.id === ev.conversation_id)
+        ? ev.conversation_id
+        : "primary";
+      dispatch({
+        type: "upsert_miniapp_card",
+        conversationId: targetConv,
+        appId: ev.app_id,
+        title: ev.title,
+        description: ev.description,
+        revision: ev.phase === "ready" ? ev.source_revision : ev.candidate_revision,
+        phase: ev.phase,
+        repairAttempt: ev.repair_attempt,
+        detail: ev.detail ?? undefined,
+        now,
+      });
+      void refreshMiniApps();
+      if (ev.phase === "checking") {
+        pendingMiniAppVerification.set({ appId: ev.app_id, candidateRevision: ev.candidate_revision });
+      } else if (ev.phase === "ready") {
+        const pending = pendingMiniAppVerification();
+        if (pending && pending.appId === ev.app_id && pending.candidateRevision <= ev.candidate_revision) {
+          pendingMiniAppVerification.set(null);
+        }
+        const serials = miniAppReloadSerials();
+        miniAppReloadSerials.set({ ...serials, [ev.app_id]: (serials[ev.app_id] ?? 0) + 1 });
+        if (ev.source_revision > 1) {
+          miniAppEditNotice.set({
+            appId: ev.app_id,
+            message: ev.detail || `已更新到第 ${ev.source_revision} 版`,
+            canRevert: ev.can_revert,
+          });
+        }
+      } else if (ev.phase === "failed") {
+        const pending = pendingMiniAppVerification();
+        if (pending && pending.appId === ev.app_id) {
+          pendingMiniAppVerification.set(null);
+        }
+        if (ev.detail) {
+          miniAppEditNotice.set({
+            appId: ev.app_id,
+            message: ev.detail,
+            canRevert: false,
+          });
+        }
+      }
+      return;
+    }
     case "im_message_received": {
       const myUid = authState().userId ?? "user";
       dispatch({
@@ -1109,4 +1174,248 @@ export function hapticImpact() {
 
 export function hapticSuccess() {
   if (isAvailable) Haptics.notification("success");
+}
+
+export type MiniAppGalleryMode = "grid" | "deck";
+
+const MINIAPP_GALLERY_MODE_KEY = "openbitfun.miniapp.gallery_mode";
+const MINIAPP_DECK_FOCUS_KEY = "openbitfun.miniapp.deck_focus";
+
+export const miniAppGalleryMode = signal<MiniAppGalleryMode>("deck");
+export const miniAppDeckFocusedId = signal<string | null>(null);
+export const miniAppOrientation = signal<MiniAppOrientationMode>("auto");
+
+export function setMiniAppOrientation(mode: MiniAppOrientationMode): void {
+  miniAppOrientation.set(mode);
+}
+
+void Storage.getItem(MINIAPP_GALLERY_MODE_KEY)
+  .then(raw => {
+    if (raw === "grid" || raw === "deck") miniAppGalleryMode.set(raw);
+  })
+  .catch(() => {});
+
+void Storage.getItem(MINIAPP_DECK_FOCUS_KEY)
+  .then(raw => {
+    if (typeof raw === "string" && raw.trim()) miniAppDeckFocusedId.set(raw.trim());
+  })
+  .catch(() => {});
+
+export function setMiniAppGalleryMode(mode: MiniAppGalleryMode): void {
+  miniAppGalleryMode.set(mode);
+  void Storage.setItem(MINIAPP_GALLERY_MODE_KEY, mode).catch(() => {});
+}
+
+export function setMiniAppDeckFocusedId(id: string | null): void {
+  miniAppDeckFocusedId.set(id);
+  if (id) {
+    void Storage.setItem(MINIAPP_DECK_FOCUS_KEY, id).catch(() => {});
+  } else {
+    void Storage.removeItem(MINIAPP_DECK_FOCUS_KEY).catch(() => {});
+  }
+}
+
+export const miniAppRecords = signal<MiniAppRecord[]>([]);
+export const miniAppReloadSerials = signal<Record<string, number>>({});
+export const pendingMiniAppVerification = signal<{ appId: string; candidateRevision: number } | null>(null);
+export const miniAppEditNotice = signal<{ appId: string; message: string; canRevert?: boolean } | null>(null);
+export const miniAppEditingIds = signal<Record<string, boolean>>({});
+
+function upsertMiniAppRecordLocally(updated: MiniAppRecord) {
+  const existing = miniAppRecords();
+  const idx = existing.findIndex(item => item.id === updated.id);
+  if (idx >= 0) {
+    const next = existing.slice();
+    next[idx] = updated;
+    miniAppRecords.set(next);
+  } else {
+    miniAppRecords.set([...existing, updated]);
+  }
+}
+
+export const miniAppCatalog = computed<MiniAppSummary[]>(() => listMiniAppCatalog(miniAppRecords()));
+
+export const pinnedMiniApps = computed<MiniAppSummary[]>(() =>
+  miniAppCatalog().filter(item => item.pinnedToNow),
+);
+
+export const recentMiniApps = computed<MiniAppSummary[]>(() =>
+  miniAppCatalog()
+    .filter(item => typeof item.lastOpenedAt === "number" && item.lastOpenedAt > 0)
+    .slice()
+    .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0)),
+);
+
+export async function refreshMiniApps(): Promise<void> {
+  try {
+    const records = await loadMiniApps();
+    miniAppRecords.set(records);
+  } catch {
+    // Ignore read errors during boot/fallback.
+  }
+}
+
+export async function toggleMiniAppPinned(id: string): Promise<void> {
+  const current = miniAppCatalog().find(item => item.id === id);
+  if (!current) return;
+  hapticSelection();
+  try {
+    const updated = await setMiniAppPinnedNative(id, !current.pinnedToNow);
+    if (updated) {
+      upsertMiniAppRecordLocally(updated);
+    } else {
+      await refreshMiniApps();
+    }
+  } catch {
+    await refreshMiniApps();
+  }
+}
+
+export async function toggleMiniAppHideCoverPreview(id: string): Promise<void> {
+  const current = miniAppCatalog().find(item => item.id === id);
+  if (!current) return;
+  hapticSelection();
+  try {
+    const updated = await setMiniAppHideCoverPreviewNative(id, !current.hideCoverPreview);
+    if (updated) {
+      upsertMiniAppRecordLocally(updated);
+    } else {
+      await refreshMiniApps();
+    }
+  } catch {
+    await refreshMiniApps();
+  }
+}
+
+export async function toggleMiniAppShareNowDigest(id: string): Promise<void> {
+  const current = miniAppCatalog().find(item => item.id === id);
+  if (!current || current.kind === "builtin") return;
+  hapticSelection();
+  try {
+    const updated = await setMiniAppShareNowDigestNative(id, !current.shareNowDigest);
+    if (updated) {
+      upsertMiniAppRecordLocally(updated);
+    } else {
+      await refreshMiniApps();
+    }
+  } catch {
+    await refreshMiniApps();
+  }
+}
+
+export async function markMiniAppOpened(id: string): Promise<void> {
+  try {
+    await markMiniAppOpenedNative(id);
+    await refreshMiniApps();
+  } catch {
+    // Best effort open timestamp.
+  }
+}
+
+export async function resetMiniAppData(id: string): Promise<void> {
+  await resetMiniAppDataNative(id);
+  await refreshMiniApps();
+  const current = miniAppReloadSerials();
+  miniAppReloadSerials.set({ ...current, [id]: (current[id] ?? 0) + 1 });
+  hapticSuccess();
+}
+
+export async function toggleMiniAppSaved(id: string): Promise<void> {
+  const record = miniAppRecords().find(item => item.id === id);
+  if (!record || record.kind === "builtin") return;
+  hapticSelection();
+  try {
+    const updated = await setMiniAppSavedNative(id, !record.saved);
+    if (updated) upsertMiniAppRecordLocally(updated);
+    else await refreshMiniApps();
+  } catch {
+    await refreshMiniApps();
+  }
+}
+
+export async function saveMiniAppState(
+  id: string,
+  sourceRevision: number,
+  baseStateRevision: number,
+  stateJson: string,
+): Promise<void> {
+  const updated = await saveMiniAppStateNative(id, sourceRevision, baseStateRevision, stateJson);
+  if (updated) upsertMiniAppRecordLocally(updated);
+}
+
+export async function revertMiniAppRevision(id: string): Promise<void> {
+  hapticSelection();
+  const updated = await revertMiniAppRevisionNative(id);
+  if (updated) {
+    upsertMiniAppRecordLocally(updated);
+    const current = miniAppReloadSerials();
+    miniAppReloadSerials.set({ ...current, [id]: (current[id] ?? 0) + 1 });
+    miniAppEditNotice.set({ appId: id, message: "已撤销上次修改并保留当前数据", canRevert: false });
+    hapticSuccess();
+  }
+}
+
+export async function deleteMiniApp(id: string): Promise<boolean> {
+  const ok = await deleteMiniAppNative(id);
+  if (ok) {
+    miniAppRecords.set(miniAppRecords().filter(item => item.id !== id));
+    hapticSuccess();
+  }
+  return ok;
+}
+
+export async function completeMiniAppVerification(
+  appId: string,
+  candidateRevision: number,
+  checksJson: string,
+  mergedSource?: string,
+): Promise<void> {
+  try {
+    const updated = await submitMiniAppVerificationNative(appId, candidateRevision, checksJson, mergedSource);
+    if (updated) upsertMiniAppRecordLocally(updated);
+  } finally {
+    const current = pendingMiniAppVerification();
+    if (current && current.appId === appId && current.candidateRevision === candidateRevision) {
+      pendingMiniAppVerification.set(null);
+    }
+  }
+}
+
+export async function requestMiniAppEdit(appId: string, instruction: string): Promise<void> {
+  const trimmed = instruction.trim();
+  if (!trimmed) return;
+  const record = miniAppRecords().find(item => item.id === appId);
+  const fallbackConv = appState().conversations.some(c => c.id === activeConversationId() && c.kind !== "direct")
+    ? activeConversationId()
+    : "primary";
+  const targetConv = record?.conversationId && appState().conversations.some(c => c.id === record.conversationId)
+    ? record.conversationId
+    : fallbackConv;
+  miniAppEditNotice.set(null);
+  miniAppEditingIds.set({ ...miniAppEditingIds(), [appId]: true });
+  try {
+    dispatch({
+      type: "send_message",
+      conversationId: targetConv,
+      authorId: "user",
+      text: `修改小应用「${record?.title ?? "小应用"}」：${trimmed}`,
+      now: Date.now(),
+    });
+    const res = await requestMiniAppEditNative(appId, trimmed, targetConv);
+    turnMessages.set(res.turnId, res.messageId);
+    setActiveTurn(targetConv, res.turnId);
+    dispatch({
+      type: "stream_start",
+      conversationId: targetConv,
+      turnId: res.turnId,
+      messageId: res.messageId,
+      now: Date.now(),
+    });
+  } catch (err) {
+    const message = err instanceof Error && err.message ? err.message : "未能发起修改请求";
+    miniAppEditNotice.set({ appId, message, canRevert: false });
+    throw err;
+  } finally {
+    miniAppEditingIds.set({ ...miniAppEditingIds(), [appId]: false });
+  }
 }

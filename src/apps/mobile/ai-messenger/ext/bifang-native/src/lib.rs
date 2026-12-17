@@ -20,6 +20,14 @@ mod config;
 #[cfg(not(target_arch = "wasm32"))]
 mod events;
 #[cfg(not(target_arch = "wasm32"))]
+mod miniapp_image_search;
+#[cfg(not(target_arch = "wasm32"))]
+mod miniapp_prompt;
+#[cfg(not(target_arch = "wasm32"))]
+mod miniapp_subagent;
+#[cfg(not(target_arch = "wasm32"))]
+mod openai_direct;
+#[cfg(not(target_arch = "wasm32"))]
 mod remote;
 #[cfg(not(target_arch = "wasm32"))]
 mod runtime;
@@ -39,6 +47,7 @@ fn native(registry: &mut Registry) {
         .module::<ModelSettings>()
         .module::<Agent>()
         .module::<Memory>()
+        .module::<MiniApp>()
         .module::<Reminders>()
         .module::<Calendar>()
         .module::<Speech>()
@@ -895,6 +904,79 @@ impl Calendar {
             Ok("[]".into())
         }
     }
+
+    /// Creates one event in the native iOS Calendar (caller must obtain user confirmation first).
+    pub async fn create_event(
+        title: String,
+        start_ms: f64,
+        end_ms: f64,
+        location: Option<String>,
+        notes: Option<String>,
+    ) -> Result<String, String> {
+        #[cfg(target_os = "ios")]
+        {
+            let created = calendar::create_event(
+                &title,
+                start_ms as i64,
+                end_ms as i64,
+                location.as_deref(),
+                notes.as_deref(),
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            serde_json::to_string(&created).map_err(|err| err.to_string())
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = (title, start_ms, end_ms, location, notes);
+            Err("unsupported_platform".to_string())
+        }
+    }
+
+    /// Updates an existing native iOS Calendar event by identifier (caller must confirm first).
+    pub async fn update_event(
+        event_id: String,
+        title: Option<String>,
+        start_ms: Option<f64>,
+        end_ms: Option<f64>,
+        location: Option<String>,
+        notes: Option<String>,
+    ) -> Result<String, String> {
+        #[cfg(target_os = "ios")]
+        {
+            let updated = calendar::update_event(
+                &event_id,
+                title.as_deref(),
+                start_ms.map(|v| v as i64),
+                end_ms.map(|v| v as i64),
+                location.as_deref(),
+                notes.as_deref(),
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+            serde_json::to_string(&updated).map_err(|err| err.to_string())
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = (event_id, title, start_ms, end_ms, location, notes);
+            Err("unsupported_platform".to_string())
+        }
+    }
+
+    /// Deletes an existing native iOS Calendar event by identifier (caller must confirm first).
+    pub async fn delete_event(event_id: String) -> Result<bool, String> {
+        #[cfg(target_os = "ios")]
+        {
+            calendar::delete_event(&event_id)
+                .await
+                .map_err(|err| err.to_string())
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            let _ = event_id;
+            Err("unsupported_platform".to_string())
+        }
+    }
 }
 
 /// Native iOS Speech Recognition bridge (`SFSpeechRecognizer` + `AVAudioEngine`).
@@ -938,5 +1020,393 @@ impl Speech {
         }
         #[cfg(not(target_os = "ios"))]
         Ok(String::new())
+    }
+}
+
+/// Durable MiniApp metadata and sandboxed built-in KV storage.
+#[module]
+pub struct MiniApp;
+
+#[module]
+impl MiniApp {
+    /// Lists persisted MiniApp metadata rows as JSON array (`StoredMiniApp[]`).
+    pub async fn list() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok("[]".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let items = rt.list_miniapps().map_err(|e| e.to_string())?;
+                serde_json::to_string(&items).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Returns a single MiniApp metadata row by ID as JSON (`StoredMiniApp | null`).
+    pub async fn get(id: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+            return Ok("null".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let item = rt.get_miniapp(&id).map_err(|e| e.to_string())?;
+                serde_json::to_string(&item).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Sets whether a MiniApp is saved in the user's collection (`StoredMiniApp | null` JSON).
+    pub async fn set_saved(id: String, saved: bool) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (id, saved);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let item = rt.set_miniapp_saved(&id, saved).map_err(|e| e.to_string())?;
+                serde_json::to_string(&item).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Pins or unpins a MiniApp on the Now tab (`StoredMiniApp | null` JSON).
+    pub async fn set_pinned(id: String, pinned: bool) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (id, pinned);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let item = rt.set_miniapp_pinned(&id, pinned).map_err(|e| e.to_string())?;
+                serde_json::to_string(&item).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Toggles privacy cover hiding for a MiniApp (`StoredMiniApp | null` JSON).
+    pub async fn set_hide_cover_preview(id: String, hide: bool) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (id, hide);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let item = rt
+                    .set_miniapp_hide_cover_preview(&id, hide)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&item).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Records the latest open timestamp for a MiniApp.
+    pub async fn mark_opened(id: String) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+            return Ok(());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                rt.mark_miniapp_opened(&id).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Resets user data / KV storage for a single MiniApp without deleting the app itself.
+    pub async fn reset_data(id: String) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                rt.reset_miniapp_data(&id).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Detaches saved MiniApps and drops unsaved ones when a topic conversation is deleted.
+    pub async fn detach_conversation(conversation_id: String) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = conversation_id;
+            return Ok(());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                rt.detach_conversation_miniapps(&conversation_id)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Reads an allowlisted built-in MiniApp KV entry as JSON (`"null"` if absent).
+    pub async fn builtin_kv_get(app_id: String, key: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (app_id, key);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let raw = rt
+                    .get_builtin_miniapp_kv(&app_id, &key)
+                    .map_err(|e| e.to_string())?;
+                Ok(raw.unwrap_or_else(|| "null".to_string()))
+            })
+            .await
+        }
+    }
+
+    /// Writes an allowlisted built-in MiniApp KV entry as validated JSON.
+    pub async fn builtin_kv_set(app_id: String, key: String, value_json: String) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (app_id, key, value_json);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                rt.set_builtin_miniapp_kv(&app_id, &key, &value_json)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Saves `$state` JSON for a generated MiniApp without losing revision ordering.
+    pub async fn save_state(
+        id: String,
+        source_revision: f64,
+        base_state_revision: f64,
+        state_json: String,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (id, source_revision, base_state_revision, state_json);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            let src_rev = source_revision.max(0.0) as i64;
+            let state_rev = base_state_revision.max(0.0) as i64;
+            bridge::run_on_tokio(async move {
+                let item = rt
+                    .save_miniapp_state(&id, src_rev, state_rev, &state_json)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&item).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Reverts a MiniApp to its previous source revision while preserving live user data.
+    pub async fn revert_revision(id: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let item = rt.revert_miniapp_revision(&id).map_err(|e| e.to_string())?;
+                serde_json::to_string(&item).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Permanently deletes a generated MiniApp and its stored user state.
+    pub async fn delete_app(id: String) -> Result<bool, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = id;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move { rt.delete_miniapp(&id).map_err(|e| e.to_string()) })
+                .await
+        }
+    }
+
+    /// Submits dry-run probe verification checks to promote or auto-repair a staged candidate.
+    pub async fn submit_verification(
+        id: String,
+        candidate_revision: f64,
+        checks_json: String,
+        merged_source: Option<String>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (id, candidate_revision, checks_json, merged_source);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            let rev = candidate_revision.max(0.0) as i64;
+            bridge::run_on_tokio(async move {
+                let item = rt
+                    .submit_miniapp_verification(&id, rev, &checks_json, merged_source)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&item).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Starts an incremental Edit Mode turn for an existing MiniApp using schema-only state summary.
+    pub async fn request_edit(
+        app_id: String,
+        instruction: String,
+        conversation_id: Option<String>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (app_id, instruction, conversation_id);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let res = rt
+                    .request_miniapp_edit(&app_id, &instruction, conversation_id.as_deref())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&res).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Toggles user-authorized local Now-tab digest sharing for a MiniApp (`StoredMiniApp | null` JSON).
+    pub async fn set_share_now_digest(id: String, enabled: bool) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (id, enabled);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let item = rt
+                    .set_miniapp_share_now_digest(&id, enabled)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&item).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Lists idempotent calendar creation receipts recorded for an app (`string[]` JSON).
+    pub async fn calendar_receipts(app_id: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = app_id;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let items = rt
+                    .list_miniapp_calendar_receipts(&app_id)
+                    .map_err(|e| e.to_string())?;
+                serde_json::to_string(&items).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Persists an idempotent calendar creation receipt for a MiniApp.
+    pub async fn save_calendar_receipt(app_id: String, params_json: String) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (app_id, params_json);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                rt.save_miniapp_calendar_receipt(&app_id, &params_json)
+                    .map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Runs SSRF-safe image search proxy for live sandboxed MiniApps (`string[]` data URIs JSON).
+    pub async fn search_images(query: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = query;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let rt = bridge::runtime()?;
+            bridge::run_on_tokio(async move {
+                let items = rt.search_miniapp_images(&query).await;
+                serde_json::to_string(&items).map_err(|e| e.to_string())
+            })
+            .await
+        }
+    }
+
+    /// Returns the honest host capability manifest JSON for the active platform.
+    pub fn capabilities() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok(r#"{"platform":"web","webview":true,"sqlite":false,"haptics":false,"calendarRead":false,"calendarCreate":false,"calendarMutate":false,"imageSearch":false,"orientationLock":false,"nowDigest":true,"desktopShortcut":"none","gestureCamera":false,"nearbyCollaboration":false,"desktopWidget":false}"#.to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Ok(crate::runtime::host_capabilities_json().to_string())
+        }
     }
 }

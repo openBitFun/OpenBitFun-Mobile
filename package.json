@@ -12,6 +12,8 @@
     "prepare:assets": "pnpm run prepare:design",
     "mobile:design-lab": "pnpm run prepare:design && pnpm --filter @openbitfun/ui build && pnpm --filter @openbitfun/mobile-design-lab dev",
     "mobile:design-lab:check": "pnpm run prepare:design && pnpm --filter @openbitfun/ui test && pnpm --filter @openbitfun/mobile-design-lab build",
+    "build:miniapps": "node scripts/build-miniapps.mjs",
+    "build:genui-runtime": "node scripts/build-genui-runtime.mjs",
     "theme:color-audit:all": "node scripts/audit-frontend-colors.mjs",
     "check": "pnpm run mobile:design-lab:check && pnpm run theme:color-audit:all && node --experimental-strip-types --test src/apps/mobile/ai-messenger/domain/*.test.ts && node --test src/apps/mobile/ai-messenger/theme/tokens.test.mjs scripts/nsh-ui.contract.test.mjs",
     "brand:generate": "node scripts/generate-brand-assets.mjs"
