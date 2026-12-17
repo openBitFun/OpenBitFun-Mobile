@@ -1,4 +1,4 @@
-import { colorScheme, createMotion, effect, Image, lifecycle, reduceMotion, signal, View } from "nsh";
+import { colorScheme, createMotion, effect, Image, lifecycle, platform, reduceMotion, signal, View } from "nsh";
 import { mascotImage } from "../assets";
 import { bifangColor, bifangFinish, hapticImpact } from "../store";
 
@@ -30,10 +30,12 @@ export function HeaderCompanion(p: { mood?: "idle" | "running" | "awaiting"; run
         blinkTimer = setTimeout(blink, 3200 + Math.random() * 2000);
       }, 145);
     }
-    if (animated) {
+    if (animated && platform.os === "ios") {
       void breath.play({
         keyframes: { scaleY: [1, 1.016, 1] }, duration: 5400, easing: "easeInOut", iterations: "infinite",
       });
+    }
+    if (animated) {
       blinkTimer = setTimeout(blink, 2200);
     }
     return () => {

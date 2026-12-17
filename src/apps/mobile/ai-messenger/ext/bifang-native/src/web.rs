@@ -94,7 +94,7 @@ pub fn validate_public_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
-async fn ensure_public_dns(url: &Url) -> Result<()> {
+pub(crate) async fn ensure_public_dns(url: &Url) -> Result<()> {
     let host = url.host_str().ok_or_else(|| anyhow!("链接缺少主机名"))?;
     let port = url.port_or_known_default().unwrap_or(443);
     let addrs = tokio::net::lookup_host((host, port))

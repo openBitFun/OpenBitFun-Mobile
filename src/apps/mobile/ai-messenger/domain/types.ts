@@ -130,6 +130,15 @@ export interface GenUICardRef {
   fallbackText: string;
   checklistState?: Record<string, boolean>;
 }
+export interface MiniAppCardRef {
+  appId: string;
+  title: string;
+  description: string;
+  revision: number;
+  phase: "checking" | "repairing" | "ready" | "failed";
+  repairAttempt?: number;
+  detail?: string;
+}
 export interface Message {
   id: string;
   conversationId: string;
@@ -157,12 +166,13 @@ export interface Message {
   outboundDraft?: OutboundDraftSuggestion;
   liveApproval?: LiveApprovalRequest;
   genUiCard?: GenUICardRef;
+  miniAppCard?: MiniAppCardRef;
   referencedMemories?: ReferencedMemory[];
   savedMemories?: SavedMemoryNote[];
   attachments?: AttachmentRef[];
   kind:
     | "text" | "proposal" | "task" | "artifact" | "system"
-    | "work_summary" | "memory_proposal" | "outbound_draft" | "live_approval" | "genui";
+    | "work_summary" | "memory_proposal" | "outbound_draft" | "live_approval" | "genui" | "miniapp";
 }
 export interface Conversation {
   id: string;

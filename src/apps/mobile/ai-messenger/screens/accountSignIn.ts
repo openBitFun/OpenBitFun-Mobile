@@ -1,8 +1,40 @@
-import { effect, openUrl, platform, signal } from "nsh";
+import { effect, openUrl, platform, signal, WebView } from "nsh";
 import { OAuth2 } from "nsh-oauth2";
 import { beginRelaySignIn, cancelActiveLogin, hapticSuccess, pendingLogin, pollActiveLogin } from "../store";
 
 const callbackUrl = "openbitfun://auth/callback";
+
+export interface InAppAuthSession {
+  url: string;
+  userCode?: string | null;
+  onCallback: () => void;
+  onDismiss: () => void;
+}
+
+export const inAppAuthSession = signal<InAppAuthSession | null>(null);
+
+export function closeInAppAuthSession(): void {
+  inAppAuthSession.set(null);
+}
+
+export async function shouldUseInAppAuthWebView(): Promise<boolean> {
+  if (platform.os === "ios") return false;
+  if (platform.name !== "harmonyos" && platform.os !== "android") return false;
+  return await WebView.available();
+}
+
+export function prepareAuthPageUrl(rawUrl: string, attachReturnTo: boolean): URL {
+  const url = new URL(rawUrl);
+  if (attachReturnTo && url.origin === "https://auth.openbitfun.com" && url.pathname === "/sign-in") {
+    url.searchParams.set("returnTo", callbackUrl);
+  }
+  return url;
+}
+
+export function isAuthCallbackUrl(rawUrl: string | undefined): boolean {
+  return typeof rawUrl === "string"
+    && (rawUrl === callbackUrl || rawUrl.startsWith(callbackUrl + "?") || rawUrl.startsWith(callbackUrl + "#"));
+}
 
 export function accountSignIn(relayUrl: () => string, visible: () => boolean = () => true) {
   const busy = signal(false);
@@ -20,7 +52,10 @@ export function accountSignIn(relayUrl: () => string, visible: () => boolean = (
       } else if (result.status !== "pending" && result.status !== "idle") {
         feedback.set({ ok: false, text: "本次登录未完成，请重新登录。" });
       }
-      if (showingSession && !pendingLogin()) await OAuth2.closeAuthSession();
+      if (!pendingLogin()) {
+        closeInAppAuthSession();
+        if (showingSession) await OAuth2.closeAuthSession();
+      }
     } catch {
       if (pendingLogin() === active) feedback.set({ ok: false, text: "暂时无法确认登录状态，请重试。" });
     }
@@ -37,21 +72,34 @@ export function accountSignIn(relayUrl: () => string, visible: () => boolean = (
     const active = pendingLogin();
     if (!active || showingSession) return;
     try {
-      const url = new URL(active.verificationUrl);
       if (platform.os !== "ios") {
-        if (!(await openUrl(url.href)).opened) throw new Error();
+        if (await shouldUseInAppAuthWebView()) {
+          const url = prepareAuthPageUrl(active.verificationUrl, true);
+          inAppAuthSession.set({
+            url: url.href,
+            userCode: active.userCode,
+            onCallback: () => {
+              closeInAppAuthSession();
+              void check();
+            },
+            onDismiss: () => {
+              closeInAppAuthSession();
+            },
+          });
+          return;
+        }
+        const externalUrl = prepareAuthPageUrl(active.verificationUrl, false);
+        if (!(await openUrl(externalUrl.href)).opened) throw new Error();
         return;
       }
-      if (url.origin === "https://auth.openbitfun.com" && url.pathname === "/sign-in") {
-        url.searchParams.set("returnTo", callbackUrl);
-      }
+      const url = prepareAuthPageUrl(active.verificationUrl, true);
       showingSession = true;
       const callback = await OAuth2.openAuthSession({ url: url.href, callbackScheme: "openbitfun" });
       if (pendingLogin() !== active) return;
       if (callback === null) {
         cancelActiveLogin();
         feedback.set(null);
-      } else if (callback === callbackUrl) {
+      } else if (isAuthCallbackUrl(callback)) {
         await check();
       } else {
         throw new Error();
@@ -79,6 +127,7 @@ export function accountSignIn(relayUrl: () => string, visible: () => boolean = (
 
   function cancel() {
     cancelActiveLogin();
+    closeInAppAuthSession();
     feedback.set(null);
     if (showingSession) void OAuth2.closeAuthSession();
   }

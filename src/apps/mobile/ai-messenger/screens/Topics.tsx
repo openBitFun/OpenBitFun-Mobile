@@ -1,6 +1,6 @@
 import { fontScale, Keyboard, keyboardFrame, safeArea, Scroll, signal, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { activeConversationId, activeTab, activeTurnFor, chatDrafts, appState, authState, deleteTopic, dispatch, hapticSelection, openDirectContact, renameTopic } from "../store";
+import { activeConversationId, activeTab, activeTurnFor, chatDrafts, appState, authState, deleteTopic, dispatch, hapticSelection, miniAppCatalog, openDirectContact, renameTopic } from "../store";
 import { navigation, openChat } from "../navigation";
 import type { Conversation } from "../domain/types";
 import { ControlIcon, Copy } from "../ui";
@@ -226,6 +226,12 @@ export function TopicsScreen(p: { close: () => void; revision: () => number }) {
         class={`min-h-12 px-3 flex-row gap-3 items-center rounded-2xl active:opacity-60 ${activeTab() === "此刻" ? "bg-card border border-border" : ""}`}>
         <View class="w-6 items-center"><ControlIcon name="now" size={19} tone={activeTab() === "此刻" ? "link" : "default"}/></View>
         <Copy size={15} bold={activeTab() === "此刻"}>此刻</Copy>
+      </Button>
+      <Button testID="drawer-miniapps" onPress={() => { Keyboard.dismiss(); hapticSelection(); p.close(); navigation.push({ name: "miniapp_list" }); }}
+        class="min-h-12 px-3 flex-row gap-3 items-center rounded-2xl active:opacity-60">
+        <View class="w-6 items-center"><ControlIcon name="apps" size={19} tone="default"/></View>
+        <View class="min-w-0 flex-1"><Copy size={15}>小应用</Copy></View>
+        {miniAppCatalog().length ? <Copy size={12} muted>{miniAppCatalog().length}</Copy> : null}
       </Button>
       <View class="mx-3 mt-4 border-t border-border"/>
       {conversationGroup("direct")}

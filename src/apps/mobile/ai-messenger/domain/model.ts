@@ -99,6 +99,18 @@ export type Action =
     }
   | { type: "set_genui_checklist_item"; cardId: string; itemId: string; checked: boolean }
   | {
+      type: "upsert_miniapp_card";
+      conversationId: string;
+      appId: string;
+      title: string;
+      description: string;
+      revision: number;
+      phase: "checking" | "repairing" | "ready" | "failed";
+      repairAttempt?: number;
+      detail?: string;
+      now: number;
+    }
+  | {
       type: "upsert_live_im_thread";
       threadId: string;
       peerUserId: string;
@@ -1172,6 +1184,56 @@ export function reduce(state: State, action: Action): State {
               checklistState: { ...item.genUiCard.checklistState, [action.itemId]: action.checked },
             } }
           : item),
+      };
+    }
+    case "upsert_miniapp_card": {
+      const conversation = findConversation(state, action.conversationId);
+      if (!conversation || conversation.kind === "direct") return state;
+      const id = "msg-miniapp-" + action.appId;
+      const card = {
+        appId: action.appId,
+        title: action.title,
+        description: action.description,
+        revision: action.revision,
+        phase: action.phase,
+        repairAttempt: action.repairAttempt,
+        detail: action.detail,
+      };
+      const existing = state.messages.find(item => item.id === id);
+      if (existing) {
+        return {
+          ...state,
+          sequence: nextSequence(state),
+          messages: state.messages.map(item =>
+            item.id === id
+              ? {
+                  ...item,
+                  conversationId: action.conversationId,
+                  text: action.title,
+                  miniAppCard: card,
+                }
+              : item
+          ),
+        };
+      }
+      const message: Message = {
+        id,
+        conversationId: action.conversationId,
+        authorId: "bifang",
+        text: action.title,
+        createdAt: action.now,
+        kind: "miniapp",
+        miniAppCard: card,
+      };
+      return {
+        ...state,
+        sequence: nextSequence(state),
+        messages: [...state.messages, message],
+        conversations: state.conversations.map(item =>
+          item.id === action.conversationId
+            ? { ...item, messageIds: [...item.messageIds, id], revision: item.revision + 1 }
+            : item
+        ),
       };
     }
     case "upsert_live_im_thread": {

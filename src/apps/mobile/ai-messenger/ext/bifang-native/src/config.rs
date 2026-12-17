@@ -250,6 +250,23 @@ impl StoredModelSettings {
             }
         }
     }
+
+    pub fn build_model_provider(&self, secrets: &dyn SecretStore) -> Result<Box<dyn ModelProvider>> {
+        let config = self.build_ai_config(secrets)?;
+        #[cfg(target_env = "ohos")]
+        if config.format == "openai" {
+            return Ok(Box::new(crate::openai_direct::DirectOpenAiStreamProvider::new(
+                &config,
+            )?));
+        }
+        Ok(match self.mode {
+            ModelMode::Byo => Box::new(AIClient::new_with_proxy(
+                config,
+                Some(obf_agent_core::types::ProxyConfig::default()),
+            )),
+            ModelMode::Managed => Box::new(ManagedModelProvider::new(config)),
+        })
+    }
 }
 
 fn build_sdk_ai_config(
@@ -286,7 +303,7 @@ pub struct ManagedModelProvider {
 impl ManagedModelProvider {
     pub fn new(config: AIConfig) -> Self {
         let model_id = config.model.clone();
-        let client = AIClient::new(config);
+        let client = AIClient::new_with_proxy(config, Some(obf_agent_core::types::ProxyConfig::default()));
         Self { model_id, client }
     }
 }

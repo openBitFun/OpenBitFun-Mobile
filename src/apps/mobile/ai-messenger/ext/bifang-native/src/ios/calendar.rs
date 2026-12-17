@@ -197,3 +197,94 @@ pub async fn create_event(
         calendar_title,
     })
 }
+
+pub async fn update_event(
+    event_id: &str,
+    title: Option<&str>,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    location: Option<&str>,
+    notes: Option<&str>,
+) -> Result<CalendarEvent> {
+    let event_id = event_id.trim();
+    ensure!(!event_id.is_empty(), "缺少系统日历日程 ID");
+    ensure_full_access().await?;
+    let store = unsafe { EKEventStore::new() };
+    let event = unsafe { store.eventWithIdentifier(&NSString::from_str(event_id)) }
+        .ok_or_else(|| anyhow!("在系统日历中找不到对应的日程"))?;
+
+    let current_start = (unsafe { event.startDate() }.timeIntervalSince1970() * 1000.0) as i64;
+    let current_end = (unsafe { event.endDate() }.timeIntervalSince1970() * 1000.0) as i64;
+    let next_start = start_ms.unwrap_or(current_start);
+    let next_end = end_ms.unwrap_or(current_end);
+    ensure!(next_end > next_start, "日程结束时间必须晚于开始时间");
+
+    if let Some(raw_title) = title {
+        let trimmed = raw_title.trim();
+        ensure!(
+            !trimmed.is_empty() && trimmed.chars().count() <= 160,
+            "日程标题需要在 1 到 160 字以内"
+        );
+        unsafe { event.setTitle(Some(&NSString::from_str(trimmed))) };
+    }
+    if start_ms.is_some() {
+        let start_date = NSDate::dateWithTimeIntervalSince1970(next_start as f64 / 1000.0);
+        unsafe { event.setStartDate(Some(&start_date)) };
+    }
+    if end_ms.is_some() {
+        let end_date = NSDate::dateWithTimeIntervalSince1970(next_end as f64 / 1000.0);
+        unsafe { event.setEndDate(Some(&end_date)) };
+    }
+    if let Some(loc) = location {
+        let trimmed = loc.trim();
+        let value = (!trimmed.is_empty()).then(|| NSString::from_str(trimmed));
+        unsafe { event.setLocation(value.as_deref()) };
+    }
+    if let Some(note) = notes {
+        let trimmed = note.trim();
+        let value = (!trimmed.is_empty()).then(|| NSString::from_str(trimmed));
+        unsafe { event.setNotes(value.as_deref()) };
+    }
+
+    unsafe {
+        store
+            .saveEvent_span_commit_error(&event, EKSpan::ThisEvent, true)
+            .map_err(|err| anyhow!("未能更新系统日历：{}", err.localizedDescription()))?;
+    }
+
+    let final_title = unsafe { event.title() }.to_string();
+    let final_location = unsafe { event.location() }
+        .map(|s| s.to_string().trim().to_string())
+        .filter(|s| !s.is_empty());
+    let calendar_title = unsafe { event.calendar() }
+        .map(|cal| unsafe { cal.title() }.to_string())
+        .filter(|s| !s.is_empty());
+    let final_id = unsafe { event.eventIdentifier() }
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| event_id.to_string());
+
+    Ok(CalendarEvent {
+        id: final_id,
+        title: final_title,
+        start_at: next_start,
+        end_at: next_end,
+        all_day: unsafe { event.isAllDay() },
+        location: final_location,
+        calendar_title,
+    })
+}
+
+pub async fn delete_event(event_id: &str) -> Result<bool> {
+    let event_id = event_id.trim();
+    ensure!(!event_id.is_empty(), "缺少系统日历日程 ID");
+    ensure_full_access().await?;
+    let store = unsafe { EKEventStore::new() };
+    let event = unsafe { store.eventWithIdentifier(&NSString::from_str(event_id)) }
+        .ok_or_else(|| anyhow!("在系统日历中找不到对应的日程"))?;
+    unsafe {
+        store
+            .removeEvent_span_commit_error(&event, EKSpan::ThisEvent, true)
+            .map_err(|err| anyhow!("未能删除系统日历日程：{}", err.localizedDescription()))?;
+    }
+    Ok(true)
+}

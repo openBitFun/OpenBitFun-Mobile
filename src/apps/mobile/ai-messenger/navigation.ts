@@ -1,6 +1,6 @@
 import type { ModelMode } from "./runtime/bridge";
 import { createNavStack } from "nsh/base";
-import { activeConversationId, activeTab } from "./store";
+import { activeConversationId, activeTab, removeChatReadingPosition, saveChatReadingPosition } from "./store";
 
 export type OutboundDraft = {
   kind: "direct_im";
@@ -27,7 +27,9 @@ export type Route =
   | { name: "session"; id: string }
   | { name: "new_task"; conversationId: string }
   | { name: "task"; id: string }
-  | { name: "artifact"; id: string };
+  | { name: "artifact"; id: string }
+  | { name: "miniapp_list" }
+  | { name: "miniapp_runner"; id: string; source?: "drawer" | "now" | "list" | "chat" };
 
 export const navigation = createNavStack<Route>([{ name: "home" }]);
 
@@ -36,4 +38,14 @@ export function openChat(conversationId = "primary") {
   // ChatTab acknowledges unread messages when the destination is mounted.
   activeTab.set("对话");
   navigation.popToRoot();
+}
+
+export function openMessage(threadId: string, messageId: string, messageIds?: readonly string[]) {
+  const lastId = messageIds?.at(-1);
+  if (lastId && lastId !== messageId && messageIds?.includes(messageId)) {
+    saveChatReadingPosition(threadId, { firstId: messageId, offset: 0, lastId });
+  } else {
+    removeChatReadingPosition(threadId);
+  }
+  openChat(threadId);
 }

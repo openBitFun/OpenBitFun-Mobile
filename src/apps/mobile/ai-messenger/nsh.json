@@ -18,6 +18,7 @@
     "bifang-native": {
       "path": "ext/bifang-native"
     },
-    "nsh-oauth2": "0.2.0"
+    "nsh-oauth2": "0.2.0",
+    "nsh-platform-harmonyos": "^0.9.0"
   }
 }

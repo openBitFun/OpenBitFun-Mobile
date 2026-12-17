@@ -32,6 +32,12 @@ const paths = {
   refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 4.5V11h-6.5",
   edit: "M15.5 5.5l3 3L8.5 18.5H5.5v-3L15.5 5.5ZM13.5 7.5l3 3",
   trash: "M4.5 7h15M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.5h6a1.5 1.5 0 0 0 1.5-1.5L17.5 7M10 11v6M14 11v6",
+  apps: "M4.5 5.5A1.5 1.5 0 0 1 6 4h3.5A1.5 1.5 0 0 1 11 5.5V9a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 9V5.5ZM13 5.5A1.5 1.5 0 0 1 14.5 4H18a1.5 1.5 0 0 1 1.5 1.5V9A1.5 1.5 0 0 1 18 10.5h-3.5A1.5 1.5 0 0 1 13 9V5.5ZM4.5 14.5A1.5 1.5 0 0 1 6 13h3.5a1.5 1.5 0 0 1 1.5 1.5V18a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18v-3.5ZM13 14.5A1.5 1.5 0 0 1 14.5 13H18a1.5 1.5 0 0 1 1.5 1.5V18a1.5 1.5 0 0 1-1.5 1.5h-3.5A1.5 1.5 0 0 1 13 18v-3.5Z",
+  grid: "M4.5 5.5A1.5 1.5 0 0 1 6 4h4v6H4.5V5.5ZM14 4h4a1.5 1.5 0 0 1 1.5 1.5V10H14V4ZM4.5 14H10v6H6a1.5 1.5 0 0 1-1.5-1.5V14ZM14 14h5.5v4.5A1.5 1.5 0 0 1 18 20h-4v-6Z",
+  cards: "M7 6.5A1.5 1.5 0 0 1 8.5 5h9A1.5 1.5 0 0 1 19 6.5v10a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 7 16.5v-10ZM5 8.5v9A1.5 1.5 0 0 0 6.5 19H15",
+  eyeOff: "M3.5 12s3.2-5.5 8.5-5.5S20.5 12 20.5 12s-3.2 5.5-8.5 5.5S3.5 12 3.5 12ZM12 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM4.5 4.5l15 15",
+  more: "M6 12h.01M12 12h.01M18 12h.01",
+  pin: "M9 4.5h6l-1 5 3 3v1.5H7V12.5l3-3-1-5ZM12 14v6",
 } as const;
 
 export type IconName = keyof typeof paths;
@@ -59,6 +65,14 @@ export function ControlIcon(p: { name: IconName; size?: number; inverted?: boole
     cx.lineWidth = 1.85;
     cx.lineJoin = "round";
     cx.lineCap = "round";
+    if (p.name === "more") {
+      for (const x of [6, 12, 18]) {
+        cx.beginPath();
+        cx.arc(x, 12, 1.6, 0, Math.PI * 2);
+        cx.fill();
+      }
+      return;
+    }
     if (p.name === "stop") cx.fill(path);
     else cx.stroke(path);
   }}/>;

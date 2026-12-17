@@ -85,6 +85,54 @@ pub struct StoredImOutbox {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredMiniApp {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub description: String,
+    pub source: String,
+    pub source_revision: i64,
+    pub prev_source: Option<String>,
+    pub state_json: String,
+    pub state_revision: i64,
+    pub saved: bool,
+    pub saved_order: i64,
+    pub pinned_to_now: bool,
+    pub hide_cover_preview: bool,
+    #[serde(default)]
+    pub share_now_digest: bool,
+    pub thumbnail_path: Option<String>,
+    pub conversation_id: Option<String>,
+    pub message_id: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_opened_at: Option<i64>,
+    #[serde(default = "default_ready_status")]
+    pub status: String,
+    #[serde(default)]
+    pub status_detail: Option<String>,
+    #[serde(default)]
+    pub candidate_source: Option<String>,
+    #[serde(default)]
+    pub candidate_base_source: Option<String>,
+    #[serde(default)]
+    pub candidate_revision: i64,
+    #[serde(default)]
+    pub repair_attempts: i64,
+    #[serde(default = "default_empty_array")]
+    pub repair_error_keys: String,
+}
+
+fn default_ready_status() -> String {
+    "ready".to_string()
+}
+
+fn default_empty_array() -> String {
+    "[]".to_string()
+}
+
 pub struct LocalStore {
     conn: Mutex<Connection>,
 }
@@ -181,6 +229,56 @@ impl LocalStore {
                 last_error TEXT,
                 created_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS miniapps (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT '',
+                source_revision INTEGER NOT NULL DEFAULT 1,
+                prev_source TEXT,
+                state_json TEXT NOT NULL DEFAULT '{}',
+                state_revision INTEGER NOT NULL DEFAULT 0,
+                saved INTEGER NOT NULL DEFAULT 0,
+                saved_order INTEGER NOT NULL DEFAULT 0,
+                pinned_to_now INTEGER NOT NULL DEFAULT 0,
+                hide_cover_preview INTEGER NOT NULL DEFAULT 0,
+                thumbnail_path TEXT,
+                conversation_id TEXT,
+                message_id TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                last_opened_at INTEGER,
+                status TEXT NOT NULL DEFAULT 'ready',
+                status_detail TEXT,
+                candidate_source TEXT,
+                candidate_base_source TEXT,
+                candidate_revision INTEGER NOT NULL DEFAULT 0,
+                repair_attempts INTEGER NOT NULL DEFAULT 0,
+                repair_error_keys TEXT NOT NULL DEFAULT '[]'
+            );
+
+            CREATE TABLE IF NOT EXISTS miniapp_kv (
+                app_id TEXT NOT NULL,
+                key TEXT NOT NULL,
+                value_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (app_id, key)
+            );
+
+            CREATE TABLE IF NOT EXISTS miniapp_image_cache (
+                query TEXT PRIMARY KEY,
+                images_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS miniapp_calendar_receipts (
+                app_id TEXT NOT NULL,
+                params_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (app_id, params_json)
+            );
             "#,
         )
         .context("initialize sqlite schema")?;
@@ -199,6 +297,25 @@ impl LocalStore {
         )?;
         if !has_account {
             migration.execute("ALTER TABLE memories ADD COLUMN account_id TEXT NOT NULL DEFAULT ''", [])?;
+        }
+        for (col, ddl) in [
+            ("status", "ALTER TABLE miniapps ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'"),
+            ("status_detail", "ALTER TABLE miniapps ADD COLUMN status_detail TEXT"),
+            ("candidate_source", "ALTER TABLE miniapps ADD COLUMN candidate_source TEXT"),
+            ("candidate_base_source", "ALTER TABLE miniapps ADD COLUMN candidate_base_source TEXT"),
+            ("candidate_revision", "ALTER TABLE miniapps ADD COLUMN candidate_revision INTEGER NOT NULL DEFAULT 0"),
+            ("repair_attempts", "ALTER TABLE miniapps ADD COLUMN repair_attempts INTEGER NOT NULL DEFAULT 0"),
+            ("repair_error_keys", "ALTER TABLE miniapps ADD COLUMN repair_error_keys TEXT NOT NULL DEFAULT '[]'"),
+            ("share_now_digest", "ALTER TABLE miniapps ADD COLUMN share_now_digest INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            let exists: bool = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('miniapps') WHERE name=?1)",
+                params![col],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                migration.execute(ddl, [])?;
+            }
         }
         migration.commit()?;
         Ok(Self {
@@ -667,6 +784,844 @@ impl LocalStore {
         }
         Ok(out)
     }
+
+    fn read_miniapp_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMiniApp> {
+        Ok(StoredMiniApp {
+            id: row.get(0)?,
+            kind: row.get(1)?,
+            title: row.get(2)?,
+            description: row.get(3)?,
+            source: row.get(4)?,
+            source_revision: row.get(5)?,
+            prev_source: row.get(6)?,
+            state_json: row.get(7)?,
+            state_revision: row.get(8)?,
+            saved: row.get::<_, i64>(9)? != 0,
+            saved_order: row.get(10)?,
+            pinned_to_now: row.get::<_, i64>(11)? != 0,
+            hide_cover_preview: row.get::<_, i64>(12)? != 0,
+            thumbnail_path: row.get(13)?,
+            conversation_id: row.get(14)?,
+            message_id: row.get(15)?,
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
+            last_opened_at: row.get(18)?,
+            status: row.get(19)?,
+            status_detail: row.get(20)?,
+            candidate_source: row.get(21)?,
+            candidate_base_source: row.get(22)?,
+            candidate_revision: row.get(23)?,
+            repair_attempts: row.get(24)?,
+            repair_error_keys: row.get(25)?,
+            share_now_digest: row.get::<_, i64>(26)? != 0,
+        })
+    }
+
+    const MINIAPP_COLS: &'static str =
+        "id, kind, title, description, source, source_revision, prev_source,
+         state_json, state_revision, saved, saved_order, pinned_to_now,
+         hide_cover_preview, thumbnail_path, conversation_id, message_id,
+         created_at, updated_at, last_opened_at,
+         status, status_detail, candidate_source, candidate_base_source,
+         candidate_revision, repair_attempts, repair_error_keys, share_now_digest";
+
+    pub fn list_miniapps(&self) -> Result<Vec<StoredMiniApp>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let sql = format!(
+            "SELECT {} FROM miniapps ORDER BY saved DESC, saved_order DESC, updated_at DESC",
+            Self::MINIAPP_COLS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], Self::read_miniapp_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_miniapp(&self, id: &str) -> Result<Option<StoredMiniApp>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let sql = format!("SELECT {} FROM miniapps WHERE id = ?1", Self::MINIAPP_COLS);
+        conn.query_row(&sql, params![id], Self::read_miniapp_row)
+            .optional()
+            .context("query miniapp")
+    }
+
+    #[allow(dead_code)]
+    pub fn upsert_miniapp(&self, app: &StoredMiniApp) -> Result<()> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        conn.execute(
+            "INSERT INTO miniapps
+             (id, kind, title, description, source, source_revision, prev_source,
+              state_json, state_revision, saved, saved_order, pinned_to_now,
+              hide_cover_preview, thumbnail_path, conversation_id, message_id,
+              created_at, updated_at, last_opened_at,
+              status, status_detail, candidate_source, candidate_base_source,
+              candidate_revision, repair_attempts, repair_error_keys, share_now_digest)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+             ON CONFLICT(id) DO UPDATE SET
+               kind = excluded.kind,
+               title = excluded.title,
+               description = excluded.description,
+               source = excluded.source,
+               source_revision = excluded.source_revision,
+               prev_source = excluded.prev_source,
+               state_json = excluded.state_json,
+               state_revision = excluded.state_revision,
+               saved = excluded.saved,
+               saved_order = excluded.saved_order,
+               pinned_to_now = excluded.pinned_to_now,
+               hide_cover_preview = excluded.hide_cover_preview,
+               thumbnail_path = excluded.thumbnail_path,
+               conversation_id = excluded.conversation_id,
+               message_id = excluded.message_id,
+               updated_at = excluded.updated_at,
+               last_opened_at = COALESCE(excluded.last_opened_at, miniapps.last_opened_at),
+               status = excluded.status,
+               status_detail = excluded.status_detail,
+               candidate_source = excluded.candidate_source,
+               candidate_base_source = excluded.candidate_base_source,
+               candidate_revision = excluded.candidate_revision,
+               repair_attempts = excluded.repair_attempts,
+               repair_error_keys = excluded.repair_error_keys,
+               share_now_digest = excluded.share_now_digest",
+            params![
+                app.id,
+                app.kind,
+                app.title,
+                app.description,
+                app.source,
+                app.source_revision,
+                app.prev_source,
+                app.state_json,
+                app.state_revision,
+                i64::from(app.saved),
+                app.saved_order,
+                i64::from(app.pinned_to_now),
+                i64::from(app.hide_cover_preview),
+                app.thumbnail_path,
+                app.conversation_id,
+                app.message_id,
+                app.created_at,
+                app.updated_at,
+                app.last_opened_at,
+                app.status,
+                app.status_detail,
+                app.candidate_source,
+                app.candidate_base_source,
+                app.candidate_revision,
+                app.repair_attempts,
+                app.repair_error_keys,
+                i64::from(app.share_now_digest),
+            ],
+        )
+        .context("upsert miniapp")?;
+        Ok(())
+    }
+
+    fn ensure_builtin_row_tx(tx: &rusqlite::Transaction<'_>, id: &str, now_ms: i64) -> Result<()> {
+        if id.starts_with("builtin-") {
+            tx.execute(
+                "INSERT OR IGNORE INTO miniapps
+                 (id, kind, title, description, source, source_revision, state_json, state_revision,
+                  saved, saved_order, pinned_to_now, hide_cover_preview, created_at, updated_at)
+                 VALUES (?1, 'builtin', ?1, '', '', 1, '{}', 0, 1, ?2, 0, 0, ?2, ?2)",
+                params![id, now_ms],
+            )
+            .context("seed builtin miniapp row")?;
+        }
+        Ok(())
+    }
+
+    pub fn set_miniapp_saved(&self, id: &str, saved: bool, now_ms: i64) -> Result<Option<StoredMiniApp>> {
+        {
+            let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            Self::ensure_builtin_row_tx(&tx, id, now_ms)?;
+            let next_order: i64 = if saved {
+                tx.query_row("SELECT COALESCE(MAX(saved_order), 0) + 1 FROM miniapps", [], |r| r.get(0))?
+            } else {
+                0
+            };
+            tx.execute(
+                "UPDATE miniapps SET saved = ?2, saved_order = CASE WHEN ?2 = 1 THEN ?3 ELSE 0 END, updated_at = ?4 WHERE id = ?1",
+                params![id, i64::from(saved), next_order, now_ms],
+            )
+            .context("update miniapp saved")?;
+            tx.commit()?;
+        }
+        self.get_miniapp(id)
+    }
+
+    pub fn set_miniapp_pinned(&self, id: &str, pinned: bool, now_ms: i64) -> Result<Option<StoredMiniApp>> {
+        {
+            let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            Self::ensure_builtin_row_tx(&tx, id, now_ms)?;
+            tx.execute(
+                "UPDATE miniapps SET pinned_to_now = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, i64::from(pinned), now_ms],
+            )
+            .context("update miniapp pinned")?;
+            tx.commit()?;
+        }
+        self.get_miniapp(id)
+    }
+
+    pub fn set_miniapp_hide_cover_preview(
+        &self,
+        id: &str,
+        hide: bool,
+        now_ms: i64,
+    ) -> Result<Option<StoredMiniApp>> {
+        {
+            let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            Self::ensure_builtin_row_tx(&tx, id, now_ms)?;
+            tx.execute(
+                "UPDATE miniapps SET hide_cover_preview = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, i64::from(hide), now_ms],
+            )
+            .context("update miniapp hide_cover_preview")?;
+            tx.commit()?;
+        }
+        self.get_miniapp(id)
+    }
+
+    pub fn set_miniapp_share_now_digest(
+        &self,
+        id: &str,
+        enabled: bool,
+        now_ms: i64,
+    ) -> Result<Option<StoredMiniApp>> {
+        {
+            let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            Self::ensure_builtin_row_tx(&tx, id, now_ms)?;
+            tx.execute(
+                "UPDATE miniapps SET share_now_digest = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, i64::from(enabled), now_ms],
+            )
+            .context("update miniapp share_now_digest")?;
+            tx.commit()?;
+        }
+        self.get_miniapp(id)
+    }
+
+    pub fn list_miniapp_calendar_receipts(&self, app_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut stmt = conn.prepare(
+            "SELECT params_json FROM miniapp_calendar_receipts WHERE app_id = ?1 ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![app_id], |row| row.get(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_miniapp_calendar_receipt(
+        &self,
+        app_id: &str,
+        params_json: &str,
+        now_ms: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        conn.execute(
+            "INSERT OR IGNORE INTO miniapp_calendar_receipts (app_id, params_json, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![app_id, params_json, now_ms],
+        )
+        .context("insert miniapp calendar receipt")?;
+        Ok(())
+    }
+
+    pub fn get_cached_image_search(&self, query: &str) -> Result<Option<Vec<String>>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT images_json FROM miniapp_image_cache WHERE query = ?1",
+                params![query],
+                |row| row.get(0),
+            )
+            .optional()
+            .context("query miniapp_image_cache")?;
+        Ok(raw.and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok()))
+    }
+
+    pub fn put_cached_image_search(
+        &self,
+        query: &str,
+        images: &[String],
+        now_ms: i64,
+    ) -> Result<()> {
+        let images_json = serde_json::to_string(images)?;
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        conn.execute(
+            "INSERT INTO miniapp_image_cache (query, images_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(query) DO UPDATE SET
+               images_json = excluded.images_json,
+               updated_at = excluded.updated_at",
+            params![query, images_json, now_ms],
+        )
+        .context("upsert miniapp_image_cache")?;
+        conn.execute(
+            "DELETE FROM miniapp_image_cache
+             WHERE query NOT IN (
+               SELECT query FROM miniapp_image_cache ORDER BY updated_at DESC LIMIT 120
+             )",
+            [],
+        )
+        .context("prune miniapp_image_cache")?;
+        Ok(())
+    }
+
+    pub fn mark_miniapp_opened(&self, id: &str, now_ms: i64) -> Result<()> {
+        let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::ensure_builtin_row_tx(&tx, id, now_ms)?;
+        tx.execute(
+            "UPDATE miniapps SET last_opened_at = ?2, updated_at = ?2 WHERE id = ?1",
+            params![id, now_ms],
+        )
+        .context("mark miniapp opened")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn reset_miniapp_data(&self, id: &str, now_ms: i64) -> Result<()> {
+        let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE miniapps SET state_json = '{}', state_revision = state_revision + 1, updated_at = ?2 WHERE id = ?1",
+            params![id, now_ms],
+        )
+        .context("reset miniapp state")?;
+        tx.execute(
+            "DELETE FROM miniapp_kv WHERE app_id = ?1",
+            params![id],
+        )
+        .context("reset miniapp kv")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn detach_conversation_miniapps(&self, conversation_id: &str, now_ms: i64) -> Result<()> {
+        let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE miniapps SET conversation_id = NULL, updated_at = ?2 WHERE conversation_id = ?1 AND saved = 1",
+            params![conversation_id, now_ms],
+        )
+        .context("detach saved miniapps from conversation")?;
+        tx.execute(
+            "DELETE FROM miniapps WHERE conversation_id = ?1 AND saved = 0",
+            params![conversation_id],
+        )
+        .context("delete unsaved miniapps for conversation")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_miniapp_kv(&self, app_id: &str, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        conn.query_row(
+            "SELECT value_json FROM miniapp_kv WHERE app_id = ?1 AND key = ?2",
+            params![app_id, key],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("query miniapp_kv")
+    }
+
+    pub fn set_miniapp_kv(&self, app_id: &str, key: &str, value_json: &str, now_ms: i64) -> Result<()> {
+        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        conn.execute(
+            "INSERT INTO miniapp_kv (app_id, key, value_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(app_id, key) DO UPDATE SET
+               value_json = excluded.value_json,
+               updated_at = excluded.updated_at",
+            params![app_id, key, value_json, now_ms],
+        )
+        .context("upsert miniapp_kv")?;
+        Ok(())
+    }
+
+    pub fn save_miniapp_state(
+        &self,
+        id: &str,
+        source_revision: i64,
+        base_state_revision: i64,
+        state_json: &str,
+        now_ms: i64,
+    ) -> Result<Option<StoredMiniApp>> {
+        {
+            let conn = self.conn.lock().expect("sqlite mutex poisoned");
+            conn.execute(
+                "UPDATE miniapps
+                 SET state_json = ?3, state_revision = MAX(state_revision, ?4) + 1, updated_at = ?5
+                 WHERE id = ?1 AND source_revision = ?2",
+                params![id, source_revision, state_json, base_state_revision, now_ms],
+            )
+            .context("save miniapp state")?;
+        }
+        self.get_miniapp(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_miniapp_candidate(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        description: Option<&str>,
+        candidate_source: &str,
+        candidate_base_source: Option<&str>,
+        initial_values_json: Option<&str>,
+        conversation_id: Option<&str>,
+        message_id: Option<&str>,
+        is_repair: bool,
+        now_ms: i64,
+    ) -> Result<StoredMiniApp> {
+        let existing = self.get_miniapp(id)?;
+        match existing {
+            None => {
+                let row = StoredMiniApp {
+                    id: id.to_string(),
+                    kind: "openui".to_string(),
+                    title: title.unwrap_or("未命名小应用").to_string(),
+                    description: description.unwrap_or("").to_string(),
+                    source: String::new(),
+                    source_revision: 0,
+                    prev_source: None,
+                    state_json: initial_values_json.unwrap_or("{}").to_string(),
+                    state_revision: 0,
+                    saved: false,
+                    saved_order: 0,
+                    pinned_to_now: false,
+                    hide_cover_preview: false,
+                    thumbnail_path: None,
+                    conversation_id: conversation_id.map(str::to_string),
+                    message_id: message_id.map(str::to_string),
+                    created_at: now_ms,
+                    updated_at: now_ms,
+                    last_opened_at: None,
+                    status: "checking".to_string(),
+                    status_detail: None,
+                    candidate_source: Some(candidate_source.to_string()),
+                    candidate_base_source: candidate_base_source.map(str::to_string),
+                    candidate_revision: 1,
+                    repair_attempts: 0,
+                    repair_error_keys: "[]".to_string(),
+                    share_now_digest: false,
+                };
+                self.upsert_miniapp(&row)?;
+                Ok(row)
+            }
+            Some(prev) => {
+                let next_candidate_rev = prev.source_revision.max(prev.candidate_revision) + 1;
+                let conn = self.conn.lock().expect("sqlite mutex poisoned");
+                conn.execute(
+                    "UPDATE miniapps
+                     SET title = COALESCE(?2, title),
+                         description = COALESCE(?3, description),
+                         candidate_source = ?4,
+                         candidate_base_source = ?5,
+                         candidate_revision = ?6,
+                         status = 'checking',
+                         status_detail = NULL,
+                         conversation_id = COALESCE(?7, conversation_id),
+                         message_id = COALESCE(?8, message_id),
+                         repair_attempts = CASE WHEN ?9 = 1 THEN repair_attempts ELSE 0 END,
+                         repair_error_keys = CASE WHEN ?9 = 1 THEN repair_error_keys ELSE '[]' END,
+                         updated_at = ?10
+                     WHERE id = ?1",
+                    params![
+                        id,
+                        title,
+                        description,
+                        candidate_source,
+                        candidate_base_source,
+                        next_candidate_rev,
+                        conversation_id,
+                        message_id,
+                        i64::from(is_repair),
+                        now_ms,
+                    ],
+                )
+                .context("stage miniapp candidate")?;
+                drop(conn);
+                self.get_miniapp(id)?
+                    .ok_or_else(|| anyhow::anyhow!("miniapp disappeared after staging"))
+            }
+        }
+    }
+
+    pub fn promote_miniapp_candidate(
+        &self,
+        id: &str,
+        candidate_revision: i64,
+        merged_source: &str,
+        defaults_json: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Option<StoredMiniApp>> {
+        let Some(current) = self.get_miniapp(id)? else {
+            return Ok(None);
+        };
+        if current.candidate_revision != candidate_revision || current.status != "checking" {
+            return Ok(None);
+        }
+        let prev_source = if current.source.trim().is_empty() {
+            None
+        } else {
+            Some(current.source.clone())
+        };
+        let merged_state = match defaults_json {
+            Some(defaults) => crate::miniapp_prompt::merge_live_state_non_destructive(
+                defaults,
+                &current.state_json,
+            ),
+            None => current.state_json.clone(),
+        };
+        {
+            let conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let changed = conn.execute(
+                "UPDATE miniapps
+                 SET prev_source = ?2,
+                     source = ?3,
+                     source_revision = ?4,
+                     state_json = CASE WHEN state_revision = ?7 THEN ?5 ELSE state_json END,
+                     candidate_source = NULL,
+                     candidate_base_source = NULL,
+                     status = 'ready',
+                     status_detail = NULL,
+                     repair_attempts = 0,
+                     repair_error_keys = '[]',
+                     updated_at = ?6
+                 WHERE id = ?1 AND candidate_revision = ?4 AND status = 'checking'",
+                params![
+                    id,
+                    prev_source,
+                    merged_source,
+                    candidate_revision,
+                    merged_state,
+                    now_ms,
+                    current.state_revision,
+                ],
+            )
+            .context("promote miniapp candidate")?;
+            if changed == 0 {
+                return Ok(None);
+            }
+        }
+        self.get_miniapp(id)
+    }
+
+    pub fn mark_miniapp_repairing(
+        &self,
+        id: &str,
+        candidate_revision: i64,
+        error_key: &str,
+        detail: &str,
+        now_ms: i64,
+    ) -> Result<Option<(StoredMiniApp, bool)>> {
+        let Some(current) = self.get_miniapp(id)? else {
+            return Ok(None);
+        };
+        let mut keys: Vec<String> =
+            serde_json::from_str(&current.repair_error_keys).unwrap_or_default();
+        let repeated = keys.iter().any(|k| k == error_key);
+        if !repeated {
+            keys.push(error_key.to_string());
+        }
+        let next_keys = serde_json::to_string(&keys).unwrap_or_else(|_| "[]".to_string());
+        let next_attempts = current.repair_attempts + 1;
+        {
+            let conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let changed = conn.execute(
+                "UPDATE miniapps
+                 SET status = 'repairing',
+                     status_detail = ?3,
+                     repair_attempts = ?4,
+                     repair_error_keys = ?5,
+                     updated_at = ?6
+                 WHERE id = ?1 AND candidate_revision = ?2 AND status = 'checking'",
+                params![
+                    id,
+                    candidate_revision,
+                    detail,
+                    next_attempts,
+                    next_keys,
+                    now_ms,
+                ],
+            )
+            .context("mark miniapp repairing")?;
+            if changed == 0 {
+                return Ok(None);
+            }
+        }
+        Ok(self.get_miniapp(id)?.map(|app| (app, repeated)))
+    }
+
+    pub fn mark_miniapp_failed(
+        &self,
+        id: &str,
+        candidate_revision: i64,
+        expected_status: &str,
+        detail: &str,
+        now_ms: i64,
+    ) -> Result<Option<StoredMiniApp>> {
+        let Some(current) = self.get_miniapp(id)? else {
+            return Ok(None);
+        };
+        // If an earlier working revision already exists, keep status 'ready' so the user can keep using it.
+        let next_status = if current.source.trim().is_empty() {
+            "failed"
+        } else {
+            "ready"
+        };
+        {
+            let conn = self.conn.lock().expect("sqlite mutex poisoned");
+            let changed = conn.execute(
+                "UPDATE miniapps
+                 SET status = ?2,
+                     status_detail = ?3,
+                     candidate_source = NULL,
+                     candidate_base_source = NULL,
+                     updated_at = ?4
+                 WHERE id = ?1 AND candidate_revision = ?5 AND status = ?6",
+                params![id, next_status, detail, now_ms, candidate_revision, expected_status],
+            )
+            .context("mark miniapp failed")?;
+            if changed == 0 {
+                return Ok(None);
+            }
+        }
+        self.get_miniapp(id)
+    }
+
+    pub fn revert_miniapp_revision(
+        &self,
+        id: &str,
+        now_ms: i64,
+    ) -> Result<Option<StoredMiniApp>> {
+        let Some(current) = self.get_miniapp(id)? else {
+            return Ok(None);
+        };
+        let Some(prev) = current.prev_source else {
+            return Ok(Some(current));
+        };
+        let next_rev = current.source_revision.max(current.candidate_revision) + 1;
+        {
+            let conn = self.conn.lock().expect("sqlite mutex poisoned");
+            // Keep state_json untouched so user data entered on the newer version is preserved!
+            conn.execute(
+                "UPDATE miniapps
+                 SET source = ?2,
+                     prev_source = NULL,
+                     source_revision = ?3,
+                     candidate_revision = ?3,
+                     candidate_source = NULL,
+                     candidate_base_source = NULL,
+                     status = 'ready',
+                     status_detail = NULL,
+                     updated_at = ?4
+                 WHERE id = ?1",
+                params![id, prev, next_rev, now_ms],
+            )
+            .context("revert miniapp revision")?;
+        }
+        self.get_miniapp(id)
+    }
+
+    pub fn delete_miniapp(&self, id: &str) -> Result<bool> {
+        if id.starts_with("builtin-") {
+            return Ok(false);
+        }
+        let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx
+            .execute("DELETE FROM miniapps WHERE id = ?1", params![id])
+            .context("delete miniapp")?;
+        tx.execute("DELETE FROM miniapp_kv WHERE app_id = ?1", params![id])
+            .context("delete miniapp kv")?;
+        tx.execute("DELETE FROM miniapp_calendar_receipts WHERE app_id = ?1", params![id])
+            .context("delete miniapp calendar receipts")?;
+        tx.commit()?;
+        Ok(changed > 0)
+    }
+}
+
+#[test]
+fn miniapp_kv_round_trip_and_reset() -> Result<()> {
+    let store = LocalStore::open(":memory:")?;
+    assert_eq!(store.get_miniapp_kv("builtin-gomoku", "stats")?, None);
+    store.set_miniapp_kv("builtin-gomoku", "stats", r#"{"black":2,"white":1,"ai":0}"#, 100)?;
+    assert_eq!(
+        store.get_miniapp_kv("builtin-gomoku", "stats")?.as_deref(),
+        Some(r#"{"black":2,"white":1,"ai":0}"#)
+    );
+    store.reset_miniapp_data("builtin-gomoku", 200)?;
+    assert_eq!(store.get_miniapp_kv("builtin-gomoku", "stats")?, None);
+    Ok(())
+}
+
+#[test]
+fn miniapp_pin_save_opened_and_detach_topic() -> Result<()> {
+    let store = LocalStore::open(":memory:")?;
+    let saved_app = StoredMiniApp {
+        id: "app-saved".into(),
+        kind: "openui".into(),
+        title: "咖啡记录".into(),
+        description: "每日咖啡摄入".into(),
+        source: "root = Page([])".into(),
+        source_revision: 1,
+        prev_source: None,
+        state_json: r#"{"cups":2}"#.into(),
+        state_revision: 1,
+        saved: true,
+        saved_order: 1,
+        pinned_to_now: true,
+        hide_cover_preview: false,
+        thumbnail_path: None,
+        conversation_id: Some("topic-health".into()),
+        message_id: Some("msg-1".into()),
+        created_at: 10,
+        updated_at: 10,
+        last_opened_at: None,
+        status: "ready".into(),
+        status_detail: None,
+        candidate_source: None,
+        candidate_base_source: None,
+        candidate_revision: 1,
+        repair_attempts: 0,
+        repair_error_keys: "[]".into(),
+        share_now_digest: false,
+    };
+    let unsaved_app = StoredMiniApp {
+        id: "app-unsaved".into(),
+        saved: false,
+        saved_order: 0,
+        pinned_to_now: false,
+        ..saved_app.clone()
+    };
+    store.upsert_miniapp(&saved_app)?;
+    store.upsert_miniapp(&unsaved_app)?;
+
+    store.detach_conversation_miniapps("topic-health", 50)?;
+    let retained = store.get_miniapp("app-saved")?.expect("saved app kept");
+    assert_eq!(retained.conversation_id, None);
+    assert_eq!(retained.state_json, r#"{"cups":2}"#);
+    assert!(store.get_miniapp("app-unsaved")?.is_none());
+
+    let digested = store
+        .set_miniapp_share_now_digest("app-saved", true, 55)?
+        .expect("updated digest flag");
+    assert!(digested.share_now_digest);
+
+    store.save_miniapp_calendar_receipt("app-saved", r#"{"title":"喝水"}"#, 56)?;
+    store.save_miniapp_calendar_receipt("app-saved", r#"{"title":"喝水"}"#, 57)?;
+    assert_eq!(
+        store.list_miniapp_calendar_receipts("app-saved")?,
+        vec![r#"{"title":"喝水"}"#.to_string()]
+    );
+
+    store.put_cached_image_search("coffee", &["data:image/png;base64,AAA".to_string()], 58)?;
+    assert_eq!(
+        store.get_cached_image_search("coffee")?,
+        Some(vec!["data:image/png;base64,AAA".to_string()])
+    );
+
+    let pinned_builtin = store.set_miniapp_pinned("builtin-gomoku", true, 60)?.expect("seeded builtin");
+    assert!(pinned_builtin.pinned_to_now);
+    let hidden_builtin = store
+        .set_miniapp_hide_cover_preview("builtin-gomoku", true, 65)?
+        .expect("seeded builtin privacy flag");
+    assert!(hidden_builtin.hide_cover_preview);
+    store.mark_miniapp_opened("builtin-gomoku", 70)?;
+    let opened = store.get_miniapp("builtin-gomoku")?.unwrap();
+    assert_eq!(opened.last_opened_at, Some(70));
+    Ok(())
+}
+
+#[test]
+fn miniapp_candidate_promote_live_merge_and_safe_revert() -> Result<()> {
+    let store = LocalStore::open(":memory:")?;
+    let staged = store.stage_miniapp_candidate(
+        "app-tracker",
+        Some("记账"),
+        Some("日常支出"),
+        "root = Page([])",
+        None,
+        Some(r#"{"goal":1000}"#),
+        Some("primary"),
+        Some("msg-miniapp-app-tracker"),
+        false,
+        100,
+    )?;
+    assert_eq!(staged.status, "checking");
+    assert_eq!(staged.candidate_revision, 1);
+    assert_eq!(staged.message_id.as_deref(), Some("msg-miniapp-app-tracker"));
+
+    let v1 = store
+        .promote_miniapp_candidate("app-tracker", 1, "root = Page([t])", None, 110)?
+        .unwrap();
+    assert_eq!(v1.status, "ready");
+    assert_eq!(v1.source_revision, 1);
+    assert_eq!(v1.message_id.as_deref(), Some("msg-miniapp-app-tracker"));
+
+    // User enters live data on v1, and starts staging v2 edit.
+    store.stage_miniapp_candidate(
+        "app-tracker",
+        None,
+        None,
+        "header = Title(\"v2\")",
+        Some("root = Page([t])"),
+        None,
+        None,
+        None,
+        false,
+        120,
+    )?;
+    // User records a new expense while v2 is still generating/verifying!
+    store.save_miniapp_state("app-tracker", 1, 0, r#"{"items":[{"amount":45}]}"#, 125)?;
+
+    let v2 = store
+        .promote_miniapp_candidate(
+            "app-tracker",
+            2,
+            "header = Title(\"v2\")\nroot = Page([header])",
+            Some(r#"{"goal":2000}"#),
+            130,
+        )?
+        .unwrap();
+    assert_eq!(v2.source_revision, 2);
+    assert_eq!(v2.prev_source.as_deref(), Some("root = Page([t])"));
+    let v2_state: serde_json::Value = serde_json::from_str(&v2.state_json)?;
+    assert_eq!(v2_state["items"][0]["amount"], 45);
+    assert_eq!(v2_state["goal"], 2000);
+
+    // User records more data on v2, then reverts to v1 -> v2 live data MUST survive!
+    store.save_miniapp_state(
+        "app-tracker",
+        2,
+        1,
+        r#"{"items":[{"amount":45},{"amount":88}],"goal":2000}"#,
+        140,
+    )?;
+    let reverted = store.revert_miniapp_revision("app-tracker", 150)?.unwrap();
+    assert_eq!(reverted.source, "root = Page([t])");
+    let rev_state: serde_json::Value = serde_json::from_str(&reverted.state_json)?;
+    assert_eq!(rev_state["items"][1]["amount"], 88);
+
+    // Deleting a non-builtin app removes it cleanly, while built-in cannot be hard deleted.
+    assert!(!store.delete_miniapp("builtin-gomoku")?);
+    assert!(store.delete_miniapp("app-tracker")?);
+    assert!(store.get_miniapp("app-tracker")?.is_none());
+    Ok(())
 }
 
 #[test]

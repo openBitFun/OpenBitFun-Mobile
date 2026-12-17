@@ -1,4 +1,7 @@
-import { Agent, Auth, Calendar, Devices, Im, Memory, ModelSettings, Speech } from "bifang-native";
+import { Storage } from "nsh";
+import { Agent, Auth, Calendar, Devices, Im, Memory, MiniApp, ModelSettings, Speech } from "bifang-native";
+import type { HostCapabilityManifest, MiniAppRecord } from "../domain/miniapp";
+import { defaultCapabilityManifest } from "../domain/miniapp";
 import type { ConnectedDevice, MemoryItem, ReferencedMemory, RemoteSession, SpaceItem } from "../domain/types";
 
 export interface CalendarEvent {
@@ -238,6 +241,21 @@ export type NativeEvent =
       card_id: string;
       payload_json: string;
       fallback_text: string;
+    }
+  | {
+      type: "mini_app_updated";
+      conversation_id: string;
+      app_id: string;
+      title: string;
+      description: string;
+      kind: string;
+      source_revision: number;
+      candidate_revision: number;
+      phase: "checking" | "repairing" | "ready" | "failed";
+      repair_attempt: number;
+      detail?: string | null;
+      saved: boolean;
+      can_revert: boolean;
     }
   | {
       type: "im_message_received";
@@ -537,4 +555,307 @@ export function startNativeEventLoop(onEvent: (ev: NativeEvent) => void): () => 
   return () => {
     stopped = true;
   };
+}
+
+function webMiniAppKvKey(appId: string, key: string): string {
+  return `openbitfun.miniapp.kv.${appId}.${key}`;
+}
+
+const webMiniAppMetaKey = "openbitfun.miniapp.records.v1";
+
+async function readWebMiniApps(): Promise<MiniAppRecord[]> {
+  try {
+    const raw = await Storage.getItem(webMiniAppMetaKey);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MiniAppRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeWebMiniApps(records: MiniAppRecord[]): Promise<void> {
+  try {
+    await Storage.setItem(webMiniAppMetaKey, JSON.stringify(records));
+  } catch {
+    // Ignore storage quota failures in web fallback.
+  }
+}
+
+async function upsertWebBuiltinRecord(id: string, mutate: (record: MiniAppRecord) => void): Promise<MiniAppRecord | null> {
+  const now = Date.now();
+  const records = await readWebMiniApps();
+  let target = records.find(item => item.id === id);
+  if (!target && id.startsWith("builtin-")) {
+    target = {
+      id,
+      kind: "builtin",
+      title: id,
+      description: "",
+      source: "",
+      sourceRevision: 1,
+      stateJson: "{}",
+      stateRevision: 0,
+      saved: true,
+      savedOrder: now,
+      pinnedToNow: false,
+      hideCoverPreview: false,
+      createdAt: now,
+      updatedAt: now,
+      lastOpenedAt: null,
+    };
+    records.push(target);
+  }
+  if (!target) return null;
+  mutate(target);
+  target.updatedAt = now;
+  await writeWebMiniApps(records);
+  return target;
+}
+
+export async function loadMiniApps(): Promise<MiniAppRecord[]> {
+  try {
+    const raw = await MiniApp.list();
+    const parsed = JSON.parse(raw) as MiniAppRecord[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return readWebMiniApps();
+  }
+}
+
+export async function setMiniAppPinnedNative(id: string, pinned: boolean): Promise<MiniAppRecord | null> {
+  try {
+    const raw = await MiniApp.setPinned(id, pinned);
+    return JSON.parse(raw) as MiniAppRecord | null;
+  } catch (err) {
+    if (String(err).includes("web_unsupported")) {
+      return upsertWebBuiltinRecord(id, rec => { rec.pinnedToNow = pinned; });
+    }
+    throw err;
+  }
+}
+
+export async function setMiniAppHideCoverPreviewNative(id: string, hide: boolean): Promise<MiniAppRecord | null> {
+  try {
+    const raw = await MiniApp.setHideCoverPreview(id, hide);
+    return JSON.parse(raw) as MiniAppRecord | null;
+  } catch (err) {
+    if (String(err).includes("web_unsupported")) {
+      return upsertWebBuiltinRecord(id, rec => { rec.hideCoverPreview = hide; });
+    }
+    throw err;
+  }
+}
+
+export async function setMiniAppShareNowDigestNative(id: string, enabled: boolean): Promise<MiniAppRecord | null> {
+  try {
+    const raw = await MiniApp.setShareNowDigest(id, enabled);
+    return JSON.parse(raw) as MiniAppRecord | null;
+  } catch (err) {
+    if (String(err).includes("web_unsupported")) {
+      return upsertWebBuiltinRecord(id, rec => { rec.shareNowDigest = enabled; });
+    }
+    throw err;
+  }
+}
+
+export async function listMiniAppCalendarReceiptsNative(appId: string): Promise<Record<string, unknown>[]> {
+  try {
+    const raw = await MiniApp.calendarReceipts(appId);
+    const list = JSON.parse(raw) as string[];
+    if (!Array.isArray(list)) return [];
+    const parsed: Record<string, unknown>[] = [];
+    for (const item of list) {
+      try {
+        const obj = JSON.parse(item);
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          parsed.push(obj as Record<string, unknown>);
+        }
+      } catch { /* ignore malformed entry */ }
+    }
+    return parsed;
+  } catch {
+    return [];
+  }
+}
+
+export async function saveMiniAppCalendarReceiptNative(appId: string, paramsJson: string): Promise<void> {
+  try {
+    await MiniApp.saveCalendarReceipt(appId, paramsJson);
+  } catch {
+    // Ignore on web fallback.
+  }
+}
+
+export async function searchMiniAppImagesNative(query: string): Promise<string[]> {
+  try {
+    const raw = await MiniApp.searchImages(query);
+    const parsed = JSON.parse(raw) as string[];
+    return Array.isArray(parsed) ? parsed.filter(item => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function createCalendarEventNative(
+  title: string,
+  startMs: number,
+  endMs: number,
+  location?: string,
+  notes?: string,
+): Promise<CalendarEvent> {
+  const raw = await Calendar.createEvent(title, startMs, endMs, location ?? null, notes ?? null);
+  return JSON.parse(raw) as CalendarEvent;
+}
+
+export async function updateCalendarEventNative(
+  eventId: string,
+  title?: string,
+  startMs?: number,
+  endMs?: number,
+  location?: string,
+  notes?: string,
+): Promise<CalendarEvent> {
+  const raw = await Calendar.updateEvent(
+    eventId,
+    title ?? null,
+    startMs ?? null,
+    endMs ?? null,
+    location ?? null,
+    notes ?? null,
+  );
+  return JSON.parse(raw) as CalendarEvent;
+}
+
+export async function deleteCalendarEventNative(eventId: string): Promise<boolean> {
+  return Calendar.deleteEvent(eventId);
+}
+
+export async function markMiniAppOpenedNative(id: string): Promise<void> {
+  try {
+    await MiniApp.markOpened(id);
+  } catch {
+    await upsertWebBuiltinRecord(id, rec => { rec.lastOpenedAt = Date.now(); });
+  }
+}
+
+export async function resetMiniAppDataNative(id: string): Promise<void> {
+  try {
+    await MiniApp.resetData(id);
+  } catch (err) {
+    if (String(err).includes("web_unsupported")) {
+      try {
+        const prefix = `openbitfun.miniapp.kv.${id}.`;
+        const allKeys = await Storage.keys();
+        for (const k of allKeys) {
+          if (k.startsWith(prefix)) await Storage.removeItem(k);
+        }
+      } catch { /* ignore */ }
+      await upsertWebBuiltinRecord(id, rec => {
+        rec.stateJson = "{}";
+        rec.stateRevision += 1;
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
+export async function detachConversationMiniApps(conversationId: string): Promise<void> {
+  try {
+    await MiniApp.detachConversation(conversationId);
+  } catch {
+    // Ignore when running on web fallback without SQLite.
+  }
+}
+
+export async function builtinMiniAppKvGet(appId: string, key: string): Promise<unknown> {
+  try {
+    const raw = await MiniApp.builtinKvGet(appId, key);
+    return JSON.parse(raw);
+  } catch (err) {
+    if (String(err).includes("web_unsupported")) {
+      try {
+        const raw = await Storage.getItem(webMiniAppKvKey(appId, key));
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    }
+    throw err;
+  }
+}
+
+export async function builtinMiniAppKvSet(appId: string, key: string, valueJson: string): Promise<void> {
+  try {
+    await MiniApp.builtinKvSet(appId, key, valueJson);
+  } catch (err) {
+    if (String(err).includes("web_unsupported")) {
+      try {
+        await Storage.setItem(webMiniAppKvKey(appId, key), valueJson);
+      } catch { /* ignore */ }
+      return;
+    }
+    throw err;
+  }
+}
+
+export function getMiniAppCapabilities(platformOs: string): HostCapabilityManifest {
+  try {
+    return JSON.parse(MiniApp.capabilities()) as HostCapabilityManifest;
+  } catch {
+    return defaultCapabilityManifest(platformOs);
+  }
+}
+
+export async function getMiniAppNative(id: string): Promise<MiniAppRecord | null> {
+  try {
+    const raw = await MiniApp.get(id);
+    return JSON.parse(raw) as MiniAppRecord | null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setMiniAppSavedNative(id: string, saved: boolean): Promise<MiniAppRecord | null> {
+  const raw = await MiniApp.setSaved(id, saved);
+  return JSON.parse(raw) as MiniAppRecord | null;
+}
+
+export async function saveMiniAppStateNative(
+  id: string,
+  sourceRevision: number,
+  baseStateRevision: number,
+  stateJson: string,
+): Promise<MiniAppRecord | null> {
+  const raw = await MiniApp.saveState(id, sourceRevision, baseStateRevision, stateJson);
+  return JSON.parse(raw) as MiniAppRecord | null;
+}
+
+export async function revertMiniAppRevisionNative(id: string): Promise<MiniAppRecord | null> {
+  const raw = await MiniApp.revertRevision(id);
+  return JSON.parse(raw) as MiniAppRecord | null;
+}
+
+export async function deleteMiniAppNative(id: string): Promise<boolean> {
+  return MiniApp.deleteApp(id);
+}
+
+export async function submitMiniAppVerificationNative(
+  id: string,
+  candidateRevision: number,
+  checksJson: string,
+  mergedSource?: string,
+): Promise<MiniAppRecord | null> {
+  const raw = await MiniApp.submitVerification(id, candidateRevision, checksJson, mergedSource ?? null);
+  return JSON.parse(raw) as MiniAppRecord | null;
+}
+
+export async function requestMiniAppEditNative(
+  appId: string,
+  instruction: string,
+  conversationId?: string,
+): Promise<SendMessageResult> {
+  const raw = await MiniApp.requestEdit(appId, instruction, conversationId ?? null);
+  return JSON.parse(raw) as SendMessageResult;
 }
