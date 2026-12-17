@@ -14,7 +14,7 @@ import { MeTab } from "./MeTab";
 
 const TABS: readonly Tab[] = ["对话", "此刻", "我的"];
 
-export function Home() {
+export function Home(p: { embeddedInPhone?: boolean } = {}) {
   const state = () => appState();
   const drawer = signal(false);
   let drawerRevision = 0;
@@ -67,6 +67,8 @@ export function Home() {
   const drawerWidth = () => Math.min(360, Math.round(windowSize().width * 0.79));
   const headerHeight = signal(52);
   const tabBarHeight = signal(80);
+  const headerTop = () => (p.embeddedInPhone ? 4 : safeArea().top + 4);
+  const contentTopInset = () => headerTop() + headerHeight();
   const glassChrome = platform.os === "ios";
   const floatingPillClass = glassChrome ? "" : "bg-card border border-border";
   const floatingGlassStyle = glassChrome ? { glassEffect: "regular" as const } : undefined;
@@ -83,14 +85,14 @@ export function Home() {
       transitionDuration: reduceMotion() ? 0 : 240, transitionTimingFunction: "ease-out",
     }}>
     <View class="flex-1" style={{ transform: [{ translateX: tabOffset }] }}>
-      {tab() === "对话" ? <ChatTab clock={attentionClock()} headerHeight={headerHeight()} tabBarHeight={tabBarHeight()} state={state()}/> : null}
-      {tab() === "此刻" ? <NowTab approvals={approvals()} clock={attentionClock()} state={state()} topInset={safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
-      {tab() === "我的" ? <MeTab state={state()} topInset={safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
+      {tab() === "对话" ? <ChatTab clock={attentionClock()} headerHeight={headerHeight()} tabBarHeight={tabBarHeight()} state={state()} topInset={contentTopInset()}/> : null}
+      {tab() === "此刻" ? <NowTab approvals={approvals()} clock={attentionClock()} state={state()} topInset={contentTopInset()} bottomInset={tabBarHeight()}/> : null}
+      {tab() === "我的" ? <MeTab state={state()} topInset={contentTopInset()} bottomInset={tabBarHeight()}/> : null}
     </View>
     {/* Progressive feathered edge fade at top & bottom (no hard borders or opaque slabs) */}
     <View class="absolute left-0 right-0 bg-background" style={{
       top: 0,
-      height: safeArea().top + headerHeight() + 26,
+      height: contentTopInset() + 22,
       pointerEvents: "none",
       backdropFilter: "blur(10px)",
       maskImage: "linear-gradient(to bottom, black 0%, black 44%, rgba(0,0,0,0.55) 72%, transparent 100%)",
@@ -101,7 +103,7 @@ export function Home() {
       backdropFilter: "blur(10px)",
       maskImage: "linear-gradient(to top, black 0%, black 42%, rgba(0,0,0,0.55) 72%, transparent 100%)",
     }}/>}
-    <View class="absolute left-0 right-0" style={{ top: safeArea().top + 4, pointerEvents: "box-none" }}
+    <View class="absolute left-0 right-0" style={{ top: headerTop(), pointerEvents: "box-none" }}
       onLayout={e => headerHeight.set(Math.max(44, e.bounds.size.height))}>
       <View class="px-4 pb-1 flex-row items-center gap-2" style={{ pointerEvents: "box-none" }}>
         <Button testID="open-conversations" accessibilityLabel={unread() ? "会话，有未读消息" : "打开会话列表"}

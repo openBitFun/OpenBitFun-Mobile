@@ -1,7 +1,7 @@
 import { effect, lifecycle, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
 import { navigation, type Route } from "./navigation";
-import { Home } from "./screens/Home";
+import { WorldScreen } from "./screens/WorldScreen";
 import {
   SettingsAccountScreen,
   SettingsMemoryScreen,
@@ -14,8 +14,7 @@ import { NewTask } from "./screens/NewTask";
 import { TaskDetail } from "./screens/TaskDetail";
 import { OutboundPreview } from "./screens/OutboundPreview";
 import { ArtifactScreen } from "./screens/Artifact";
-import { WelcomeScreen } from "./screens/Welcome";
-import { archiveNotice, archiveReady, authState, handleAppBackgrounded, modelConfig, nativeBootReady, skippedLogin } from "./store";
+import { archiveNotice, archiveReady, handleAppBackgrounded, nativeBootReady } from "./store";
 import { Copy } from "./ui";
 
 function Page(p: { route: Route }) {
@@ -28,17 +27,14 @@ function Page(p: { route: Route }) {
     case "settings_notifications": return <SettingsNotificationsScreen/>;
     case "outbound_preview": return <OutboundPreview draft={p.route.draft}/>;
     case "session": return <SessionInspector id={p.route.id}/>;
-    case "new_task": return <NewTask conversationId={p.route.conversationId}/>;
+    case "new_task": return <NewTask conversationId={p.route.conversationId} initialObjective={p.route.objective}/>;
     case "task": return <TaskDetail id={p.route.id}/>;
     case "artifact": return <ArtifactScreen id={p.route.id}/>;
   }
 }
 
 function StartPage() {
-  const needsWelcome = () => !authState().signedIn && !modelConfig().ready && !skippedLogin();
-  return <View class="flex-1 bg-background">
-    {needsWelcome() ? <WelcomeScreen/> : <Home/>}
-  </View>;
+  return <WorldScreen/>;
 }
 
 export default function AppShell() {

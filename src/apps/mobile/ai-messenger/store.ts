@@ -8,6 +8,32 @@ import type { AttachmentRef, State } from "./domain/types.ts";
 import { defaultWardrobe, type BifangColor, type BifangFinish } from "./domain/appearance";
 import { chatReadingArchive, liveArchive, type ChatReadingPosition } from "./domain/personal-storage";
 import {
+  addWorldGoal,
+  addWorldNote,
+  boardNotes,
+  type CabinCue,
+  advanceWorldGoal,
+  createDefaultWorldState,
+  deleteWorldNote,
+  projectWorldSnapshot,
+  recordWorldPet,
+  recordWorldVisit,
+  setActiveRoom,
+  setRoomTheme,
+  setTimeOverride,
+  shouldPlayWakeUp,
+  toggleWorldNote,
+  worldArchive,
+  type RoomId,
+  type RoomTheme,
+  type StageDetent,
+  type TimeOverride,
+  type WorldDialogueMode,
+  type WorldNote,
+  type WorldSnapshot,
+  type WorldState,
+} from "./domain/world.ts";
+import {
   cancelAgentTurn,
   clearByoApiKey,
   decideAgentApproval,
@@ -56,6 +82,8 @@ import {
 
 export type Tab = "对话" | "此刻" | "我的";
 
+export const stageDetent = signal<StageDetent>("split");
+export const worldDialogueMode = signal<WorldDialogueMode>("ambient");
 export const activeTab = signal<Tab>("对话");
 export const activeConversationId = signal<string>("primary");
 // Keep drafts in memory across navigation without writing unsent text to the archive.
@@ -289,17 +317,33 @@ export const bifangColor = () => wardrobe().color;
 export const bifangFinish = () => wardrobe().finish;
 export const wardrobeBounce = signal<number>(0);
 
+export const worldState = signal<WorldState>(createDefaultWorldState());
+// Ephemeral edges only. Restoring an archive must never replay a delivery.
+let cabinSequence = 0;
+export const cabinCue = signal<(CabinCue & { noteId?: string }) | null>(null);
+export const worldGreetingDue = signal<boolean>(false);
+
 const turnMessages = new Map<string, string>();
 let eventLoopStarted = false;
 
 const archive = liveArchive(Storage, message => archiveNotice.set(message));
-void Promise.all([archive.load(), readingArchive.load()]).then(([saved, readingPositions]) => {
+const worldStoreArchive = worldArchive(Storage, message => {
+  if (message) archiveNotice.set(message);
+});
+void Promise.all([archive.load(), readingArchive.load(), worldStoreArchive.load()]).then(([saved, readingPositions, savedWorld]) => {
   for (const [threadId, position] of readingPositions) chatReadingPositions.set(threadId, position);
   if (saved) {
     wardrobe.set(saved.appearance);
     appState.set(reduce(saved.state, { type: "clear_stale_streaming" }));
   }
+  const baseWorld = savedWorld ?? createDefaultWorldState();
+  if (shouldPlayWakeUp(baseWorld, Date.now())) {
+    worldGreetingDue.set(true);
+  }
+  const recorded = recordWorldVisit(baseWorld, Date.now());
+  worldState.set(recorded);
   archiveReady.set(true);
+  worldStoreArchive.save(recorded);
   void initNativeRuntime();
 });
 
@@ -576,6 +620,9 @@ export function dispatch(action: Action) {
   if (next === previous) return;
   void archive.save(next, wardrobe());
   appState.set(next);
+  if (next.artifacts.length > previous.artifacts.length) {
+    cabinCue.set({ seq: ++cabinSequence, kind: "deliver" });
+  }
   if (action.type === "receive_live_im_message" && action.isMine && action.deliveryStatus !== "failed") {
     const attempt = directAttempts.get(action.threadId);
     if (attempt && attempt.clientId === action.clientMsgId && attempt.text === action.body) {
@@ -747,7 +794,8 @@ export async function recoverInterruptedTurn(
 
 export async function handleAppBackgrounded(): Promise<void> {
   stopVoiceInput();
-  await flushChatReadingPositions();
+  updateWorldState(current => recordWorldVisit(current, Date.now()));
+  await Promise.all([flushChatReadingPositions(), worldStoreArchive.flush()]);
   await notifyAgentBackground().catch(() => {});
 }
 
@@ -1093,6 +1141,7 @@ export function clearLocalChatCache() {
   const fresh = withoutChatRecords(appState());
   clearChatSession();
   void archive.save(fresh, wardrobe());
+  cabinCue.set(null);
   appState.set(fresh);
   activeConversationId.set("primary");
   focusedCardId.set("");
@@ -1109,4 +1158,93 @@ export function hapticImpact() {
 
 export function hapticSuccess() {
   if (isAvailable) Haptics.notification("success");
+}
+
+function updateWorldState(updater: (current: WorldState) => WorldState): WorldState {
+  const next = updater(worldState());
+  worldState.set(next);
+  worldStoreArchive.save(next);
+  return next;
+}
+
+export function setStageDetent(next: StageDetent) {
+  hapticSelection();
+  stageDetent.set(next);
+}
+
+export function setWorldDialogueMode(next: WorldDialogueMode) {
+  hapticSelection();
+  worldDialogueMode.set(next);
+}
+
+export function changeActiveRoom(room: RoomId) {
+  updateWorldState(current => setActiveRoom(current, room));
+  hapticSelection();
+}
+
+export function addNote(text: string, color: WorldNote["color"] = "amber", due?: string) {
+  updateWorldState(current => addWorldNote(current, text, color, Date.now(), due));
+  hapticSuccess();
+}
+
+export function toggleNote(id: string) {
+  const notes = boardNotes(worldState()).filter(n => !n.done);
+  const slot = notes.findIndex(n => n.id === id);
+  updateWorldState(current => toggleWorldNote(current, id));
+  if (slot >= 0 && cabinCue()?.kind !== "deliver") {
+    cabinCue.set({ seq: ++cabinSequence, kind: "check", noteId: id, color: notes[slot].color, slot: slot % 8 });
+  } else if (cabinCue()?.noteId === id) {
+    cabinCue.set(null);
+  }
+  hapticSelection();
+}
+
+export function removeNote(id: string) {
+  if (cabinCue()?.noteId === id) cabinCue.set(null);
+  updateWorldState(current => deleteWorldNote(current, id));
+  hapticSelection();
+}
+
+export function addGoal(title: string, maxSteps = 4) {
+  updateWorldState(current => addWorldGoal(current, title, maxSteps, Date.now()));
+  hapticSuccess();
+}
+
+export function stepGoal(id: string) {
+  updateWorldState(current => advanceWorldGoal(current, id, Date.now()));
+  hapticSuccess();
+}
+
+export function changeRoomTheme(theme: RoomTheme) {
+  updateWorldState(current => setRoomTheme(current, theme));
+  hapticSelection();
+}
+
+export function changeTimeOverride(override: TimeOverride) {
+  updateWorldState(current => setTimeOverride(current, override));
+  hapticSelection();
+}
+
+export function petBifangInWorld() {
+  updateWorldState(current => recordWorldPet(current));
+  hopPulse.set(hopPulse() + 1);
+  hapticImpact();
+}
+
+export function worldDeviceDirectory() {
+  const auth = authState();
+  return auth.signedIn && auth.userId && !auth.requiresDeviceAuthorization ? deviceListStatus() : "failed";
+}
+
+export function currentWorldSnapshot(now = Date.now(), cartridge?: WorldSnapshot["workstation"]["cartridge"]): WorldSnapshot {
+  return projectWorldSnapshot({
+    directory: worldDeviceDirectory(),
+    cartridge,
+    state: appState(),
+    wardrobe: wardrobe(),
+    modelReady: modelConfig().ready,
+    activeTurn: anyActiveTurn(),
+    world: worldState(),
+    now,
+  });
 }

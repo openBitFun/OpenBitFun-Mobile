@@ -10,19 +10,23 @@
   "scripts": {
     "prepare:design": "pnpm --filter @openbitfun/design-tokens run build && pnpm --filter @openbitfun/theme-openbitfun run build",
     "prepare:assets": "pnpm run prepare:design",
+    "build:world-scene": "node scripts/build-world-scene.mjs",
+    "preview:world-gpu": "bash scripts/bifang-gpu.sh",
     "mobile:design-lab": "pnpm run prepare:design && pnpm --filter @openbitfun/ui build && pnpm --filter @openbitfun/mobile-design-lab dev",
     "mobile:design-lab:check": "pnpm run prepare:design && pnpm --filter @openbitfun/ui test && pnpm --filter @openbitfun/mobile-design-lab build",
     "theme:color-audit:all": "node scripts/audit-frontend-colors.mjs",
-    "check": "pnpm run mobile:design-lab:check && pnpm run theme:color-audit:all && node --experimental-strip-types --test src/apps/mobile/ai-messenger/domain/*.test.ts && node --test src/apps/mobile/ai-messenger/theme/tokens.test.mjs scripts/nsh-ui.contract.test.mjs",
+    "check": "pnpm run build:world-scene && pnpm run mobile:design-lab:check && pnpm run theme:color-audit:all && node --experimental-strip-types --test src/apps/mobile/ai-messenger/domain/*.test.ts src/apps/mobile/ai-messenger/world-scene/*.test.mjs && node --test src/apps/mobile/ai-messenger/theme/tokens.test.mjs scripts/nsh-ui.contract.test.mjs",
     "brand:generate": "node scripts/generate-brand-assets.mjs"
   },
   "devDependencies": {
-    "typescript": "5.9.3",
-    "esbuild": "0.25.12",
-    "@xterm/xterm": "6.1.0-beta.141",
+    "@types/three": "^0.187.0",
     "@xterm/addon-fit": "0.12.0-beta.141",
+    "@xterm/xterm": "6.1.0-beta.141",
+    "esbuild": "0.25.12",
     "puppeteer-core": "21.11.0",
     "sharp": "0.34.5",
+    "three": "^0.187.0",
+    "typescript": "5.9.3",
     "yaml": "2.8.1"
   }
 }

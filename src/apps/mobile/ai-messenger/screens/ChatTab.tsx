@@ -21,7 +21,7 @@ const STARTER_PROMPTS = [
   { label: "30 分钟后提醒我", prompt: "30 分钟后提醒我复核今天的进度。" },
 ] as const;
 
-export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: number; state: State }) {
+export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: number; state: State; topInset?: number }) {
 
   const selectedMessageId = signal<string | null>(null);
   const copiedMessageId = signal<string | null>(null);
@@ -643,7 +643,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     return <View class="flex-1">
       <List testID="chat-history" class="flex-1" contentClass="px-4 gap-3"
         contentStyle={{
-          paddingTop: safeArea().top + p.headerHeight + 12,
+          paddingTop: (p.topInset ?? (safeArea().top + p.headerHeight)) + 12,
           paddingBottom: composerHeight() + bottomInset() + 12,
         }}
         keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive"

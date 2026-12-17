@@ -1,6 +1,6 @@
 import type { ModelMode } from "./runtime/bridge";
 import { createNavStack } from "nsh/base";
-import { activeConversationId, activeTab } from "./store";
+import { activeConversationId, activeTab, worldDialogueMode } from "./store";
 
 export type OutboundDraft = {
   kind: "direct_im";
@@ -25,7 +25,7 @@ export type Route =
   | { name: "settings_notifications" }
   | { name: "outbound_preview"; draft: OutboundDraft }
   | { name: "session"; id: string }
-  | { name: "new_task"; conversationId: string }
+  | { name: "new_task"; conversationId: string; objective?: string }
   | { name: "task"; id: string }
   | { name: "artifact"; id: string };
 
@@ -33,7 +33,8 @@ export const navigation = createNavStack<Route>([{ name: "home" }]);
 
 export function openChat(conversationId = "primary") {
   activeConversationId.set(conversationId);
-  // ChatTab acknowledges unread messages when the destination is mounted.
+  // Chat layer acknowledges unread messages when the destination is mounted.
   activeTab.set("对话");
+  worldDialogueMode.set("veil");
   navigation.popToRoot();
 }
