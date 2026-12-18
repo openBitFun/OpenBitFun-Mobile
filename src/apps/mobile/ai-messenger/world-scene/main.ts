@@ -23,6 +23,7 @@ import { PET_DURATION, CELEBRATE_DURATION, sampleGesture } from "./motion.ts";
 import { finishCabin, linen } from "./cabinLight.ts";
 import { drawWindow, furnishCabin, ginghamTexture, mirrorTexture, quiltGeometry } from "./cabin.ts";
 import { createBifangRig } from "./bifang.ts";
+import { createMorphologyAsset, type MorphologyVariant } from "./morphology.ts";
 
 declare global {
   interface Window {
@@ -32,6 +33,7 @@ declare global {
       dispatch: (msg: AppToWorldMessage) => void;
       getSnapshot: () => WorldSnapshot;
       setCloseup?: (enabled: boolean) => void;
+      getPose?: () => { bifang: number[]; target: number[]; roomX: number; morph: boolean };
     };
   }
 }
@@ -536,6 +538,7 @@ function initDiorama() {
   let currentRoomX = ROOM_X.cabin;
   let targetRoomX = ROOM_X.cabin;
   let fieldMode = false;
+  let morphMode = false;
   let visibleRatio = 0.62;
   let smoothVisibleRatio = 0.62;
   let orbitYawOffset = 0;
@@ -1329,6 +1332,17 @@ function initDiorama() {
 
   const FIELD_WAYPOINTS: Array<[number, number]> = [[1.56, -0.66], [0.62, -0.15], [-0.35, 0.32], [0.58, 0.72]];
 
+  // Reusable morphology asset. It is deliberately kept separate from room dressing so
+  // the same geometry can be ported to the native wgpu renderer later.
+  const morphology = createMorphologyAsset({
+    addContactShadow,
+    registerInteractive,
+  });
+  const membraneRoot = morphology.root;
+  scene.add(membraneRoot);
+  const MORPH_WAYPOINTS = morphology.waypoints;
+  let morphologyVariant: MorphologyVariant = "fan";
+
   // Garden Fireflies / Pollen Motes
   const fireflyCount = 26;
   const ffGeo = new THREE.BufferGeometry();
@@ -1735,6 +1749,35 @@ function initDiorama() {
     updateCalendarCanvas();
   }
 
+  function applyMorphAtmosphere(enabled: boolean) {
+    if (!enabled) {
+      bgSphere.visible = true;
+      scene.background = null;
+      const atm = TIME_ATMOSPHERES[snapshot.environment.timeOfDay];
+      bgUniforms.topColor.value.setHex(atm.bgTop);
+      bgUniforms.bottomColor.value.setHex(atm.bgBottom);
+      sunLight.color.setHex(atm.sunColor);
+      sunLight.intensity = atm.sunIntensity * 0.97;
+      hemiLight.color.setHex(atm.hemiSky);
+      hemiLight.groundColor.setHex(atm.hemiGround);
+      hemiLight.intensity = atm.hemiIntensity * 0.89;
+      scene.environmentIntensity = atm.envIntensity * 0.60;
+      return;
+    }
+    // The form lab uses the same dark, information-dense visual language as the
+    // product surface. The warm key light keeps the Bifang readable on the stage.
+    bgSphere.visible = false;
+    scene.background = new THREE.Color(0x0b121d);
+    bgUniforms.topColor.value.setHex(0x0b121d);
+    bgUniforms.bottomColor.value.setHex(0x0f1a2a);
+    sunLight.color.setHex(0xffe0b0);
+    sunLight.intensity = 1.85;
+    hemiLight.color.setHex(0x9bc7df);
+    hemiLight.groundColor.setHex(0x0c1726);
+    hemiLight.intensity = 0.94;
+    scene.environmentIntensity = 0.32;
+  }
+
   function handleMessage(raw: string) {
     let msg: AppToWorldMessage;
     try {
@@ -1745,7 +1788,9 @@ function initDiorama() {
     switch (msg.type) {
       case "set_field_mode": {
         fieldMode = Boolean((msg as AppToWorldMessage & { enabled?: boolean }).enabled);
+        morphMode = false;
         fieldRoot.visible = fieldMode;
+        membraneRoot.visible = false;
         cabinRoot.visible = !fieldMode;
         studioRoot.visible = !fieldMode;
         gardenRoot.visible = !fieldMode;
@@ -1756,6 +1801,36 @@ function initDiorama() {
         bifangCtrl.targetPos.set(...FIELD_WAYPOINTS[0], 0.76);
         bifangGroup.position.set(FIELD_WAYPOINTS[0][0], 0.76, FIELD_WAYPOINTS[0][1]);
         showToast(fieldMode ? "生活表面：毕方、工作、设备和记忆在同一处" : "回到箱庭空间");
+        break;
+      }
+      case "set_morph_mode": {
+        morphMode = Boolean((msg as AppToWorldMessage & { enabled?: boolean }).enabled);
+        fieldMode = false;
+        morphology.setVariant(morphologyVariant);
+        membraneRoot.visible = morphMode;
+        fieldRoot.visible = false;
+        cabinRoot.visible = !morphMode;
+        studioRoot.visible = !morphMode;
+        gardenRoot.visible = !morphMode;
+        currentRoomX = targetRoomX = 0;
+        crossing = null;
+        bifangCtrl.lastRoom = snapshot.environment.activeRoom;
+        bifangCtrl.waypointIdx = 0;
+        bifangCtrl.targetPos.set(MORPH_WAYPOINTS[0][0], 0.76, MORPH_WAYPOINTS[0][1]);
+        bifangGroup.position.set(MORPH_WAYPOINTS[0][0], 0.76, MORPH_WAYPOINTS[0][1]);
+        applyMorphAtmosphere(morphMode);
+        if (!morphMode) applySnapshot(snapshot);
+        showToast(morphMode ? "形态实验：一枚会呼吸的羽膜世界" : "回到箱庭空间");
+        break;
+      }
+      case "set_morph_variant": {
+        const requested = (msg as AppToWorldMessage & { variant?: MorphologyVariant }).variant;
+        if (requested && ["fan", "crown", "nest", "orbit", "spine", "river", "constellation", "tactile", "book", "caravan", "cocoon", "archipelago"].includes(requested)) {
+          morphologyVariant = requested;
+          morphology.setVariant(requested);
+          membraneRoot.visible = morphMode;
+          showToast(`形态方案：${{ fan: "羽膜", crown: "花冠", nest: "巢穴", orbit: "轨道", spine: "脊柱", river: "流带", constellation: "星簇", tactile: "触台", book: "折页", caravan: "迁徙", cocoon: "茧房", archipelago: "群岛" }[requested]}`);
+        }
         break;
       }
       case "sync_snapshot":
@@ -1878,12 +1953,12 @@ function initDiorama() {
     if (target && target !== "bifang") {
       triggerObjectPulse(hit.object);
       postToApp({ type: "interact", target });
-      if (!window.nsh && fieldMode) {
+      if (!window.nsh && (fieldMode || morphMode)) {
         const fieldSpeech: Partial<Record<WorldInteractTarget, string>> = {
-          corkboard: "纸上有 3 条设计评审，毕方可以先帮你收成一段回复。",
-          workbench: "Mac 还在运行世界构建，剩 18 分钟。先别打断它。",
-          radio: "iPhone 2 分钟前同步，办公室 Mac 正在工作。",
-          bookshelf: "这里保存着你今天删掉第三个房间的决定。",
+          corkboard: morphMode ? "这枚红色器官正在收拢 3 条评审。点它，毕方会把意见变成一封信。" : "纸上有 3 条设计评审，毕方可以先帮你收成一段回复。",
+          workbench: morphMode ? "蓝色器官里有一个正在运行的工作。它会自己呼吸，不需要你一直盯着。" : "Mac 还在运行世界构建，剩 18 分钟。先别打断它。",
+          radio: morphMode ? "设备信号从膜的边缘进来。iPhone 2 分钟前同步，Mac 仍在工作。" : "iPhone 2 分钟前同步，办公室 Mac 正在工作。",
+          bookshelf: morphMode ? "紫色器官保存着一个决定。它不是文件夹，是一段仍然会影响下一步的记忆。" : "这里保存着你今天删掉第三个房间的决定。",
           plant: "今天的状态有点满，先做一件小事。",
         };
         showBubble(fieldSpeech[target] ?? "毕方把这件事记住了。", 3.6);
@@ -1941,14 +2016,14 @@ function initDiorama() {
 
   function updateBifangFSM(dt: number, nowSec: number) {
     const room = snapshot.environment.activeRoom;
-    const roomOriginX = fieldMode ? 0 : (ROOM_X[room] ?? 0);
+    const roomOriginX = (fieldMode || morphMode) ? 0 : (ROOM_X[room] ?? 0);
     const inTransit = crossing !== null;
 
     // Saved rooms start at rest. A crossing takes over the pose until arrival.
     if (room !== bifangCtrl.lastRoom) {
       if (room !== "cabin") life = new CabinLife();
       bifangCtrl.lastRoom = room;
-      const wp = fieldMode ? FIELD_WAYPOINTS[0] : ROOM_WAYPOINTS[room][0];
+      const wp = morphMode ? MORPH_WAYPOINTS[0] : fieldMode ? FIELD_WAYPOINTS[0] : ROOM_WAYPOINTS[room][0];
       if (!inTransit) bifangGroup.position.set(roomOriginX + wp[0], 0.52, wp[1] - roomOriginX);
       bifangCtrl.targetPos.set(roomOriginX + wp[0], 0.52, wp[1] - roomOriginX);
       bifangCtrl.pauseTimer = 5.2;
@@ -1964,8 +2039,8 @@ function initDiorama() {
 
     bifangCtrl.attention = Math.max(0, bifangCtrl.attention - dt);
     const engaged = stroking || bifangCtrl.attention > 0 || bubbleTimer > 0 || closeupDebug;
-    const cabin = !inTransit && (room === "cabin" || fieldMode);
-    const routine = !fieldMode && snapshot.bifang.activity === "working" ? "read" : !fieldMode && snapshot.bifang.activity === "awaiting" ? "letter" : null;
+    const cabin = !inTransit && !morphMode && (room === "cabin" || fieldMode);
+    const routine = !fieldMode && !morphMode && snapshot.bifang.activity === "working" ? "read" : !fieldMode && !morphMode && snapshot.bifang.activity === "awaiting" ? "letter" : null;
     const pose = life.update(dt, cabin ? routine : null, cabin && snapshot.environment.bedtime, engaged, cabin && act === "resting");
     portraitGrip = life.action === "bed" ? 0 : Math.max(pose.left[3], pose.right[3]);
     const held = props.update(life.action, pose, STICKY_HEX[life.color as keyof typeof STICKY_HEX], snapshot.workstation.artifactCount > 0);
@@ -1996,7 +2071,7 @@ function initDiorama() {
       if (distWp < 0.08) {
         bifangCtrl.pauseTimer -= dt;
         if (bifangCtrl.pauseTimer <= 0) {
-          const wps = fieldMode ? FIELD_WAYPOINTS : ROOM_WAYPOINTS[room];
+          const wps = morphMode ? MORPH_WAYPOINTS : fieldMode ? FIELD_WAYPOINTS : ROOM_WAYPOINTS[room];
           bifangCtrl.waypointIdx = (bifangCtrl.waypointIdx + 1) % wps.length;
           const [wx, wz] = wps[bifangCtrl.waypointIdx];
           bifangCtrl.targetPos.set(roomOriginX + wx, 0.52, wz - roomOriginX);
@@ -2043,7 +2118,7 @@ function initDiorama() {
     bifangVisual.rotation.z = THREE.MathUtils.damp(bifangVisual.rotation.z,
       tilt + pose.roll + gesture.tilt - (velX - velZ) * (cabin ? 0.018 : 0.12) - (stroking ? touchDir.x * 0.28 : 0), 14, dt);
 
-    const size = room === "cabin" ? 1.78 : 1.42;
+    const size = morphMode ? 2.06 : room === "cabin" || fieldMode ? 1.78 : 1.42;
     const rest = size * (0.396 - 0.078 * drowsiness);
     bifangCtrl.height = THREE.MathUtils.damp(bifangCtrl.height, rest - (stroking ? 0.09 : 0), 11, dt);
     const bob = Math.sin(nowSec * 2.35) * (sleepy ? 0.008 : 0.034);
@@ -2225,7 +2300,8 @@ function initDiorama() {
       }
     }
 
-    if (fieldMode || Math.abs(currentRoomX - ROOM_X.studio) < 9) updateMonitorCanvas(now);
+    if (fieldMode || morphMode || Math.abs(currentRoomX - ROOM_X.studio) < 9) updateMonitorCanvas(now);
+    morphology.update(nowSec, dt, morphMode);
     updateBifangFSM(dt, nowSec);
     renderer.render(scene, camera);
     reportPins();
@@ -2235,6 +2311,7 @@ function initDiorama() {
   window.__worldDebug = {
     dispatch: msg => handleMessage(JSON.stringify(msg)),
     getSnapshot: () => snapshot,
+    getPose: () => ({ bifang: bifangGroup.position.toArray(), target: bifangCtrl.targetPos.toArray(), roomX: currentRoomX, morph: morphMode }),
     setCloseup: (enabled: boolean) => {
       closeupDebug = enabled;
     },
@@ -2258,6 +2335,19 @@ function initStandalonePreviewToolbar(
   bar.innerHTML = `
     <span class="tag">Diorama</span>
     <button data-act="field">生活表面</button>
+    <button data-act="morph">形态实验</button>
+    <button data-act="fan">羽膜</button>
+    <button data-act="crown">花冠</button>
+    <button data-act="nest">巢穴</button>
+    <button data-act="orbit">轨道</button>
+    <button data-act="spine">脊柱</button>
+    <button data-act="river">流带</button>
+    <button data-act="constellation">星簇</button>
+    <button data-act="tactile">触台</button>
+    <button data-act="book">折页</button>
+    <button data-act="caravan">迁徙</button>
+    <button data-act="cocoon">茧房</button>
+    <button data-act="archipelago">群岛</button>
     <button data-act="cabin">小屋</button>
     <button data-act="studio">工作室</button>
     <button data-act="garden">花园</button>
@@ -2278,8 +2368,22 @@ function initStandalonePreviewToolbar(
     <button data-act="cheer">庆祝</button>
   `;
   document.body.appendChild(bar);
-  if (new URLSearchParams(window.location.search).has("field")) {
+  const previewQuery = new URLSearchParams(window.location.search);
+  if (previewQuery.has("gallery")) {
+    bar.style.display = "none";
+    document.getElementById("world-toast")?.style.setProperty("display", "none");
+    document.getElementById("bifang-bubble")?.style.setProperty("display", "none");
+    // Static gallery cells should show the functional stage at a useful scale.
+    dispatch(JSON.stringify({ type: "set_stage_framing", visibleRatio: 0.82 }));
+  }
+  if (previewQuery.has("field")) {
     dispatch(JSON.stringify({ type: "set_field_mode", enabled: true }));
+  } else if (previewQuery.has("form") || previewQuery.has("morph")) {
+    dispatch(JSON.stringify({ type: "set_morph_mode", enabled: true }));
+    const requested = previewQuery.get("morph") ?? previewQuery.get("form");
+    if (requested && ["fan", "crown", "nest", "orbit", "spine", "river", "constellation", "tactile", "book", "caravan", "cocoon", "archipelago"].includes(requested)) {
+      dispatch(JSON.stringify({ type: "set_morph_variant", variant: requested }));
+    }
   }
   const times: TimeOfDay[] = ["morning", "afternoon", "evening", "night"];
   bar.addEventListener("click", e => {
@@ -2289,6 +2393,13 @@ function initStandalonePreviewToolbar(
     const act = btn.getAttribute("data-act");
     if (act === "field") {
       return dispatch(JSON.stringify({ type: "set_field_mode", enabled: true }));
+    }
+    if (act === "morph") {
+      return dispatch(JSON.stringify({ type: "set_morph_mode", enabled: true }));
+    }
+    if (act === "fan" || act === "crown" || act === "nest" || act === "orbit" || act === "spine" || act === "river" || act === "constellation" || act === "tactile" || act === "book" || act === "caravan" || act === "cocoon" || act === "archipelago") {
+      dispatch(JSON.stringify({ type: "set_morph_mode", enabled: true }));
+      return dispatch(JSON.stringify({ type: "set_morph_variant", variant: act }));
     }
     if (act === "cabin" || act === "studio" || act === "garden") {
       snap.environment.activeRoom = act;

@@ -88,6 +88,27 @@ export const WORLD_SCENE_HTML: string = ${JSON.stringify(embeddedHtml)};
 
 fs.writeFileSync(path.join(outDir, "sceneHtml.generated.ts"), tsOut, "utf8");
 fs.writeFileSync(path.join(outDir, "preview.html"), previewHtml, "utf8");
+const morphologyVariants = [
+  ["fan", "羽膜", "水平展开", "待确认", "3 条评审 · 毕方正在收拢"],
+  ["crown", "花冠", "向上生长", "工作中", "Mac 构建运行中 · 18 分钟"],
+  ["nest", "巢穴", "向内包裹", "记忆", "今天的决定已保存"],
+  ["orbit", "轨道", "环绕脉冲", "设备在线", "iPhone / Mac 已同步"],
+  ["spine", "脊柱", "骨节延展", "进行中", "1 个上下文正在推进"],
+  ["river", "流带", "连续迁流", "待确认", "消息沿流带等待回应"],
+  ["constellation", "星簇", "节点成网", "记忆关联", "4 个节点已建立关系"],
+  ["tactile", "触台", "可触器件", "可执行", "整理 / 询问 / 送出 / 留存"],
+  ["book", "折页", "双面展开", "已留存", "第 28 页 · 原型决定"],
+  ["caravan", "迁徙", "队列同行", "同行中", "毕方携带 4 个上下文"],
+  ["cocoon", "茧房", "三片壳叶", "孵化中", "跨设备感知正在长出"],
+  ["archipelago", "群岛", "浮岛成群", "已连接", "5 个设备节点在场"],
+];
+const galleryCards = morphologyVariants.map(([key, title, subtitle, status, context]) => `
+  <article class="card"><img alt="${title} 形态预览" src="morphology-${key}.png"><div class="label"><b>${title}</b><span>${subtitle}</span><a href="preview.html?morph=${key}" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>${status}</div><div class="context">${context}</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+`).join("");
+const galleryHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>毕方 · 形态方案对比</title><style>
+*{box-sizing:border-box}html,body{margin:0;background:#0d141a;color:#ecf3f1;font-family:ui-rounded,"PingFang SC",system-ui,sans-serif}body{padding:28px}.head{max-width:1260px;margin:0 auto 20px;display:flex;justify-content:space-between;align-items:end;gap:18px}.head h1{margin:0;font-size:29px;letter-spacing:-.05em}.head p{margin:7px 0 0;color:#8ea19c;font-size:13px}.hint{font-size:12px;color:#839691;white-space:nowrap}.grid{max-width:1260px;margin:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.card{position:relative;min-height:300px;border:1px solid rgba(173,211,199,.16);border-radius:18px;overflow:hidden;background:#162129;box-shadow:0 18px 34px rgba(0,0,0,.26);isolation:isolate}.card:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(6,12,16,.03) 35%,rgba(6,12,16,.80) 100%);pointer-events:none;z-index:1}.card img{display:block;width:100%;height:300px;object-fit:cover;filter:saturate(.92) contrast(1.04);opacity:.92}.label{position:absolute;left:12px;top:12px;z-index:3;display:flex;align-items:baseline;gap:7px;padding:7px 10px;border:1px solid rgba(255,255,255,.15);border-radius:999px;background:rgba(12,21,27,.82);box-shadow:0 5px 14px rgba(0,0,0,.18);backdrop-filter:blur(10px);font-size:12px}.label span{font-size:10px;color:#9eb0aa}.label a{font-size:10px;color:#8de1d0;text-decoration:none;margin-left:3px;font-weight:800}.card-ui{position:absolute;left:14px;right:14px;bottom:13px;z-index:3}.status{display:flex;align-items:center;gap:7px;font-size:11px;font-weight:800;color:#b9f1dd}.status i{width:7px;height:7px;border-radius:50%;background:#64e4ba;box-shadow:0 0 0 4px rgba(100,228,186,.12)}.context{margin-top:5px;font-size:12px;color:#f0f6f4;letter-spacing:-.01em}.context-tags{display:flex;gap:5px;margin-top:8px}.context-tags span{padding:3px 7px;border-radius:999px;background:rgba(255,255,255,.10);color:#9db1ab;font-size:9px}.card:nth-child(3n+2) .status{color:#b8d8ff}.card:nth-child(3n+2) .status i{background:#83b9ff;box-shadow:0 0 0 4px rgba(131,185,255,.12)}.card:nth-child(3n) .status{color:#f3d897}.card:nth-child(3n) .status i{background:#edc56d;box-shadow:0 0 0 4px rgba(237,197,109,.12)}@media(max-width:960px){body{padding:18px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:720px){body{padding:12px}.head{display:block}.hint{display:block;margin-top:8px;white-space:normal}.grid{grid-template-columns:1fr}.card,.card img{min-height:290px;height:290px}}
+</style></head><body><header class="head"><div><h1>毕方 · 形态方案对比</h1><p>十二个结构方向同时展示，点击单张可进入交互预览。</p></div><div class="hint">羽膜 / 花冠 / 巢穴 / 轨道 / 脊柱 / 流带 / 星簇 / 触台 / 折页 / 迁徙 / 茧房 / 群岛</div></header><main class="grid">${galleryCards}</main></body></html>`;
+fs.writeFileSync(path.join(outDir, "morphology-gallery.html"), galleryHtml, "utf8");
 
 console.log(
   `Built Bifang World Diorama (${(embeddedHtml.length / 1024).toFixed(1)} KB embedded HTML, ` +
