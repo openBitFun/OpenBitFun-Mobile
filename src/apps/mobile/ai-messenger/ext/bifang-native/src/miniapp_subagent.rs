@@ -6,7 +6,8 @@
 
 use crate::events::{EventHub, NativeEvent};
 use crate::miniapp_prompt::{
-    build_miniapp_subagent_instructions, build_repair_prompt, summarize_state_schema,
+    build_miniapp_subagent_instructions, build_native_ui_subagent_instructions, build_repair_prompt,
+    summarize_state_schema,
 };
 use crate::runtime::{host_capabilities_json, BoxedProvider};
 use crate::secret_store::SecretStore;
@@ -58,6 +59,19 @@ struct SubmitMiniAppSourceArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct SubmitNativeUiArgs {
+    /// Short user-facing title (1-80 chars).
+    #[serde(default)]
+    title: Option<String>,
+    /// Brief description of what the native page does.
+    #[serde(default)]
+    description: Option<String>,
+    /// Complete native_ui v1 page object.
+    page: Value,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct SubmitMiniAppPatchArgs {
     /// Optional updated title.
     #[serde(default)]
@@ -82,6 +96,13 @@ struct SubmittedCandidate {
     source: String,
     full_rewrite: bool,
     values_json: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct NativeUiCandidate {
+    title: Option<String>,
+    description: Option<String>,
+    page: Value,
 }
 
 fn push_miniapp_event(events: &EventHub, conversation_id: &str, app: &StoredMiniApp) {
@@ -211,6 +232,136 @@ pub(crate) fn extract_fallback_openui(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Accept a complete native_ui page when a model emits it in plain text instead
+/// of invoking the submit tool. This keeps the mobile path useful with models
+/// that advertise text output but omit function-calling metadata.
+pub(crate) fn extract_fallback_native_ui(text: &str) -> Option<Value> {
+    fn is_page(value: &Value) -> bool {
+        value.get("version").and_then(Value::as_u64) == Some(1)
+            && value.get("look").and_then(Value::as_str).is_some()
+            && value.get("fields").is_some_and(Value::is_array)
+            && value.get("collections").is_some_and(Value::is_array)
+            && value.get("sections").is_some_and(Value::is_array)
+    }
+
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    let mut cursor = trimmed;
+    while let Some(start) = cursor.find("```") {
+        let after_ticks = &cursor[start + 3..];
+        let body_start = after_ticks.find('\n').map(|i| i + 1).unwrap_or(0);
+        let body_and_rest = &after_ticks[body_start..];
+        if let Some(end) = body_and_rest.find("```") {
+            candidates.push(body_and_rest[..end].trim());
+            cursor = &body_and_rest[end + 3..];
+        } else {
+            break;
+        }
+    }
+    candidates.push(trimmed);
+    for candidate in candidates {
+        if let Ok(value) = serde_json::from_str::<Value>(candidate) {
+            if is_page(&value) {
+                return Some(value);
+            }
+        }
+        // Models sometimes prefix a fenced JSON object with a short sentence.
+        if let Some(start) = candidate.find('{') {
+            if let Some(end) = candidate.rfind('}') {
+                if end > start {
+                    if let Ok(value) = serde_json::from_str::<Value>(&candidate[start..=end]) {
+                        if is_page(&value) {
+                            return Some(value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Keep the mobile flow useful when an OpenAI-compatible model returns a
+/// natural-language explanation instead of invoking the native UI tool. This
+/// template is intentionally small and uses only the host-owned schema, so it
+/// remains editable and persists data just like a model-authored page.
+fn safe_native_ui_fallback(title: &str, requirements: &str) -> Value {
+    let text = format!("{title} {requirements}").to_lowercase();
+    let is_money = ["记账", "账本", "预算", "支出", "收入", "金额", "花费"]
+        .iter()
+        .any(|keyword| text.contains(keyword));
+    let is_habit = ["习惯", "打卡", "健身", "阅读", "计划", "待办", "任务"]
+        .iter()
+        .any(|keyword| text.contains(keyword));
+
+    if is_money {
+        return json!({
+            "version": 1,
+            "look": "paper",
+            "subtitle": "简单记录，数据保存在本机",
+            "fields": [
+                {"id":"name","label":"项目","kind":"text","default":"","required":true},
+                {"id":"category","label":"分类","kind":"select","default":"其他","options":["其他","餐饮","交通","购物","住房"]},
+                {"id":"amount","label":"金额","kind":"number","default":0,"min":0,"max":100000000,"unit":"元"},
+                {"id":"note","label":"备注","kind":"text","default":""}
+            ],
+            "collections": [
+                {"id":"records","label":"记录","fields":["name","category","amount","note"],"maxItems":200,"emptyText":"还没有记录，先添加一笔吧"}
+            ],
+            "sections": [
+                {"type":"cover","id":"cover","eyebrow":"本机记录","title":title,"subtitle":"轻量、清晰、随时可编辑","icon":"memory"},
+                {"type":"hero_metric","id":"total","label":"累计金额","value":{"kind":"sum","collection":"records","field":"amount"},"unit":"元","tone":"accent"},
+                {"type":"entry_form","id":"add","title":"添加记录","collection":"records","fields":["name","category","amount","note"],"submitLabel":"保存记录"},
+                {"type":"record_list","id":"list","title":"最近记录","collection":"records","columns":[{"field":"name","label":"项目"},{"field":"category","label":"分类"},{"field":"amount","label":"金额","kind":"number","unit":"元"},{"field":"note","label":"备注"}]}
+            ]
+        });
+    }
+
+    let item_label = if is_habit { "事项" } else { "商品" };
+    let list_title = if is_habit { "事项列表" } else { "清单" };
+    json!({
+        "version": 1,
+        "look": "paper",
+        "subtitle": "简单记录，数据保存在本机",
+        "fields": [
+            {"id":"name","label":item_label,"kind":"text","default":"","required":true},
+            {"id":"category","label":"分类","kind":"select","default":"其他","options":["其他","重要","日常","可选"]},
+            {"id":"quantity","label":"数量","kind":"number","default":1,"min":1,"max":999},
+            {"id":"done","label":if is_habit { "已完成" } else { "已购买" },"kind":"boolean","default":false}
+        ],
+        "collections": [
+            {"id":"items","label":list_title,"fields":["name","category","quantity","done"],"maxItems":200,"emptyText":"还没有记录，先添加一项吧"}
+        ],
+        "sections": [
+            {"type":"cover","id":"cover","eyebrow":"本机记录","title":title,"subtitle":"轻量、清晰、随时可编辑","icon":"check"},
+            {"type":"hero_metric","id":"count","label":"已添加","value":{"kind":"count","collection":"items"},"unit":"项","tone":"accent"},
+            {"type":"entry_form","id":"add","title":"添加一项","collection":"items","fields":["name","category","quantity","done"],"submitLabel":"保存"},
+            {"type":"record_list","id":"list","title":list_title,"collection":"items","columns":[{"field":"name","label":item_label},{"field":"category","label":"分类"},{"field":"quantity","label":"数量","kind":"number"},{"field":"done","label":if is_habit { "完成" } else { "已购" }}]}
+        ]
+    })
+}
+
+pub fn should_generate_native_ui(title: &str, requirements: &str, kind_hint: Option<&str>) -> bool {
+    let hint = kind_hint.unwrap_or("").trim().to_ascii_lowercase();
+    if matches!(hint.as_str(), "native_ui" | "data" | "tracker" | "planner" | "habit") {
+        return true;
+    }
+    if matches!(hint.as_str(), "game" | "learning") {
+        return false;
+    }
+    let text = format!("{} {}", title, requirements).to_lowercase();
+    [
+        "记账", "账本", "预算", "旅行清单", "行李清单", "购物清单", "待办", "任务清单",
+        "习惯", "打卡", "健身记录", "阅读记录", "库存", "收支", "日记", "计划表", "课程表",
+        "旅行计划", "清单",
+    ]
+    .iter()
+    .any(|keyword| text.contains(keyword))
 }
 
 impl MiniAppSubagentDeps {
@@ -362,6 +513,90 @@ impl MiniAppSubagentDeps {
         }
     }
 
+    async fn run_native_ui_subagent_turn(
+        &self,
+        prompt: String,
+        cancel: CancellationToken,
+        on_progress: &(dyn Fn(&str) + Send + Sync),
+    ) -> Result<NativeUiCandidate> {
+        let provider = self.build_provider()?;
+        let instructions = build_native_ui_subagent_instructions(host_capabilities_json());
+        let captured = Arc::new(Mutex::new(None::<NativeUiCandidate>));
+        let slot = Arc::clone(&captured);
+        let submit_tool = Tool::new(
+            "submit_native_ui",
+            "Submit a complete native_ui v1 page object for the new mini app.",
+            move |args: SubmitNativeUiArgs, _ctx: ToolContext| {
+                let slot = Arc::clone(&slot);
+                async move {
+                    let object = args.page.as_object().ok_or_else(|| anyhow!("native_ui page must be a JSON object"))?;
+                    ensure!(object.get("version").and_then(Value::as_u64) == Some(1), "native_ui version must be 1");
+                    ensure!(matches!(object.get("look").and_then(Value::as_str), Some("paper" | "celadon" | "blueprint" | "aurora")), "native_ui look is invalid");
+                    ensure!(object.get("fields").is_some_and(Value::is_array), "native_ui fields is required");
+                    ensure!(object.get("collections").is_some_and(Value::is_array), "native_ui collections is required");
+                    ensure!(object.get("sections").is_some_and(Value::is_array), "native_ui sections is required");
+                    ensure!(serde_json::to_vec(&args.page)?.len() <= 32 * 1024, "native_ui page exceeds 32 KiB");
+                    *slot.lock().expect("captured native ui lock") = Some(NativeUiCandidate {
+                        title: non_empty_trimmed(args.title.as_deref(), 80),
+                        description: non_empty_trimmed(args.description.as_deref(), 240),
+                        page: args.page,
+                    });
+                    Ok(json!({ "accepted": true }))
+                }
+            },
+        )?;
+
+        let agent = AgentBuilder::from_provider(BoxedProvider(provider))
+            .instructions(instructions)
+            .tool(submit_tool)?
+            .open(&self.workspace_root, &self.data_root)?;
+        let session = agent
+            .create_session(&format!("native-ui-subagent-{}", Uuid::new_v4()))
+            .await?;
+        let mut handle = session.start_turn(prompt, cancel).await;
+        let mut accumulated_text = String::new();
+        while let Some(ev) = handle.next_event().await {
+            match ev {
+                TurnEvent::TextDelta { text, .. } => accumulated_text.push_str(&text),
+                TurnEvent::ToolStarted { call } if call.tool_name == "submit_native_ui" => {
+                    on_progress("正在校验原生组件页面…");
+                }
+                TurnEvent::PermissionRequested(req) => {
+                    if req.source.identity == "submit_native_ui" {
+                        let _ = handle.reply(&req.request_id, PermissionReply::Once).await;
+                    } else {
+                        let _ = handle.reply(&req.request_id, PermissionReply::Reject {
+                            feedback: Some("Native UI subagent only runs submit_native_ui".into()),
+                        }).await;
+                    }
+                }
+                TurnEvent::Lagged { .. } => {
+                    for req in handle.pending_permissions().await {
+                        if req.source.identity == "submit_native_ui" {
+                            let _ = handle.reply(&req.request_id, PermissionReply::Once).await;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let settled = handle.wait().await;
+        if let Some(candidate) = captured.lock().expect("captured native ui lock").take() {
+            return Ok(candidate);
+        }
+        match settled.outcome {
+            TurnOutcome::Failed(err) => Err(anyhow!("原生组件生成 Subagent 执行失败：{err}")),
+            TurnOutcome::Cancelled => Err(anyhow!("原生组件生成已取消")),
+            TurnOutcome::Completed(text) => {
+                let raw = if text.trim().is_empty() { accumulated_text } else { text };
+                let page = extract_fallback_native_ui(&raw)
+                    .ok_or_else(|| anyhow!("原生组件生成 Subagent 未输出可用的 native_ui 页面"))?;
+                Ok(NativeUiCandidate { title: None, description: None, page })
+            }
+            _ => Err(anyhow!("原生组件生成 Subagent 异常结束")),
+        }
+    }
+
     pub fn stage_water(
         &self,
         conversation: &str,
@@ -432,6 +667,50 @@ impl MiniAppSubagentDeps {
         )?;
         push_miniapp_event(&self.events, conversation, &staged);
         Ok(staged)
+    }
+
+    pub async fn create_native_ui_via_subagent(
+        &self,
+        conversation_id: String,
+        title_hint: String,
+        description_hint: Option<String>,
+        requirements: String,
+        cancel: CancellationToken,
+        on_progress: &(dyn Fn(&str) + Send + Sync),
+    ) -> Result<StoredMiniApp> {
+        let title_trimmed = title_hint.trim();
+        ensure!(!title_trimmed.is_empty() && title_trimmed.chars().count() <= 80, "小应用标题需要在 1 到 80 字以内");
+        let req_trimmed = requirements.trim();
+        ensure!(!req_trimmed.is_empty(), "小应用功能需求描述不能为空");
+        on_progress("正在设计原生组件页面与数据结构…");
+        let desc_line = description_hint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|d| format!("简介：{d}\n"))
+            .unwrap_or_default();
+        let prompt = format!(
+            "请为手机端用户生成一个全新的 native_ui v1 原生组件小应用，并调用 `submit_native_ui` 提交完整 page。\n\
+             建议标题：{title_trimmed}\n{desc_line}用户详细需求：\n{req_trimmed}\n"
+        );
+        let candidate = match self.run_native_ui_subagent_turn(prompt, cancel, on_progress).await {
+            Ok(candidate) => candidate,
+            Err(error) if error.to_string().contains("未输出可用的 native_ui 页面") => {
+                // Some OpenAI-compatible DeepSeek deployments expose the
+                // schema but still answer with prose instead of a tool call.
+                // Keep the request useful with a validated, editable page.
+                on_progress("模型未返回结构化页面，已切换到安全原生模板…");
+                NativeUiCandidate {
+                    title: None,
+                    description: None,
+                    page: safe_native_ui_fallback(title_trimmed, req_trimmed),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        let final_title = candidate.title.as_deref().unwrap_or(title_trimmed);
+        let _ = candidate.description.or_else(|| description_hint.map(|value| value.trim().to_string()));
+        self.stage_native_ui(&conversation_id, None, final_title, candidate.page)
     }
 
     pub async fn create_via_subagent(
@@ -661,6 +940,35 @@ mod tests {
     use obf_agent_core::{Message, ModelStream, ToolDefinition, UnifiedResponse, UnifiedToolCall};
     use serde_json::Value;
 
+    #[test]
+    fn native_ui_requests_are_classified_without_hijacking_games() {
+        assert!(should_generate_native_ui("旅行清单", "记录行李和准备状态", None));
+        assert!(should_generate_native_ui("我的计划", "", Some("planner")));
+        assert!(!should_generate_native_ui("2048", "做一个小游戏", Some("game")));
+    }
+
+    #[test]
+    fn native_ui_text_fallback_extracts_a_complete_page() {
+        let page = extract_fallback_native_ui(
+            "已生成：\n```json\n{\"version\":1,\"look\":\"paper\",\"fields\":[],\"collections\":[],\"sections\":[{\"type\":\"cover\",\"id\":\"intro\",\"title\":\"清单\"}]}\n```",
+        )
+        .expect("native page");
+        assert_eq!(page["version"], 1);
+        assert_eq!(page["sections"][0]["id"], "intro");
+    }
+
+    #[test]
+    fn safe_native_ui_fallback_is_a_small_editable_list_page() {
+        let page = safe_native_ui_fallback("购物清单", "记录商品和购买状态");
+        assert_eq!(page["version"], 1);
+        assert_eq!(page["look"], "paper");
+        assert_eq!(page["fields"][0]["id"], "name");
+        assert_eq!(page["collections"][0]["fields"], json!(["name", "category", "quantity", "done"]));
+        assert_eq!(page["sections"][1]["type"], "hero_metric");
+        assert_eq!(page["sections"][2]["type"], "entry_form");
+        assert_eq!(page["sections"][3]["type"], "record_list");
+    }
+
     struct ScriptedMiniAppProvider {
         responses: Mutex<Vec<Result<Vec<UnifiedResponse>>>>,
         seen_prompts: Arc<Mutex<Vec<String>>>,
@@ -801,6 +1109,61 @@ mod tests {
             // Main chat conversation must NOT have a bound session created by subagent.
             assert!(deps.store.get_session_id("conv-main").unwrap().is_none());
             assert!(seen.lock().unwrap()[0].contains("## Syntax Rules"));
+        });
+    }
+
+    #[test]
+    fn subagent_creates_native_ui_via_submit_tool() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let dir = tempfile::tempdir().unwrap();
+            let page = json!({
+                "version": 1,
+                "look": "paper",
+                "fields": [],
+                "collections": [],
+                "sections": [{"type":"cover","id":"intro","title":"旅行清单"}]
+            });
+            let deps = make_deps(
+                &dir,
+                Arc::new(move || {
+                    let tool_call = UnifiedToolCall {
+                        tool_call_index: Some(0),
+                        id: Some("call_native_ui".into()),
+                        name: Some("submit_native_ui".into()),
+                        arguments: Some(json!({
+                            "title": "旅行清单",
+                            "page": page.clone()
+                        }).to_string()),
+                        arguments_is_snapshot: true,
+                    };
+                    Box::new(ScriptedMiniAppProvider::new(
+                        vec![UnifiedResponse {
+                            tool_call: Some(tool_call),
+                            finish_reason: Some("tool_calls".into()),
+                            ..Default::default()
+                        }],
+                        Arc::new(Mutex::new(Vec::new())),
+                    ))
+                }),
+            );
+            let staged = deps
+                .create_native_ui_via_subagent(
+                    "conv-native".into(),
+                    "旅行清单".into(),
+                    None,
+                    "记录旅行准备事项".into(),
+                    CancellationToken::new(),
+                    &|_| {},
+                )
+                .await
+                .unwrap();
+            assert_eq!(staged.kind, "native_ui");
+            assert_eq!(staged.status, "checking");
+            assert!(staged.candidate_source.as_deref().unwrap().contains("旅行清单"));
         });
     }
 

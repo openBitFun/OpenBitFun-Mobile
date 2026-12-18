@@ -584,7 +584,13 @@ impl BifangRuntime {
                     || (check.result == "failed" && !REPAIRABLE_MINIAPP_CHECKS.contains(&check.name.as_str()))
             });
         let host_failure = if incomplete {
-            Some("未能完成小应用校验，请重试")
+            Some(
+                checks
+                    .iter()
+                    .find(|check| check.name == "actual-render" && !check.detail.trim().is_empty())
+                    .map(|check| check.detail.as_str())
+                    .unwrap_or("未能完成小应用校验，请重试"),
+            )
         } else if current.candidate_base_source.is_some() && merged_source.is_none() {
             Some("未能合并小应用修改，请重试")
         } else {
