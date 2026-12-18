@@ -14,7 +14,7 @@ export type MorphologyOrgan = {
 export type MorphologyAsset = {
   root: THREE.Group;
   shadow: THREE.Mesh;
-  petals: Array<{ group: THREE.Group; phase: number; baseY: number }>;
+  petals: Array<{ group: THREE.Group; phase: number; baseY: number; baseScale: THREE.Vector3 }>;
   organs: MorphologyOrgan[];
   core: THREE.Mesh;
   coreHalo: THREE.Mesh;
@@ -144,7 +144,9 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
     clearcoatRoughness: 0.24,
   });
 
-  const shadow = options.addContactShadow(root, 0, 0, 5.8, 3.9, -0.20, 0.30);
+  // Keep the exploration grounded without turning every direction into a dark stage.
+  // The actual product scene already supplies its own room shadows.
+  const shadow = options.addContactShadow(root, 0, 0, 4.70, 3.05, -0.20, 0.13);
   shadow.name = "morphology-ground-shadow";
 
   // A restrained product-stage platter gives every direction a physical anchor.
@@ -170,6 +172,11 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
     stageRings.add(ring);
   }
   root.add(stageRings);
+  // The comparison surface uses a flat product frame. The platter and rings are
+  // kept as reusable assets for a future spatial mode, but stay out of the
+  // standalone morphology presentation so the form itself remains the focus.
+  stagePlate.visible = false;
+  stageRings.visible = false;
 
   // A low, faceted seed bed keeps the form grounded while leaving the creature readable.
   const seedBed = new THREE.Mesh(new THREE.IcosahedronGeometry(0.88, 2), coreMat);
@@ -250,7 +257,7 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
 
     group.add(body, soft, centerVein, leftVein, rightVein, rootSocket);
     root.add(group);
-    petals.push({ group, phase: index * 1.48, baseY: 0.12 });
+    petals.push({ group, phase: index * 1.48, baseY: 0.12, baseScale: new THREE.Vector3(1, 1, 1) });
   });
 
   const filaments = new THREE.Group();
@@ -311,6 +318,7 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
     card.position.set(position[0], position[1] + 0.48, position[2]);
     card.scale.set(1.22 * scale, 0.342 * scale, 1);
     card.renderOrder = 50;
+    card.visible = false;
     card.userData.semantic = semanticTargets[index];
     options.registerInteractive(card, semanticTargets[index]);
     variantDecor[variant].add(card);
@@ -566,19 +574,19 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
       },
       crown: {
         x: [0.46, -0.42, 0.34, -0.28], y: [-0.74, 0.74, 2.28, 3.50], z: [-0.06, 0.05, 0.02, -0.03],
-        sx: [0.92, 0.92, 0.76, 0.76], sy: [1.08, 1.06, 0.98, 0.98], sz: [0.78, 0.78, 0.72, 0.72], visible: [true, true, true, true],
+        sx: [0.92, 0.92, 0.76, 0.76], sy: [1.08, 1.06, 0.98, 0.98], sz: [0.78, 0.78, 0.72, 0.72], visible: [false, false, false, false],
       },
       nest: {
         x: [0.68, -0.62, 0.54, -0.50], y: [-0.78, 0.78, 2.36, 3.42], z: [-0.05, 0.05, 0.02, -0.03],
-        sx: [1.05, 1.05, 0.92, 0.92], sy: [0.92, 0.92, 0.88, 0.88], sz: [0.60, 0.60, 0.66, 0.66], visible: [true, true, true, true],
+        sx: [1.05, 1.05, 0.92, 0.92], sy: [0.92, 0.92, 0.88, 0.88], sz: [0.60, 0.60, 0.66, 0.66], visible: [false, false, false, false],
       },
       orbit: {
         x: [0.05, -0.04, 0.05, -0.04], y: [-0.78, 0.78, 2.36, 3.40], z: [0.08, -0.08, 0.06, -0.06],
-        sx: [0.72, 0.72, 0.72, 0.72], sy: [0.92, 0.92, 0.92, 0.92], sz: [0.72, 0.72, 0.72, 0.72], visible: [true, true, true, true],
+        sx: [0.72, 0.72, 0.72, 0.72], sy: [0.92, 0.92, 0.92, 0.92], sz: [0.72, 0.72, 0.72, 0.72], visible: [false, false, false, false],
       },
       spine: {
         x: [0.10, -0.06, 0.08, -0.04], y: [-0.10, 0.36, 2.82, 3.28], z: [0.02, -0.02, 0.02, -0.02],
-        sx: [1.22, 1.08, 0.82, 0.68], sy: [1.02, 0.98, 0.92, 0.84], sz: [0.52, 0.60, 0.70, 0.78], visible: [true, true, true, true],
+        sx: [1.22, 1.08, 0.82, 0.68], sy: [1.02, 0.98, 0.92, 0.84], sz: [0.52, 0.60, 0.70, 0.78], visible: [false, false, false, false],
       },
       river: {
         x: [0.14, -0.10, 0.10, -0.08], y: [-0.18, 0.14, 3.00, 3.30], z: [0,0,0,0],
@@ -610,9 +618,10 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
       },
     };
     const transform = petalTransforms[variant];
-    const sharedFamily = variant === "fan" || variant === "crown" || variant === "nest" || variant === "orbit" || variant === "spine";
-    // The five original membrane studies share a family. Every other direction
-    // gets a clean silhouette so the comparison is genuinely about structure.
+    const sharedFamily = variant === "fan";
+    // Fan is the membrane baseline. The other directions intentionally hide the
+    // four shared petals and use their own silhouette group, so this gallery
+    // compares structures instead of showing one body with a different ornament.
     seedBed.visible = sharedFamily;
     centralCap.visible = sharedFamily;
     coreHalo.visible = sharedFamily;
@@ -620,7 +629,8 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
     petals.forEach((petal, index) => {
       petal.group.rotation.set(transform.x[index], transform.y[index], transform.z[index]);
       petal.group.position.y = variant === "crown" ? 0.15 : variant === "nest" ? 0.19 : 0.12;
-      petal.group.scale.set(transform.sx[index], transform.sy[index], transform.sz[index]);
+      petal.baseScale.set(transform.sx[index], transform.sy[index], transform.sz[index]);
+      petal.group.scale.copy(petal.baseScale);
       petal.group.visible = sharedFamily && transform.visible[index];
     });
     const radius = variant === "nest" ? 1.50 : variant === "crown" ? 1.76 : variant === "spine" ? 1.84 : variant === "orbit" ? 2.12 : variant === "constellation" ? 2.18 : variant === "book" ? 1.58 : variant === "caravan" ? 1.78 : variant === "cocoon" ? 1.42 : variant === "archipelago" ? 2.02 : baseOrganRadius;
@@ -636,7 +646,9 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
       const islandOrgans = [[-1.62,0.68,-0.58],[-0.82,0.72,0.56],[0.90,0.70,0.48],[1.68,0.64,-0.42]] as const;
       organs.forEach((organ, index) => { const point = islandOrgans[index]; organ.group.position.set(point[0], point[1], point[2]); organ.baseY = point[1]; });
     }
-    filaments.visible = variant !== "orbit" && variant !== "constellation" && variant !== "book" && variant !== "cocoon" && variant !== "archipelago";
+    // The membrane family gets the vein network. New structural studies use their
+    // own surface language so a shared halo cannot flatten the comparison.
+    filaments.visible = sharedFamily && variant !== "orbit";
     if (variant === "orbit") filaments.scale.setScalar(0.84);
     else filaments.scale.setScalar(1);
   }
@@ -654,7 +666,11 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
     for (const petal of petals) {
       petal.group.position.y = petal.baseY + Math.sin(time * 1.08 + petal.phase) * 0.022;
       petal.group.rotation.z = Math.sin(time * 0.72 + petal.phase) * 0.018;
-      petal.group.scale.set(1 + Math.sin(time * 1.18 + petal.phase) * 0.012, 1, 1 + Math.cos(time * 1.05 + petal.phase) * 0.012);
+      petal.group.scale.set(
+        petal.baseScale.x * (1 + Math.sin(time * 1.18 + petal.phase) * 0.012),
+        petal.baseScale.y,
+        petal.baseScale.z * (1 + Math.cos(time * 1.05 + petal.phase) * 0.012),
+      );
     }
     for (const organ of organs) {
       organ.group.position.y = organ.baseY + Math.sin(time * 1.32 + organ.phase) * 0.038;
@@ -662,6 +678,19 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
       organ.group.rotation.z = Math.cos(time * 0.82 + organ.phase) * 0.028;
     }
     filaments.rotation.y = Math.sin(time * 0.22) * 0.012;
+    // Give each structural study its own quiet motion signature. These are kept
+    // on the variant group so the same geometry can be ported as a native clip.
+    variantDecor.crown.rotation.z = Math.sin(time * 0.62) * 0.012;
+    variantDecor.crown.position.y = Math.sin(time * 0.86) * 0.012;
+    variantDecor.nest.rotation.y = Math.sin(time * 0.48) * 0.018;
+    variantDecor.nest.scale.setScalar(1 + Math.sin(time * 1.08) * 0.010);
+    variantDecor.orbit.rotation.y = time * 0.16;
+    variantDecor.orbit.rotation.z = Math.sin(time * 0.54) * 0.035;
+    variantDecor.spine.rotation.z = Math.sin(time * 0.66) * 0.018;
+    variantDecor.river.position.y = Math.sin(time * 0.72) * 0.014;
+    variantDecor.constellation.rotation.y = Math.sin(time * 0.34) * 0.025;
+    variantDecor.cocoon.rotation.y = Math.sin(time * 0.42) * 0.020;
+    variantDecor.archipelago.rotation.y = Math.sin(time * 0.38) * 0.022;
     stageRings.rotation.y = time * 0.035;
     stageRings.scale.setScalar(1 + Math.sin(time * 0.72) * 0.006);
     const fireflyArray = fireflyGeo.attributes.position.array as Float32Array;

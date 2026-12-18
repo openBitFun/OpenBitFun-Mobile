@@ -34,7 +34,7 @@ function buildHtml(previewMode) {
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
     html, body, #scene-root {
       margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
-      background: #efe6d8; touch-action: none; font-family: "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+      background: #f4eee5; touch-action: none; font-family: "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
     }
     canvas { display: block; width: 100%; height: 100%; touch-action: none; }
     #bifang-bubble {
@@ -54,17 +54,39 @@ function buildHtml(previewMode) {
       opacity: 0; transition: opacity 180ms ease;
     }
     #world-toast.visible { opacity: 1; }
+    #morph-overlay {
+      position: fixed; left: 18px; top: 18px; z-index: 18; width: min(320px, calc(100vw - 36px));
+      padding: 12px 14px 11px; border: 1px solid rgba(146, 190, 220, 0.22); border-radius: 16px;
+      background: rgba(255, 252, 246, 0.92); color: #27332f; box-shadow: 0 16px 34px rgba(74, 61, 45, .16);
+      border-color: rgba(91, 128, 113, .24);
+      backdrop-filter: blur(14px); opacity: 0; transform: translateY(-8px); pointer-events: none;
+      transition: opacity 180ms ease, transform 180ms ease;
+    }
+    #morph-overlay.visible { opacity: 1; transform: translateY(0); }
+    #morph-overlay .kicker { color: #4d8174; font-size: 10px; font-weight: 800; letter-spacing: .10em; text-transform: uppercase; }
+    #morph-overlay strong { display: block; margin-top: 3px; font-size: 20px; letter-spacing: -.04em; }
+    #morph-overlay .copy { margin-top: 4px; color: #718078; font-size: 11px; line-height: 1.35; }
+    #morph-overlay .meta { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    #morph-overlay .meta span { padding: 4px 7px; border-radius: 999px; background: rgba(74, 125, 114, .10); color: #5f766d; font-size: 10px; }
+    @media (max-width: 640px) {
+      #morph-overlay { left: 12px; top: 12px; width: calc(100vw - 24px); padding: 10px 12px 9px; border-radius: 14px; }
+      #morph-overlay strong { font-size: 18px; }
+      #morph-overlay .copy { font-size: 11px; line-height: 1.3; }
+      #morph-overlay .meta { margin-top: 6px; }
+      #morph-overlay .meta span { padding: 3px 6px; }
+    }
     #preview-toolbar {
       position: fixed; left: 12px; right: 12px; bottom: 14px; z-index: 20;
       display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center;
       padding: 8px 10px; border-radius: 16px;
-      background: rgba(20, 20, 18, 0.78); backdrop-filter: blur(10px);
+      background: rgba(255, 252, 246, 0.90); border: 1px solid rgba(89, 119, 105, .18);
+      box-shadow: 0 12px 26px rgba(72,61,46,.12); backdrop-filter: blur(12px);
     }
-    #preview-toolbar .tag { color: #2fcfd8; font-size: 11px; font-weight: 700; margin-right: 4px; }
+    #preview-toolbar .tag { color: #4d8174; font-size: 11px; font-weight: 700; margin-right: 4px; }
     #preview-toolbar button {
       font-family: inherit; appearance: none;
-      border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.1);
-      color: #f8f7f4; border-radius: 10px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+      border: 1px solid rgba(89, 119, 105, .20); background: rgba(255,255,255,.58);
+      color: #3f5149; border-radius: 10px; padding: 5px 10px; font-size: 12px; cursor: pointer;
     }
   </style>
 </head>
@@ -72,6 +94,7 @@ function buildHtml(previewMode) {
   <div id="scene-root"></div>
   <div id="bifang-bubble"></div>
   <div id="world-toast"></div>
+  <div id="morph-overlay"><div class="kicker">BIFANG / FORM STUDY</div><strong id="morph-overlay-title"></strong><div class="copy" id="morph-overlay-copy"></div><div class="meta"><span id="morph-overlay-structure"></span><span id="morph-overlay-motion"></span><span id="morph-overlay-material"></span></div></div>
   ${previewMode ? "<script>window.__BIFANG_WORLD_PREVIEW__ = true;</script>" : ""}
   <script>${safeJs}</script>
 </body>
@@ -89,25 +112,30 @@ export const WORLD_SCENE_HTML: string = ${JSON.stringify(embeddedHtml)};
 fs.writeFileSync(path.join(outDir, "sceneHtml.generated.ts"), tsOut, "utf8");
 fs.writeFileSync(path.join(outDir, "preview.html"), previewHtml, "utf8");
 const morphologyVariants = [
-  ["fan", "羽膜", "水平展开", "待确认", "3 条评审 · 毕方正在收拢"],
-  ["crown", "花冠", "向上生长", "工作中", "Mac 构建运行中 · 18 分钟"],
-  ["nest", "巢穴", "向内包裹", "记忆", "今天的决定已保存"],
-  ["orbit", "轨道", "环绕脉冲", "设备在线", "iPhone / Mac 已同步"],
-  ["spine", "脊柱", "骨节延展", "进行中", "1 个上下文正在推进"],
-  ["river", "流带", "连续迁流", "待确认", "消息沿流带等待回应"],
-  ["constellation", "星簇", "节点成网", "记忆关联", "4 个节点已建立关系"],
-  ["tactile", "触台", "可触器件", "可执行", "整理 / 询问 / 送出 / 留存"],
-  ["book", "折页", "双面展开", "已留存", "第 28 页 · 原型决定"],
-  ["caravan", "迁徙", "队列同行", "同行中", "毕方携带 4 个上下文"],
-  ["cocoon", "茧房", "三片壳叶", "孵化中", "跨设备感知正在长出"],
-  ["archipelago", "群岛", "浮岛成群", "已连接", "5 个设备节点在场"],
+  ["fan", "羽膜", "横向翼展", "把身体拉成一张可折叠的翼面。", "平面 / 展开", "收拢 · 呼吸"],
+  ["crown", "花冠", "垂直生长", "让注意力沿着一根轴向上长出层次。", "轴向 / 层叠", "上扬 · 绽放"],
+  ["nest", "巢穴", "内向收拢", "用包裹感保护一个正在形成的核心。", "包裹 / 向心", "合拢 · 守护"],
+  ["orbit", "轨道", "环绕中心", "把变化变成围绕毕方运行的有序轨迹。", "环形 / 节律", "旋转 · 脉冲"],
+  ["spine", "脊柱", "轴向连接", "用一条连续骨架表达前后相连的过程。", "骨节 / 连续", "伸展 · 传导"],
+  ["river", "流带", "连续曲面", "让形体像一条柔软的带子，保持方向又允许转弯。", "曲面 / 流动", "漂移 · 回弹"],
+  ["constellation", "星簇", "点线网络", "用稀疏节点组成可以被重新连线的关系图。", "节点 / 连线", "闪烁 · 聚散"],
+  ["tactile", "触台", "多点交互", "把几个可触的动作压缩成一件小型器物。", "台面 / 组件", "按压 · 回应"],
+  ["book", "折页", "可展开结构", "像一本会留下折痕的立体册页，打开才看到下一层。", "折叠 / 层页", "翻开 · 留痕"],
+  ["caravan", "迁徙", "分段队列", "让形体由多个相互牵引的段落组成。", "队列 / 牵引", "跟随 · 停驻"],
+  ["cocoon", "茧房", "包裹保护", "先把变化藏进外壳，再从缝隙里露出回应。", "壳体 / 缝隙", "收缩 · 孵化"],
+  ["archipelago", "群岛", "离散节点", "把整体拆成彼此可感知的浮岛，保持距离也保持关系。", "岛屿 / 桥接", "漂浮 · 连接"],
 ];
-const galleryCards = morphologyVariants.map(([key, title, subtitle, status, context]) => `
-  <article class="card"><img alt="${title} 形态预览" src="morphology-${key}.png"><div class="label"><b>${title}</b><span>${subtitle}</span><a href="preview.html?morph=${key}" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>${status}</div><div class="context">${context}</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+const galleryCards = morphologyVariants.map(([key, title, subtitle, copy, structure, motion], index) => `
+  <article class="card" data-family="${structure.split(" /")[0]}">
+    <a class="card-link" href="preview.html?morph=${key}" aria-label="查看${title}形态">
+      <div class="media"><img alt="${title} 形态预览" src="morphology-${key}.png"><span class="index">${String(index + 1).padStart(2, "0")}</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>${title}</b><span>${subtitle}</span></div><p>${copy}</p><div class="meta"><span>${structure}</span><span>${motion}</span></div></div>
+    </a>
+  </article>
 `).join("");
-const galleryHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>毕方 · 形态方案对比</title><style>
-*{box-sizing:border-box}html,body{margin:0;background:#0d141a;color:#ecf3f1;font-family:ui-rounded,"PingFang SC",system-ui,sans-serif}body{padding:28px}.head{max-width:1260px;margin:0 auto 20px;display:flex;justify-content:space-between;align-items:end;gap:18px}.head h1{margin:0;font-size:29px;letter-spacing:-.05em}.head p{margin:7px 0 0;color:#8ea19c;font-size:13px}.hint{font-size:12px;color:#839691;white-space:nowrap}.grid{max-width:1260px;margin:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.card{position:relative;min-height:300px;border:1px solid rgba(173,211,199,.16);border-radius:18px;overflow:hidden;background:#162129;box-shadow:0 18px 34px rgba(0,0,0,.26);isolation:isolate}.card:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(6,12,16,.03) 35%,rgba(6,12,16,.80) 100%);pointer-events:none;z-index:1}.card img{display:block;width:100%;height:300px;object-fit:cover;filter:saturate(.92) contrast(1.04);opacity:.92}.label{position:absolute;left:12px;top:12px;z-index:3;display:flex;align-items:baseline;gap:7px;padding:7px 10px;border:1px solid rgba(255,255,255,.15);border-radius:999px;background:rgba(12,21,27,.82);box-shadow:0 5px 14px rgba(0,0,0,.18);backdrop-filter:blur(10px);font-size:12px}.label span{font-size:10px;color:#9eb0aa}.label a{font-size:10px;color:#8de1d0;text-decoration:none;margin-left:3px;font-weight:800}.card-ui{position:absolute;left:14px;right:14px;bottom:13px;z-index:3}.status{display:flex;align-items:center;gap:7px;font-size:11px;font-weight:800;color:#b9f1dd}.status i{width:7px;height:7px;border-radius:50%;background:#64e4ba;box-shadow:0 0 0 4px rgba(100,228,186,.12)}.context{margin-top:5px;font-size:12px;color:#f0f6f4;letter-spacing:-.01em}.context-tags{display:flex;gap:5px;margin-top:8px}.context-tags span{padding:3px 7px;border-radius:999px;background:rgba(255,255,255,.10);color:#9db1ab;font-size:9px}.card:nth-child(3n+2) .status{color:#b8d8ff}.card:nth-child(3n+2) .status i{background:#83b9ff;box-shadow:0 0 0 4px rgba(131,185,255,.12)}.card:nth-child(3n) .status{color:#f3d897}.card:nth-child(3n) .status i{background:#edc56d;box-shadow:0 0 0 4px rgba(237,197,109,.12)}@media(max-width:960px){body{padding:18px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:720px){body{padding:12px}.head{display:block}.hint{display:block;margin-top:8px;white-space:normal}.grid{grid-template-columns:1fr}.card,.card img{min-height:290px;height:290px}}
-</style></head><body><header class="head"><div><h1>毕方 · 形态方案对比</h1><p>十二个结构方向同时展示，点击单张可进入交互预览。</p></div><div class="hint">羽膜 / 花冠 / 巢穴 / 轨道 / 脊柱 / 流带 / 星簇 / 触台 / 折页 / 迁徙 / 茧房 / 群岛</div></header><main class="grid">${galleryCards}</main></body></html>`;
+const galleryHtml = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>毕方 · 形态探索</title><style>
+*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#f5f1e9;color:#2c3733;font-family:ui-rounded,"PingFang SC","Noto Sans CJK SC",system-ui,sans-serif}body{padding:22px 18px 46px;background:radial-gradient(circle at 84% -12%,#fffdf9 0 24%,transparent 52%),linear-gradient(152deg,#f5f1e9 0%,#eaf0eb 100%)}.shell{max-width:1180px;margin:auto}.head{display:flex;justify-content:space-between;align-items:flex-end;gap:26px;padding:2px 4px 20px}.eyebrow{display:flex;align-items:center;gap:8px;color:#4c7f73;font-size:10px;font-weight:800;letter-spacing:.14em;text-transform:uppercase}.eyebrow i{display:block;width:8px;height:8px;border-radius:50%;background:#d98262;box-shadow:0 0 0 5px rgba(217,130,98,.14)}h1{margin:9px 0 0;font-size:34px;letter-spacing:-.07em;line-height:1.05;color:#26342f}.lead{max-width:600px;margin:10px 0 0;color:#66756e;font-size:14px;line-height:1.6}.note{max-width:270px;padding:12px 14px;border:1px solid rgba(81,120,106,.20);border-radius:16px;background:rgba(255,253,249,.68);color:#6f8178;font-size:11px;line-height:1.65;box-shadow:0 8px 24px rgba(76,65,50,.05)}.note strong{color:#426c61}.bar{display:flex;align-items:center;gap:9px;margin:0 0 14px;padding:10px 12px;border:1px solid rgba(81,120,106,.18);border-radius:14px;background:rgba(255,253,249,.72);color:#61736b;font-size:11px}.bar .dot{width:7px;height:7px;border-radius:50%;background:#d98262;box-shadow:0 0 0 4px rgba(217,130,98,.12)}.bar strong{color:#446c61}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}.card{position:relative;overflow:hidden;border:1px solid rgba(81,120,106,.22);border-radius:20px;background:rgba(255,253,249,.82);box-shadow:0 12px 28px rgba(67,59,47,.10);transition:transform 170ms ease,box-shadow 170ms ease}.card:hover{transform:translateY(-3px);box-shadow:0 17px 34px rgba(67,59,47,.16)}.card-link{display:block;color:inherit;text-decoration:none}.media{position:relative;aspect-ratio:1.46;overflow:hidden;background:#0d1724}.media:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(11,19,30,.04) 48%,rgba(13,22,32,.42) 100%);pointer-events:none}.media img{display:block;width:100%;height:100%;object-fit:cover;filter:saturate(.95) contrast(1.03)}.index{position:absolute;left:12px;top:11px;z-index:2;padding:4px 7px;border:1px solid rgba(255,255,255,.58);border-radius:999px;background:rgba(12,21,31,.42);color:#f8f3e7;font-size:10px;letter-spacing:.08em}.open{position:absolute;right:12px;bottom:10px;z-index:2;padding:5px 8px;border:1px solid rgba(255,255,255,.38);border-radius:999px;background:rgba(12,21,31,.46);color:#fffaf1;font-size:10px}.copy{padding:13px 14px 14px}.name{display:flex;align-items:baseline;gap:8px}.name b{font-size:17px;letter-spacing:-.04em;color:#2d3b35}.name span{font-size:11px;color:#789087}.copy p{min-height:38px;margin:7px 0 11px;color:#61716a;font-size:12px;line-height:1.55}.meta{display:flex;gap:6px;flex-wrap:wrap}.meta span{padding:4px 7px;border-radius:999px;background:#edf3ee;color:#57766b;font-size:10px}.foot{margin-top:20px;color:#7b8a82;font-size:11px;text-align:center}.foot b{color:#4b7669;font-weight:700}@media(max-width:960px){body{padding:17px 14px 36px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.note{max-width:240px}}@media(max-width:640px){body{padding:13px 11px 28px}.head{display:block;padding:2px 3px 15px}.head h1{font-size:28px}.note{max-width:none;margin-top:13px}.lead{font-size:13px}.bar{font-size:10px}.grid{grid-template-columns:1fr;gap:12px}.media{aspect-ratio:1.58}.copy p{min-height:0}.foot{margin-top:15px}}
+</style></head><body><div class="shell"><header class="head"><div><div class="eyebrow"><i></i>BIFANG / FORM EXPLORATION</div><h1>毕方 · 形态探索</h1><p class="lead">这是一个只看“形态”的选择页。每张卡都是独立方向，不绑定箱庭房间，也不预设产品功能。先比较轮廓、节奏和动作，再决定哪些值得继续。</p></div><div class="note"><strong>仅供探索</strong><br>这里保留毕方的生命感作为比例参照，周围结构全部可以被替换、拆分或放弃。</div></header><div class="bar"><span class="dot"></span><span><strong>12 个独立方向</strong> 点击卡片进入动态原型，拖动查看空间结构。</span></div><main class="grid">${galleryCards}</main><div class="foot">形态资产会继续沉淀。最终只保留你认可的方向。</div></div></body></html>`;
 fs.writeFileSync(path.join(outDir, "morphology-gallery.html"), galleryHtml, "utf8");
 
 console.log(
