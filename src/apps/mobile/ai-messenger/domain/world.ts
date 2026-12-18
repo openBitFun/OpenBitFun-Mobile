@@ -108,6 +108,9 @@ export type AppToWorldMessage =
   | { type: "sync_snapshot"; snapshot: WorldSnapshot }
   | { type: "set_room"; room: RoomId }
   | { type: "set_stage_framing"; visibleRatio: number }
+  | { type: "set_field_mode"; enabled: boolean }
+  | { type: "set_morph_mode"; enabled: boolean }
+  | { type: "set_morph_variant"; variant: "fan" | "crown" | "nest" | "orbit" | "spine" | "river" | "constellation" | "tactile" | "book" | "caravan" | "cocoon" | "archipelago" }
   | { type: "trigger_pet"; speech?: string }
   | { type: "trigger_celebrate"; speech?: string }
   | { type: "set_paused"; paused: boolean };
