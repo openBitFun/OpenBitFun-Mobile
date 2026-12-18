@@ -1,6 +1,8 @@
 # Bifang World Prototype (Full-Screen World-Native Unified UI)
 
 [毕方世界美术资源与复用指南](../../ai-messenger/assets/world-art/README.md) 收录角色、家具和场景的程序化源文件索引、动作参考帧及 iPhone 17 模拟器转场预览。
+[十种第一性世界原型实验室](../../ai-messenger/world/prototype-lab.html) · [十种方向说明](BIFANG_WORLD_10_PROTOTYPES.md)
+
 
 Branch: `wgq/bifang-world-prototype` (worktree prototype; `main` remains untouched).
 
