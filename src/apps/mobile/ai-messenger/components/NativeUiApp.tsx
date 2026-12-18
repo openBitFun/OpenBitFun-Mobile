@@ -365,6 +365,15 @@ function PageContent(p: AppProps) {
   const data = computed(() => page() ? nativeUiState(page()!, stateJson()) : null);
   const saving = signal(false), error = signal("");
   let ready = false;
+  // The verification host mounts this view in a transparent, non-interactive
+  // overlay. Some HarmonyOS WebView/native layout paths do not emit onLayout
+  // for that kind of subtree, so use the validated page/state as the primary
+  // readiness signal and keep the layout callback as a visual-layout fallback.
+  effect(() => {
+    if (!page() || !data() || ready) return;
+    ready = true;
+    queueMicrotask(() => p.onReady?.());
+  });
   const perform = async (action: NativeUiAction): Promise<boolean> => {
     const spec = page(), current = data();
     if (!spec || !current || saving() || !p.onSave) return false;

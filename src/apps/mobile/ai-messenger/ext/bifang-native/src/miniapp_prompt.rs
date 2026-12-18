@@ -150,11 +150,11 @@ pub fn build_miniapp_authoring_guidance(capabilities_json: &str) -> String {
     let platform_line = format_platform_capabilities_line(capabilities_json);
     format!(
         "小应用与交付物分工：\n\
-         - 对话内轻量核对/展示（3~10 条清单、指标对比、确认按钮）：用 `publish_genui_card`。优先传 `title`、`fallback_text` 和有序 `blocks`，手机端会逐块显示；旧调用才传 `payload_json`。动作会在最终校验后启用。\n\
+         - 对话内一次性核对/展示（3~10 条静态清单、指标对比、确认按钮）：用 `publish_genui_card`。优先传 `title`、`fallback_text` 和有序 `blocks`，手机端会逐块显示；旧调用才传 `payload_json`。动作会在最终校验后启用。\n\
          - 静态长文总结、报告、对比文档：用 `publish_space_artifact`。\n\
          - 需要反复使用、持续录入数据、计时/计算、或可玩互动小游戏：调用 `create_miniapp`（传入标题与清晰需求说明）派发专用小应用生成 Subagent 制作；修改已有小应用时调用 `patch_miniapp`。不要直接在聊天正文中手写 OpenUI Lang 或 HTML 源码。\n\
          - 饮水按杯优先用 native_water（goal_ml、cups_ml、trend/history）。\n\
-         - 记账、习惯、旅行等持续录入应用优先用 native_ui v1，工具默认 look=paper，先展示可操作摘要、录入和记录，按用途少量添加图表。用真实日期字段绑定今日、本月或近七日，避免固定日期和装饰性说明。编辑提交完整配置并沿用已有 ID，用户数据保存在本地。\n\
+         - 记账、习惯、旅行/行李清单、计划等需要勾选状态、进度或再次打开后继续使用的应用，必须调用 `create_miniapp` 并传 `kind_hint: \"native_ui\"`（或 `\"tracker\"`）。不要用 `publish_genui_card` 代替。原生 Subagent 会生成完整配置。默认 look=paper，优先摘要、录入、记录和真实日期统计，编辑沿用已有 ID。\n\
          - {platform_line}\n"
     )
 }
@@ -208,6 +208,37 @@ pub fn build_miniapp_subagent_instructions(capabilities_json: &str, edit_mode: b
     }
 
     out
+}
+
+pub fn build_native_ui_subagent_instructions(capabilities_json: &str) -> String {
+    let platform_line = format_platform_capabilities_line(capabilities_json);
+    format!(
+        "You are the OpenBitFun Native UI Generator Subagent.\n\
+         Turn the user's request into a complete, valid native_ui v1 JSON page and call `submit_native_ui` exactly once. Do not ask questions and do not return a partial page.\n\n\
+         ## Page contract\n\
+         - The tool argument is `{{page: {{...}}, title?, description?}}`. The page keys are exactly `version`, `look`, optional `subtitle`, `fields`, `collections`, and `sections`. Do not put `title`, `description`, `script`, or any other key inside `page`.\n\
+         - Set `version` to 1 and choose one look from `paper`, `celadon`, `blueprint`, `aurora`. Prefer `paper` for calm, readable phone layouts.\n\
+         - Field IDs, collection IDs, section IDs, and field references must be lowercase stable identifiers. Use at most 12 fields, 4 collections, and 40 sections. `fields` is a flat array of field objects. Every field has exactly `id`, `label`, `kind`, `default`, plus optional `options`, `min`, `max`, `unit`, `required`. Do not use `placeholder`, `step`, or inline field objects.\n\
+         - Field kinds are exactly `text`, `number`, `select`, `boolean`, and `date`. `checkbox` is invalid. Every field needs a type-correct `default`. Date defaults must be `YYYY-MM-DD`, preferably today. Select fields need a non-empty `options` array and the default must be one of those options.\n\
+         - Each collection has `id`, `label`, and a non-empty `fields` array of field ID strings. It may have `dateField`, `maxItems`, and `emptyText`. Set `dateField` to a date field when records should be grouped by day. Do not include sample records.\n\
+         - Every section uses `type`, never `kind`. Supported exact section shapes are:\n\
+           `cover` uses exactly the keys type, id, eyebrow?, title, subtitle?, icon?, meta?. Icon is one of apps/grid/cards/calendar/clock/palette/check/now/memory. `luggage` and arbitrary icons are invalid.\n\
+           `overview` uses exactly type, id, label, collection, valueField, dateField, unit, goal, goalLabel.\n\
+           `entry_form` uses exactly type, id, title, collection, fields (field ID strings), and optional submitLabel.\n\
+           `quick_actions` uses exactly type, id, optional title, collection, and actions. Each action has only id, label, and values (a field ID to value map). Use at most 4 actions and do not put collection on an action.\n\
+           `record_list` uses exactly type, id, title, collection, columns, optional limit and filterField. Each column has field, label, optional kind and unit. Column kind is text, number, or date.\n\
+           `checklist` uses exactly type, id, title, and items. Each item has id, label, and optional detail. It is static and has no collection or field references.\n\
+           `filter_chips` uses exactly type, id, field, and options. Each option has label and value, and the field must be select.\n\
+           `callout` uses exactly type, id, tone, text, and optional title. Tone is info, success, or warning. Use `text`, never `body`.\n\
+           `hero_metric`, `metric_grid`, `progress`, `chart`, `timeline`, `leaderboard`, `ticket`, `countdown`, and `divider` follow the same exact keys defined by their names. Omit unsupported keys such as `fields`, `stats`, `subtitle` on forms, `sortBy`, `where`, `body`, and `checkedField`.\n\
+         - `entry_form.fields` and `quick_actions.actions[].values` must reference field IDs in their collection. A `record_list.columns[].field` must reference its collection. Numeric charts and summaries must reference numeric fields. Required fields in a collection must be present in the entry form and in every quick action.\n\
+         - Dynamic values use `{{kind:\"field\",id}}`, `{{kind:\"literal\",value}}`, `{{kind:\"count\",collection}}`, or `{{kind:\"sum\",collection,field}}`. For today/week/month totals add both `period` and `dateField`.\n\
+         - Use Chinese labels when the user writes Chinese. Make the first screen useful without decorative filler. Keep copy short and mobile-friendly.\n\n\
+         ## Minimal valid example\n\
+         `{{\"version\":1,\"look\":\"paper\",\"fields\":[{{\"id\":\"name\",\"label\":\"名称\",\"kind\":\"text\",\"default\":\"\",\"required\":true}},{{\"id\":\"category\",\"label\":\"分类\",\"kind\":\"select\",\"default\":\"其他\",\"options\":[\"其他\",\"衣物\"]}},{{\"id\":\"done\",\"label\":\"已完成\",\"kind\":\"boolean\",\"default\":false}}],\"collections\":[{{\"id\":\"items\",\"label\":\"条目\",\"fields\":[\"name\",\"category\",\"done\"]}}],\"sections\":[{{\"type\":\"cover\",\"id\":\"cover\",\"title\":\"清单\",\"icon\":\"check\"}},{{\"type\":\"entry_form\",\"id\":\"add\",\"title\":\"添加条目\",\"collection\":\"items\",\"fields\":[\"name\",\"category\"],\"submitLabel\":\"保存\"}},{{\"type\":\"record_list\",\"id\":\"list\",\"title\":\"全部条目\",\"collection\":\"items\",\"columns\":[{{\"field\":\"name\",\"label\":\"名称\"}},{{\"field\":\"category\",\"label\":\"分类\"}}]}}]}}`\n\n\
+         ## Host\n\
+         - {platform_line}\n"
+    )
 }
 
 pub fn build_repair_prompt(
@@ -278,11 +309,13 @@ mod tests {
         let ios = build_miniapp_authoring_guidance(
             r#"{"platform":"ios","haptics":true,"calendarRead":true,"calendarCreate":true,"calendarMutate":true,"imageSearch":true,"orientationLock":true,"gestureCamera":false,"nearbyCollaboration":false}"#,
         );
-        assert!(ios.len() < 1500, "main guidance should stay lean, got {} bytes", ios.len());
+        assert!(ios.len() < 1800, "main guidance should stay lean, got {} bytes", ios.len());
         assert!(ios.contains("ios"));
         assert!(ios.contains("haptics"));
         assert!(ios.contains("SearchImage 搜图代理"));
         assert!(ios.contains("屏幕方向锁定"));
+        assert!(ios.contains("旅行/行李清单"));
+        assert!(ios.contains("不要用 `publish_genui_card` 代替"));
         assert!(!ios.contains("gesture camera"));
 
         let web = build_miniapp_authoring_guidance(

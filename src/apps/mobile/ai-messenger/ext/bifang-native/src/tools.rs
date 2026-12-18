@@ -327,7 +327,7 @@ struct CreateMiniAppArgs {
     description: Option<String>,
     /// Clear functional requirements, key interactions, and desired data fields for the MiniApp generator subagent.
     requirements: String,
-    /// Optional hint for app shape: "tracker" | "planner" | "game" | "tool" | "learning".
+    /// Optional hint for app shape: "native_ui" | "tracker" | "planner" | "habit" | "game" | "tool" | "learning".
     #[serde(default)]
     kind_hint: Option<String>,
 }
@@ -877,7 +877,7 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
     let env_genui = env.clone();
     let publish_genui_card = Tool::new(
         "publish_genui_card",
-        "Render a structured GenUI card inline in the conversation using allowlisted components. Prefer the streaming form with title, fallback_text, and blocks as an ordered array. The client progressively previews each complete block, then enables actions after final validation. Legacy payload_json remains supported. Never provide executable code; max 16 KiB.",
+        "Render a one-shot, non-persistent GenUI card inline in the conversation using allowlisted components. Use this only for a lightweight answer that does not need to be reopened or keep user data. For travel or shopping lists, trackers, habits, plans, budgets, progress, or any repeated checklist, call create_miniapp with kind_hint native_ui instead. Prefer the streaming form with title, fallback_text, and blocks as an ordered array. The client progressively previews each complete block, then enables actions after final validation. Legacy payload_json remains supported. Never provide executable code; max 16 KiB.",
         move |args: PublishGenUiCardArgs, ctx: ToolContext| {
             let env = env_genui.clone();
             async move {
@@ -916,7 +916,7 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
     let env_create_app = env.clone();
     let create_miniapp = Tool::new(
         "create_miniapp",
-        "Dispatch the specialized MiniApp generator subagent to create an interactive personal mini app or playable HtmlView mini game. Use for trackers, calculators, planners, utilities, or games.",
+        "Dispatch the specialized MiniApp generator subagent to create an interactive personal mini app or playable HtmlView mini game. Use this for travel or shopping lists, trackers, habits, plans, budgets, progress, repeated checklists, calculators, planners, utilities, or games. For data apps, pass kind_hint native_ui or tracker. Do not replace a reusable app with publish_genui_card.",
         move |args: CreateMiniAppArgs, ctx: ToolContext| {
             let env = env_create_app.clone();
             async move {
@@ -926,6 +926,21 @@ pub fn build_bifang_tools(env: ToolEnv, conversation_id: &str) -> Result<Vec<Too
                     env.miniapp_subagent.stage_native_ui(&conversation_id, None, &args.title, page)?
                 } else if let Some(options) = args.native_water {
                     env.miniapp_subagent.stage_water(&conversation_id, None, &args.title, options)?
+                } else if crate::miniapp_subagent::should_generate_native_ui(
+                    &args.title,
+                    &args.requirements,
+                    args.kind_hint.as_deref(),
+                ) {
+                    env.miniapp_subagent
+                        .create_native_ui_via_subagent(
+                            conversation_id,
+                            args.title,
+                            args.description,
+                            args.requirements,
+                            ctx.cancellation.clone(),
+                            &|msg| ctx.report_progress(msg),
+                        )
+                        .await?
                 } else {
                     env
                         .miniapp_subagent
