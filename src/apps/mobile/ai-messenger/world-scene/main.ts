@@ -1357,6 +1357,75 @@ function initDiorama() {
   const MORPH_WAYPOINTS = morphology.waypoints;
   let morphologyVariant: MorphologyVariant = "fan";
 
+  // Standalone scene studies. These are deliberately separate from the room
+  // roots so a shape can be judged inside a complete spatial composition.
+  type MorphSceneId = "wind-platform" | "root-canopy" | "nest-cave" | "river-crossing" | "star-archipelago";
+  const morphSceneRoot = new THREE.Group();
+  morphSceneRoot.name = "bifang-morphology-scene-root";
+  morphSceneRoot.visible = false;
+  scene.add(morphSceneRoot);
+  const morphSceneGroups: Record<MorphSceneId, THREE.Group> = {
+    "wind-platform": new THREE.Group(),
+    "root-canopy": new THREE.Group(),
+    "nest-cave": new THREE.Group(),
+    "river-crossing": new THREE.Group(),
+    "star-archipelago": new THREE.Group(),
+  };
+  Object.entries(morphSceneGroups).forEach(([id, group]) => { group.name = `bifang-scene-${id}`; group.visible = false; morphSceneRoot.add(group); });
+  const sceneWood = new THREE.MeshStandardMaterial({ color: 0x8f6e50, roughness: 0.82 });
+  const sceneWind = new THREE.MeshStandardMaterial({ color: 0x70a9a0, roughness: 0.68, transparent: true, opacity: 0.86 });
+  const sceneRootMat = new THREE.MeshStandardMaterial({ color: 0x557b68, roughness: 0.86 });
+  const sceneWarm = new THREE.MeshStandardMaterial({ color: 0x8d624d, roughness: 0.93 });
+  const sceneWater = new THREE.MeshStandardMaterial({ color: 0x4c98a4, roughness: 0.42, metalness: 0.08, transparent: true, opacity: 0.88 });
+  const scenePaper = new THREE.MeshStandardMaterial({ color: 0xd8b68d, roughness: 0.84 });
+  const sceneStar = new THREE.MeshBasicMaterial({ color: 0xf6df9d });
+  const sceneLine = new THREE.MeshBasicMaterial({ color: 0xd9bd7e, transparent: true, opacity: 0.72 });
+  const sceneDark = new THREE.MeshStandardMaterial({ color: 0x18263a, roughness: 0.72 });
+  function sceneTube(group: THREE.Group, points: THREE.Vector3[], radius: number, material: THREE.Material) {
+    group.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 32, radius, 8, false), material));
+  }
+  // 01 Wind platform
+  const wind = morphSceneGroups["wind-platform"];
+  const windDeck = new THREE.Mesh(new THREE.CylinderGeometry(2.48, 2.66, 0.16, 48), sceneWood);
+  windDeck.scale.z = 0.72; windDeck.position.y = -0.08; wind.add(windDeck);
+  for (let i = 0; i < 4; i++) {
+    const vane = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.025, 2.35), sceneWind);
+    vane.rotation.y = Math.PI / 4 + i * Math.PI / 2; vane.position.y = 0.02; wind.add(vane);
+    const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.52), new THREE.MeshStandardMaterial({ color: [0xd88968, 0x7d9eb1, 0xd3b66f, 0x8a79a8][i], side: THREE.DoubleSide, roughness: 0.74 }));
+    flag.position.set(Math.sin(vane.rotation.y) * 2.25, 0.58, Math.cos(vane.rotation.y) * 1.48); flag.rotation.y = vane.rotation.y; wind.add(flag); registerInteractive(flag, (["corkboard","workbench","bookshelf","radio"] as const)[i]);
+  }
+  sceneTube(wind, [new THREE.Vector3(-2.9,0.04,-1.1), new THREE.Vector3(-1.55,0.20,-1.32), new THREE.Vector3(-0.2,0.08,-1.05), new THREE.Vector3(1.35,0.18,-1.30), new THREE.Vector3(2.9,0.04,-1.08)], 0.035, sceneLine);
+  // 02 Root canopy
+  const roots = morphSceneGroups["root-canopy"];
+  for (const side of [-1, 1]) {
+    sceneTube(roots, [new THREE.Vector3(side * 2.65,0,-1.15), new THREE.Vector3(side * 2.05,0.95,-0.96), new THREE.Vector3(side * 1.42,1.65,-0.88), new THREE.Vector3(side * 0.82,2.05,-0.84)], 0.13, sceneRootMat);
+    sceneTube(roots, [new THREE.Vector3(side * 2.45,0,-0.34), new THREE.Vector3(side * 1.76,0.62,0.02), new THREE.Vector3(side * 1.18,1.38,0.12)], 0.075, sceneRootMat);
+  }
+  const puddle = new THREE.Mesh(new THREE.CircleGeometry(1.14, 32), sceneWater); puddle.rotation.x = -Math.PI / 2; puddle.position.set(0,0.006,-1.25); roots.add(puddle);
+  for (let i = 0; i < 7; i++) { const seed = new THREE.Mesh(new THREE.SphereGeometry(0.09 + (i%2)*0.03, 10, 8), sceneStar); seed.position.set(-1.7 + i*0.56, 0.08 + (i%3)*0.22, -0.82 - (i%2)*0.14); roots.add(seed); registerInteractive(seed, i % 2 ? "workbench" : "bookshelf"); }
+  // 03 Nest cave
+  const cave = morphSceneGroups["nest-cave"];
+  const caveFloor = new THREE.Mesh(new THREE.CircleGeometry(2.12, 40), sceneWarm); caveFloor.rotation.x = -Math.PI/2; caveFloor.position.y = -0.04; cave.add(caveFloor);
+  for (let i = 0; i < 3; i++) { const ring = new THREE.Mesh(new THREE.TorusGeometry(1.38 + i*0.34, 0.11 - i*0.018, 10, 48), sceneWarm); ring.rotation.x = Math.PI/2; ring.position.set(0,0.16 + i*0.11,-0.58 - i*0.06); ring.scale.z = 0.72; cave.add(ring); }
+  const caveMouth = new THREE.Mesh(new THREE.TorusGeometry(1.48,0.12,12,48,Math.PI), new THREE.MeshStandardMaterial({ color:0x4f6570, roughness:0.9 })); caveMouth.position.set(0,0.86,-1.62); cave.add(caveMouth);
+  const caveWallMat = new THREE.MeshStandardMaterial({ color: 0x354957, roughness: 0.94 });
+  for (const x of [-1.42, 1.42]) { const wall = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.48, 0.42), caveWallMat); wall.position.set(x,0.64,-1.62); wall.rotation.z = x < 0 ? -0.10 : 0.10; cave.add(wall); }
+  for (let i=0;i<3;i++){ const stone=new THREE.Mesh(new THREE.IcosahedronGeometry(0.22,1), new THREE.MeshStandardMaterial({color:[0xd6a36f,0x809ea1,0xa87986][i],roughness:0.72})); stone.scale.set(1.2,0.55,0.85); stone.position.set(-0.72+i*0.72,0.14,-1.02); cave.add(stone); registerInteractive(stone, (["corkboard","workbench","radio"] as const)[i]); }
+  // 04 River crossing
+  const river = morphSceneGroups["river-crossing"];
+  sceneTube(river, [new THREE.Vector3(-3.0,0.03,-1.12),new THREE.Vector3(-1.8,0.10,-0.76),new THREE.Vector3(-0.72,0.04,-1.12),new THREE.Vector3(0.55,0.12,-0.72),new THREE.Vector3(2.95,0.03,-1.12)], 0.34, sceneWater);
+  for (let i=0;i<5;i++){ const stone=new THREE.Mesh(new THREE.BoxGeometry(0.62,0.14,0.46), sceneDark); stone.position.set(-1.5+i*0.76,0.22,-0.25 + (i%2)*0.16); stone.rotation.y=(i%2?0.12:-0.14); river.add(stone); }
+  for (let i=0;i<3;i++){ const page=new THREE.Mesh(new THREE.BoxGeometry(0.78,0.06,1.05), scenePaper); page.position.set(-1.2+i*1.2,0.18,0.72); page.rotation.y=(i-1)*0.18; page.rotation.z=(i-1)*0.08; river.add(page); registerInteractive(page, (["corkboard","bookshelf","workbench"] as const)[i]); }
+  // 05 Star archipelago
+  const stars = morphSceneGroups["star-archipelago"];
+  const islands = [[-2.2,0.28,-0.72],[-1.1,0.42,0.70],[0.12,0.26,-0.54],[1.25,0.48,0.58],[2.28,0.30,-0.48]] as const;
+  islands.forEach(([x,y,z],i)=>{ const island=new THREE.Mesh(new THREE.IcosahedronGeometry(0.55-(i%2)*0.07,1), sceneDark); island.scale.set(1.3,0.34,0.82); island.position.set(x,y,z); stars.add(island); const beacon=new THREE.Mesh(new THREE.SphereGeometry(0.08,10,8),sceneStar); beacon.position.set(x,y+0.31,z); stars.add(beacon); registerInteractive(beacon, (["radio","bookshelf","workbench","corkboard","radio"] as const)[i]); });
+  for (let i=0;i<islands.length-1;i++){ const a=new THREE.Vector3(islands[i][0],0.46,islands[i][2]); const b=new THREE.Vector3(islands[i+1][0],0.46,islands[i+1][2]); stars.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(a,b),12,0.018,5,false),sceneLine)); }
+  const starOrbit=new THREE.Mesh(new THREE.TorusGeometry(2.18,0.025,8,64,Math.PI*1.48),sceneLine); starOrbit.rotation.x=Math.PI/2; starOrbit.rotation.z=0.26; starOrbit.position.y=0.72; stars.add(starOrbit);
+  let morphSceneId: MorphSceneId = "wind-platform";
+  function setMorphScene(id: MorphSceneId) { morphSceneId = id; Object.values(morphSceneGroups).forEach(group => { group.visible = false; }); morphSceneGroups[id].visible = true; applyMorphSceneAtmosphere(id); }
+  setMorphScene(morphSceneId);
+
   // Garden Fireflies / Pollen Motes
   const fireflyCount = 26;
   const ffGeo = new THREE.BufferGeometry();
@@ -1802,6 +1871,19 @@ function initDiorama() {
     scene.environmentIntensity = 0.32;
   }
 
+  function applyMorphSceneAtmosphere(id: MorphSceneId) {
+    const colors: Record<MorphSceneId, number> = {
+      "wind-platform": 0x1b2835,
+      "root-canopy": 0x142b2b,
+      "nest-cave": 0x30232b,
+      "river-crossing": 0x142d3d,
+      "star-archipelago": 0x080f22,
+    };
+    const color = colors[id];
+    renderer.setClearColor(color, 1);
+    scene.background = new THREE.Color(color);
+  }
+
   function handleMessage(raw: string) {
     let msg: AppToWorldMessage;
     try {
@@ -1814,6 +1896,7 @@ function initDiorama() {
         fieldMode = Boolean((msg as AppToWorldMessage & { enabled?: boolean }).enabled);
         morphMode = false;
         applyMorphAtmosphere(false);
+        morphSceneRoot.visible = false;
         fieldRoot.visible = fieldMode;
         membraneRoot.visible = false;
         cabinRoot.visible = !fieldMode;
@@ -1831,6 +1914,7 @@ function initDiorama() {
       case "set_morph_mode": {
         morphMode = Boolean((msg as AppToWorldMessage & { enabled?: boolean }).enabled);
         fieldMode = false;
+        morphSceneRoot.visible = morphMode;
         morphology.setVariant(morphologyVariant);
         membraneRoot.visible = morphMode;
         fieldRoot.visible = false;
@@ -1855,6 +1939,14 @@ function initDiorama() {
           morphology.setVariant(requested);
           membraneRoot.visible = morphMode;
           showToast(`形态方案：${{ fan: "羽膜", crown: "花冠", nest: "巢穴", orbit: "轨道", spine: "脊柱", river: "流带", constellation: "星簇", tactile: "触台", book: "折页", caravan: "迁徙", cocoon: "茧房", archipelago: "群岛" }[requested]}`);
+        }
+        break;
+      }
+      case "set_morph_scene": {
+        const requested = (msg as AppToWorldMessage & { scene?: MorphSceneId }).scene;
+        if (requested && requested in morphSceneGroups) {
+          setMorphScene(requested);
+          morphSceneRoot.visible = morphMode;
         }
         break;
       }
@@ -2345,6 +2437,16 @@ function initDiorama() {
 
     if (fieldMode || morphMode || Math.abs(currentRoomX - ROOM_X.studio) < 9) updateMonitorCanvas(now);
     morphology.update(nowSec, dt, morphMode);
+    if (morphMode) {
+      const windGroup = morphSceneGroups["wind-platform"];
+      windGroup.rotation.y = Math.sin(nowSec * 0.22) * 0.018;
+      windGroup.position.y = Math.sin(nowSec * 0.72) * 0.018;
+      morphSceneGroups["root-canopy"].rotation.y = Math.sin(nowSec * 0.16) * 0.012;
+      morphSceneGroups["nest-cave"].scale.setScalar(1 + Math.sin(nowSec * 0.78) * 0.008);
+      morphSceneGroups["river-crossing"].position.z = Math.sin(nowSec * 0.46) * 0.026;
+      morphSceneGroups["star-archipelago"].rotation.y = Math.sin(nowSec * 0.18) * 0.024;
+      morphSceneGroups["star-archipelago"].position.y = Math.sin(nowSec * 0.42) * 0.016;
+    }
     updateBifangFSM(dt, nowSec);
     renderer.render(scene, camera);
     reportPins();
@@ -2412,17 +2514,20 @@ function initStandalonePreviewToolbar(
   `;
   document.body.appendChild(bar);
   const previewQuery = new URLSearchParams(window.location.search);
-  const morphologyOnly = previewQuery.has("morph") || previewQuery.has("form");
+  const sceneOnly = previewQuery.has("scene");
+  const morphologyOnly = previewQuery.has("morph") || previewQuery.has("form") || sceneOnly;
   if (morphologyOnly) {
     // The form study is intentionally a separate decision surface. Keep this
     // route focused on comparing silhouettes instead of exposing the product
     // room controls that belong to the main world preview.
     bar.innerHTML = `
-      <span class="tag">形态探索</span>
-      <a href="morphology-gallery.html" style="color:#3f5149;text-decoration:none;border:1px solid rgba(89,119,105,.20);background:rgba(255,255,255,.58);border-radius:10px;padding:5px 10px;font-size:12px">返回画廊</a>
+      <span class="tag">${sceneOnly ? "场景探索" : "形态探索"}</span>
+      <a href="${sceneOnly ? "scene-index.html" : "morphology-gallery.html"}" style="color:#3f5149;text-decoration:none;border:1px solid rgba(89,119,105,.20);background:rgba(255,255,255,.58);border-radius:10px;padding:5px 10px;font-size:12px">${sceneOnly ? "返回场景索引" : "返回画廊"}</a>
+      ${sceneOnly ? `<button data-scene="wind-platform">风膜台</button><button data-scene="root-canopy">根冠林</button><button data-scene="nest-cave">巢光洞</button><button data-scene="river-crossing">溪页渡口</button><button data-scene="star-archipelago">星岛回廊</button>` : ""}
       <button data-act="close">回到初始</button>
       <button data-act="cheer">触发呼吸</button>
     `;
+    if (sceneOnly) document.querySelector<HTMLElement>("#morph-overlay .kicker")?.replaceChildren("BIFANG / SCENE STUDY");
   }
   const morphInfo: Record<string, { title: string; copy: string; status: string }> = {
     fan: { title: "羽膜", copy: "四片柔性膜从核心向四向展开，先看它的低重心轮廓。", status: "基线 · 膜面 / 4 片" },
@@ -2438,18 +2543,48 @@ function initStandalonePreviewToolbar(
     cocoon: { title: "茧房", copy: "三片半透明壳叶围住中心，开口伴随呼吸缓慢撑开。", status: "保护 · 壳叶 / 3 片" },
     archipelago: { title: "群岛", copy: "多个浮岛保持间距又互相牵引，连接线可以断开再重连。", status: "分散 · 浮岛 / 5 座" },
   };
+  const sceneTitles: Record<string, string> = {
+    "wind-platform": "风膜台", "root-canopy": "根冠林", "nest-cave": "巢光洞", "river-crossing": "溪页渡口", "star-archipelago": "星岛回廊",
+  };
+  const sceneInfo: Record<string, { copy: string; structure: string; motion: string; material: string }> = {
+    "wind-platform": { copy: "悬空木台承住风道和风旗，四片膜面先成为空间里的受力器官。", structure: "环境 · 风道 / 4 条", motion: "动作 · 迎风 / 收拢", material: "材质 · 木台 / 薄膜" },
+    "root-canopy": { copy: "根系穹顶从地面向上生长，花冠和脊柱第一次有了尺度关系。", structure: "环境 · 根系 / 穹顶", motion: "动作 · 抬头 / 跟随", material: "材质 · 根木 / 水洼" },
+    "nest-cave": { copy: "洞口的冷光切进温暖巢室，巢环和壳叶围住一个可以探出的中心。", structure: "环境 · 巢环 / 洞口", motion: "动作 · 包裹 / 探出", material: "材质 · 土质 / 苔藓" },
+    "river-crossing": { copy: "浅溪穿过石板和厚纸页，流带、折页与迁徙共享一条可以走过的路径。", structure: "环境 · 溪流 / 石板", motion: "动作 · 流动 / 停驻", material: "材质 · 水面 / 厚纸" },
+    "star-archipelago": { copy: "五座浮岛围绕中央空洞分布，桥线只在靠近时把关系拉出来。", structure: "环境 · 浮岛 / 桥线", motion: "动作 · 漂移 / 连结", material: "材质 · 暗石 / 星光" },
+  };
   if (previewQuery.has("gallery")) {
-    bar.style.display = "none";
+        // A standalone form stays clean. A scene study keeps the small rail so
+        // the user can move between complete spaces without returning to cards.
+        bar.style.display = sceneOnly ? "flex" : "none";
     document.getElementById("world-toast")?.style.setProperty("display", "none");
     document.getElementById("bifang-bubble")?.style.setProperty("display", "none");
     // Static gallery cells should show the functional stage at a useful scale.
     dispatch(JSON.stringify({ type: "set_stage_framing", visibleRatio: 0.82 }));
   }
+  if (sceneOnly) {
+    document.getElementById("world-toast")?.style.setProperty("display", "none");
+    document.getElementById("bifang-bubble")?.style.setProperty("display", "none");
+    // A complete spatial study needs more of the ground and foreground in view
+    // than the close morphology plate. Keep the subject below the title panel.
+    dispatch(JSON.stringify({ type: "set_stage_framing", visibleRatio: 0.74 }));
+  }
   if (previewQuery.has("field")) {
     dispatch(JSON.stringify({ type: "set_field_mode", enabled: true }));
-  } else if (previewQuery.has("form") || previewQuery.has("morph")) {
+  } else if (previewQuery.has("form") || previewQuery.has("morph") || sceneOnly) {
     dispatch(JSON.stringify({ type: "set_morph_mode", enabled: true }));
-    const requested = previewQuery.get("morph") ?? previewQuery.get("form");
+    const sceneRequested = previewQuery.get("scene");
+    if (sceneRequested && ["wind-platform", "root-canopy", "nest-cave", "river-crossing", "star-archipelago"].includes(sceneRequested)) {
+      dispatch(JSON.stringify({ type: "set_morph_scene", scene: sceneRequested }));
+    }
+    const sceneMorph: Record<string, MorphologyVariant> = {
+      "wind-platform": "fan",
+      "root-canopy": "crown",
+      "nest-cave": "nest",
+      "river-crossing": "river",
+      "star-archipelago": "constellation",
+    };
+    const requested = previewQuery.get("morph") ?? previewQuery.get("form") ?? (sceneRequested ? sceneMorph[sceneRequested] : undefined);
     if (requested && ["fan", "crown", "nest", "orbit", "spine", "river", "constellation", "tactile", "book", "caravan", "cocoon", "archipelago"].includes(requested)) {
       dispatch(JSON.stringify({ type: "set_morph_variant", variant: requested }));
       if (!previewQuery.has("gallery")) {
@@ -2461,14 +2596,15 @@ function initStandalonePreviewToolbar(
         const motion = document.getElementById("morph-overlay-motion");
         const material = document.getElementById("morph-overlay-material");
         if (info && overlay && title && copy && status && motion && material) {
-          title.textContent = info.title;
-          copy.textContent = info.copy;
-          status.textContent = info.status;
-          motion.textContent = "动作 · 呼吸 / 跟随";
-          material.textContent = "材质 · 柔光 / 哑面";
+          title.textContent = sceneOnly && sceneRequested ? (sceneTitles[sceneRequested] ?? info.title) : info.title;
+          const detail = sceneOnly && sceneRequested ? sceneInfo[sceneRequested] : undefined;
+          copy.textContent = detail?.copy ?? info.copy;
+          status.textContent = detail?.structure ?? info.status;
+          motion.textContent = detail?.motion ?? "动作 · 呼吸 / 跟随";
+          material.textContent = detail?.material ?? "材质 · 柔光 / 哑面";
           overlay.classList.add("visible");
         }
-        bar.style.display = "none";
+        bar.style.display = sceneOnly ? "flex" : "none";
       }
     }
   }
@@ -2476,6 +2612,28 @@ function initStandalonePreviewToolbar(
   bar.addEventListener("click", e => {
     const btn = (e.target as HTMLElement).closest("button");
     if (!btn) return;
+    const sceneAct = btn.getAttribute("data-scene") as MorphSceneId | null;
+    if (sceneAct) {
+      dispatch(JSON.stringify({ type: "set_morph_scene", scene: sceneAct }));
+      const sceneMorph: Record<MorphSceneId, MorphologyVariant> = {
+        "wind-platform": "fan", "root-canopy": "crown", "nest-cave": "nest", "river-crossing": "river", "star-archipelago": "constellation",
+      };
+      dispatch(JSON.stringify({ type: "set_morph_variant", variant: sceneMorph[sceneAct] }));
+      const detail = sceneInfo[sceneAct];
+      const title = document.getElementById("morph-overlay-title");
+      const copy = document.getElementById("morph-overlay-copy");
+      const status = document.getElementById("morph-overlay-structure");
+      const motion = document.getElementById("morph-overlay-motion");
+      const material = document.getElementById("morph-overlay-material");
+      if (detail && title && copy && status && motion && material) {
+        title.textContent = sceneTitles[sceneAct];
+        copy.textContent = detail.copy;
+        status.textContent = detail.structure;
+        motion.textContent = detail.motion;
+        material.textContent = detail.material;
+      }
+      return;
+    }
     const snap = structuredClone(getSnap());
     const act = btn.getAttribute("data-act");
     if (act === "field") {
