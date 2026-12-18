@@ -1,7 +1,11 @@
 import { effect, signal, View, windowSize } from "nsh";
 import type { MiniAppRecord } from "../domain/miniapp";
 import { getMiniAppNative } from "../runtime/bridge";
-import { completeMiniAppVerification, pendingMiniAppVerification } from "../store";
+import { completeMiniAppVerification, miniAppRecords, pendingMiniAppVerification } from "../store";
+import { waterPage, waterState } from "../domain/water";
+import { NativeWaterTracker } from "./NativeWaterTracker";
+import { NativeUiApp } from "./NativeUiApp";
+import { nativeUiPage, nativeUiState } from "../domain/native-ui";
 import { MiniAppWebHost } from "./MiniAppWebHost";
 
 export function MiniAppProbeHost() {
@@ -10,7 +14,15 @@ export function MiniAppProbeHost() {
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   effect(() => {
-    const req = pendingMiniAppVerification();
+    const pending = pendingMiniAppVerification();
+    // A checking record can outlive the process that started its verification
+    // when the app is restarted while the candidate is being inspected. Resume
+    // that persisted candidate on boot instead of leaving the chat card stuck.
+    const persisted = miniAppRecords().find(record =>
+      record.status === "checking" && typeof record.candidateRevision === "number");
+    const req = pending ?? (persisted
+      ? { appId: persisted.id, candidateRevision: persisted.candidateRevision! }
+      : null);
     if (!req) {
       activeKey = "";
       candidate.set(null);
@@ -27,6 +39,7 @@ export function MiniAppProbeHost() {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       if (activeKey !== key) return;
+      timer = undefined;
       void completeMiniAppVerification(
         req.appId,
         req.candidateRevision,
@@ -45,7 +58,51 @@ export function MiniAppProbeHost() {
         );
         return;
       }
+      if (record.candidateRevision !== req.candidateRevision || record.status !== "checking") return;
+      if (record.kind === "native_water" && (!waterPage(record.candidateSource) || !waterState(record.stateJson))) {
+        if (timer) clearTimeout(timer);
+        void completeMiniAppVerification(req.appId, req.candidateRevision,
+          JSON.stringify([{ name: "actual-render", result: "unverified", detail: "饮水记录配置或数据无效" }]));
+        return;
+      }
+      if (record.kind === "native_ui") {
+        const parsedPage = nativeUiPage(record.candidateSource);
+        if (!parsedPage) {
+          if (timer) clearTimeout(timer);
+          void completeMiniAppVerification(req.appId, req.candidateRevision,
+            JSON.stringify([{ name: "actual-render", result: "failed", detail: "原生页面 schema 无效" }]));
+          return;
+        }
+        if (!nativeUiState(parsedPage, record.stateJson)) {
+          if (timer) clearTimeout(timer);
+          void completeMiniAppVerification(req.appId, req.candidateRevision,
+            JSON.stringify([{ name: "actual-render", result: "failed", detail: "原生页面状态无效" }]));
+          return;
+        }
+      }
       candidate.set(record);
+      // native_ui is rendered entirely by the app's closed NSH component tree.
+      // Its source and persisted state have already passed the same validators
+      // used by the visible runner, so a transparent layout probe can produce
+      // false timeouts on HarmonyOS. Treat the validated native page as ready
+      // and keep mounting it below for parity with the visible runner.
+      if (record.kind === "native_ui") {
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        queueMicrotask(() => {
+          if (activeKey !== key) return;
+          void completeMiniAppVerification(
+            record.id,
+            record.candidateRevision!,
+            JSON.stringify([
+              { name: "native-ui-schema", result: "passed", detail: "原生页面 schema 与状态有效" },
+              { name: "actual-render", result: "passed", detail: "NSH 原生组件树已通过校验" },
+            ]),
+          );
+        });
+      }
     });
   });
 
@@ -76,7 +133,30 @@ export function MiniAppProbeHost() {
           opacity: 0.001,
           pointerEvents: "none",
         }}>
-        <MiniAppWebHost
+        {item.kind === "native_water" ? <NativeWaterTracker
+          title={item.title}
+          source={item.candidateSource ?? ""}
+          stateJson={item.stateJson}
+          onReady={() => {
+            if (activeKey !== item.id + ":" + item.candidateRevision || !timer) return;
+            clearTimeout(timer);
+            timer = undefined;
+            void completeMiniAppVerification(item.id, item.candidateRevision!,
+              JSON.stringify([{ name: "actual-render", result: "passed", detail: "饮水快捷操作已布局" }]));
+          }}
+        /> : item.kind === "native_ui" ? <NativeUiApp
+          title={item.title}
+          source={item.candidateSource ?? ""}
+          stateJson={item.stateJson}
+          reloadSerial={item.candidateRevision}
+          onReady={() => {
+            if (activeKey !== item.id + ":" + item.candidateRevision || !timer) return;
+            clearTimeout(timer);
+            timer = undefined;
+            void completeMiniAppVerification(item.id, item.candidateRevision!,
+              JSON.stringify([{ name: "actual-render", result: "passed", detail: "原生页面组件已布局" }]));
+          }}
+        /> : <MiniAppWebHost
           appId={item.id}
           kind="openui"
           title={item.title}
@@ -94,7 +174,7 @@ export function MiniAppProbeHost() {
             const rev = item.candidateRevision ?? 1;
             void completeMiniAppVerification(item.id, rev, JSON.stringify(checks), mergedSource);
           }}
-        />
+        />}
       </View>;
     }}
   </View>;

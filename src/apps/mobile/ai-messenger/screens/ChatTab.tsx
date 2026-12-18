@@ -13,7 +13,7 @@ import { DeliveryPreview } from "../components/DeliveryPreview";
 import { Action, ControlIcon, Copy, EdgeFade, MessageComposer } from "../ui";
 import { ProposalCard } from "../components/ProposalCard";
 import { TaskCard } from "../components/TaskCard";
-import { GenUICard } from "../components/GenUICard";
+import { GenUICard, GenUIStreamingCard } from "../components/GenUICard";
 import { MiniAppMessageCard } from "../components/MiniAppMessageCard";
 import type { Message, State } from "../domain/types";
 
@@ -437,7 +437,10 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     const editable = !direct() && mine && message.kind === "text";
     const liveImQuotable = direct() && !mine && message.kind === "text";
     const hasActions = editable || liveImQuotable;
-    const isAssistantProse = !direct() && !mine && message.kind === "text";
+    // Work summaries are assistant-authored prose with a distinct domain kind.
+    // Keep them on the same rich-text surface as ordinary assistant replies so
+    // they do not fall through to a user-style bubble.
+    const isAssistantProse = !direct() && !mine && (message.kind === "text" || message.kind === "work_summary");
     const source = isAssistantProse ? findSourceUserMessage(message) : undefined;
     const pluginProvider = source ? pluginIntent(source.text) : null;
     const showPluginLogin = !!pluginProvider && pluginAuthRequired(message.text) && !automationConnection()[pluginProvider] && !message.streaming;
@@ -455,6 +458,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
           <View class="h-1.5 w-1.5 rounded-full bg-obf-link"/>
           <Copy size={12} bold class="text-accent-foreground">{message.toolNote}</Copy>
         </View> : null}
+        {message.streaming ? <GenUIStreamingCard messageId={message.id}/> : null}
         {message.text ? <View role={!message.streaming ? "button" : undefined} focusable={!message.streaming}
           testID={!message.streaming ? "assistant-reply-" + message.id : undefined}
           onPress={!message.streaming ? () => toggleMessage(message.id) : undefined}

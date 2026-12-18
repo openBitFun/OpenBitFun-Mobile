@@ -5,7 +5,7 @@
 
 use anyhow::{anyhow, ensure, Result};
 use async_trait::async_trait;
-use futures::stream;
+use futures::{stream, StreamExt};
 use obf_agent_core::types::AIConfig;
 use obf_agent_core::{
     Message, ModelProvider, ModelStream, ToolDefinition, UnifiedResponse, UnifiedTokenUsage,
@@ -93,6 +93,24 @@ impl DirectOpenAiStreamProvider {
             root.insert("tools".to_string(), Value::Array(serialized_tools));
         }
         Value::Object(root)
+    }
+
+    /// Run the same proxy-free transport used for chat against a minimal
+    /// prompt. The SDK health check uses AIClient's separate transport, which
+    /// is unreliable on HarmonyOS for this provider.
+    pub async fn test_connection(&self) -> Result<String> {
+        let mut response = self
+            .stream(vec![Message::user("Reply with OK.".to_string())], Vec::new())
+            .await?;
+        let mut text = String::new();
+        while let Some(item) = response.stream.next().await {
+            let item = item?;
+            if let Some(delta) = item.text {
+                text.push_str(&delta);
+            }
+        }
+        ensure!(!text.trim().is_empty(), "连接测试收到空回复");
+        Ok(text)
     }
 }
 
@@ -762,7 +780,7 @@ mod tests {
     fn sample_ai_config() -> AIConfig {
         serde_json::from_value(json!({
             "name": "test-openai",
-            "model": "DeepSeek-V4.1-Flash-1017",
+            "model": "DeepSeek-V4.1-Flash-1214",
             "base_url": "https://113.46.219.251/v1",
             "request_url": "https://113.46.219.251/v1/chat/completions",
             "api_key": "sk-test",
@@ -777,7 +795,7 @@ mod tests {
     #[test]
     fn constructs_direct_tls_client_without_error() {
         let provider = DirectOpenAiStreamProvider::new(&sample_ai_config()).unwrap();
-        assert_eq!(provider.model_id(), "DeepSeek-V4.1-Flash-1017");
+        assert_eq!(provider.model_id(), "DeepSeek-V4.1-Flash-1214");
         assert_eq!(provider.request_url, "https://113.46.219.251/v1/chat/completions");
     }
 
@@ -808,7 +826,7 @@ mod tests {
         }];
 
         let body = provider.build_request_body(&messages, &tools);
-        assert_eq!(body["model"], "DeepSeek-V4.1-Flash-1017");
+        assert_eq!(body["model"], "DeepSeek-V4.1-Flash-1214");
         assert_eq!(body["stream"], true);
         assert!(body["messages"][0]["content"].is_array());
         assert_eq!(body["messages"][0]["content"][1]["type"], "image_url");

@@ -257,6 +257,7 @@ function clearChatSession() {
   chatAttachments.set({});
   discussions.set({});
   activeTurns.set({});
+  genUiPreviews.set({});
   chatReadingPositions.clear();
   readingArchive.clear();
   approvalFeedback.set({});
@@ -287,6 +288,16 @@ export const deviceListStatus = signal<"loading" | "ready" | "failed">("loading"
 export const authState = signal<PublicAuthState>(defaultPublicAuthState);
 export const pendingLogin = signal<AuthStartResponse | null>(null);
 export const activeTurns = signal<Record<string, string | undefined>>({});
+export interface GenUiPreviewState {
+  messageId: string;
+  conversationId: string;
+  turnId: string;
+  toolCallId: string;
+  payloadJson: string;
+  fallbackText: string;
+}
+/** Ephemeral streamed UI, keyed by the assistant message. Never persisted in appState. */
+export const genUiPreviews = signal<Record<string, GenUiPreviewState | undefined>>({});
 export function activeTurnFor(conversationId: string): string | null {
   return activeTurns()[conversationId] ?? null;
 }
@@ -402,6 +413,23 @@ function handleNativeEvent(ev: NativeEvent) {
       if (msgId) dispatch({ type: "stream_tool_note", messageId: msgId, note: undefined });
       return;
     }
+    case "gen_ui_preview": {
+      const msgId = turnMessages.get(ev.turn_id);
+      if (!msgId) return;
+      const current = genUiPreviews();
+      const previewKey = msgId + ":" + ev.tool_call_id;
+      if (!ev.payload_json) {
+        const next = { ...current };
+        delete next[previewKey];
+        genUiPreviews.set(next);
+      } else {
+        genUiPreviews.set({ ...current, [previewKey]: {
+          messageId: msgId, conversationId: ev.conversation_id, turnId: ev.turn_id, toolCallId: ev.tool_call_id,
+          payloadJson: ev.payload_json, fallbackText: ev.fallback_text,
+        }});
+      }
+      return;
+    }
     case "memory_referenced":
       dispatch({
         type: "attach_memory_references",
@@ -508,6 +536,12 @@ function handleNativeEvent(ev: NativeEvent) {
       });
       return;
     case "turn_finished":
+      {
+        const msgId = ev.message_id;
+        const next = { ...genUiPreviews() };
+        for (const key of Object.keys(next)) if (next[key]?.messageId === msgId) delete next[key];
+        genUiPreviews.set(next);
+      }
       turnMessages.delete(ev.turn_id);
       clearActiveTurn(ev.conversation_id, ev.turn_id);
       dispatch({
@@ -1352,7 +1386,12 @@ export async function saveMiniAppState(
   stateJson: string,
 ): Promise<void> {
   const updated = await saveMiniAppStateNative(id, sourceRevision, baseStateRevision, stateJson);
-  if (updated) upsertMiniAppRecordLocally(updated);
+  if (!updated) throw new Error("找不到小应用");
+  upsertMiniAppRecordLocally(updated);
+  if ((updated.kind === "native_water" || updated.kind === "native_ui") && (updated.sourceRevision !== sourceRevision ||
+      updated.stateRevision !== baseStateRevision + 1 || updated.stateJson !== stateJson)) {
+    throw new Error("小应用数据已更新，请重试");
+  }
 }
 
 export async function revertMiniAppRevision(id: string): Promise<void> {

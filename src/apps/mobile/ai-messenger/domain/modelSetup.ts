@@ -11,7 +11,8 @@ export function modelSetupState(saved: PublicModelConfig, draft: SaveModelSettin
     : model !== saved.managedModel);
   const configured = saved.ready && draft.mode === saved.mode && !changed;
   const hasStoredSecret = byo ? saved.hasApiKey : saved.hasManagedToken;
-  const requireNewSecret = changedAddress && hasStoredSecret && !secret;
+  const requireNewSecret = changedAddress && hasStoredSecret && !secret
+    && !sameCredentialHost(endpoint, byo ? saved.baseUrl : saved.managedEndpoint);
   const canSave = !!endpoint && !!model && (!!secret || hasStoredSecret) && !requireNewSecret;
   return {
     configured,
@@ -19,6 +20,16 @@ export function modelSetupState(saved: PublicModelConfig, draft: SaveModelSettin
     requireNewSecret,
     status: configured ? "已配置" : changed ? "未保存" : hasStoredSecret ? "未启用" : "未配置",
   };
+}
+
+/** Keep a stored credential for transport changes on the same service host. */
+function sameCredentialHost(next: string | undefined, previous: string | undefined): boolean {
+  if (!next || !previous) return false;
+  try {
+    return new URL(next).hostname === new URL(previous).hostname;
+  } catch {
+    return false;
+  }
 }
 
 // Only save edits for the visible tab. The native API requires BYO metadata in both modes.

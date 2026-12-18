@@ -1,6 +1,6 @@
 import { fontScale, signal, View } from "nsh";
 import { checklistItems, validateGenUIPayload, type GenUIActionItem, type GenUIBlock, type GenUITone } from "../domain/genui";
-import { appState, changeMemory, memoryWrites, dispatch, hapticSelection, hapticSuccess } from "../store";
+import { appState, changeMemory, memoryWrites, dispatch, genUiPreviews, hapticSelection, hapticSuccess, type GenUiPreviewState } from "../store";
 import { navigation } from "../navigation";
 import { Action, ControlIcon, Copy } from "../ui";
 
@@ -22,6 +22,7 @@ export function GenUICard(p: {
   payloadJson: string;
   fallbackText: string;
   checklistState?: Record<string, boolean>;
+  interactive?: boolean;
 }) {
   const failed = signal<string | null>(null);
 
@@ -36,6 +37,7 @@ export function GenUICard(p: {
   };
 
   function toggleChecklist(itemId: string, initial: boolean) {
+    if (p.interactive === false) return;
     hapticSelection();
     const checked = p.checklistState?.[itemId] ?? initial;
     dispatch({ type: "set_genui_checklist_item", cardId: p.cardId, itemId, checked: !checked });
@@ -126,7 +128,7 @@ export function GenUICard(p: {
           {block.items.map(item => {
             const isChecked = () => p.checklistState?.[item.id] ?? item.checked;
             return <View role="checkbox" testID={"check-" + p.cardId + "-" + item.id} focusable accessibilityLabel={item.label} accessibilityState={{ checked: isChecked() }}
-              onPress={() => toggleChecklist(item.id, item.checked)}
+              onPress={p.interactive === false ? undefined : () => toggleChecklist(item.id, item.checked)}
               class="min-h-12 flex-row items-center gap-2 rounded-xl px-2 active:bg-secondary">
               <View class="h-12 w-12 shrink-0 items-center justify-center">
                 <View class={`h-6 w-6 items-center justify-center rounded-md border ${isChecked() ? "border-primary bg-primary" : "border-muted-foreground bg-background"}`}>
@@ -157,8 +159,8 @@ export function GenUICard(p: {
           {block.actions.map(act =>
             <Action testID={"card-" + p.cardId + "-" + act.id}
               title={actionStatus(act) || (failed() === act.id ? "未能保存，点击重试" : act.label)}
-              disabled={!!actionStatus(act)} variant={actionStatus(act) ? "quiet" : "secondary"}
-              onPress={() => runTypedIntent(act)}/>
+              disabled={p.interactive === false || !!actionStatus(act)} variant={actionStatus(act) ? "quiet" : "secondary"}
+              onPress={p.interactive === false ? () => {} : () => runTypedIntent(act)}/>
           )}
         </View>;
     }
@@ -178,4 +180,22 @@ export function GenUICard(p: {
     </View>
     <View class="gap-2.5">{res.payload.blocks.map(renderBlock)}</View>
   </View>;
+}
+
+/** Ephemeral in-turn preview. It is removed when the tool completes or the turn stops. */
+export function GenUIStreamingCard(p: { messageId: string }) {
+  return <View>{() => {
+    const previews = Object.values(genUiPreviews()).filter((item): item is GenUiPreviewState => item?.messageId === p.messageId);
+    if (!previews.length) return null;
+    return <View class="items-start w-full gap-1.5">
+      {previews.map(preview => <View class="w-full gap-1.5">
+        <View class="flex-row items-center gap-1.5 px-1">
+          <View class="h-1.5 w-1.5 rounded-full bg-obf-link"/>
+          <Copy size={11} muted>正在生成界面</Copy>
+        </View>
+        <GenUICard conversationId={preview.conversationId} cardId={"stream-" + preview.toolCallId}
+          payloadJson={preview.payloadJson} fallbackText={preview.fallbackText} interactive={false}/>
+      </View>)}
+    </View>;
+  }}</View>;
 }

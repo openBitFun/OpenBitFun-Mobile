@@ -1164,12 +1164,53 @@ impl LocalStore {
             conn.execute(
                 "UPDATE miniapps
                  SET state_json = ?3, state_revision = MAX(state_revision, ?4) + 1, updated_at = ?5
-                 WHERE id = ?1 AND source_revision = ?2",
+                 WHERE id = ?1 AND source_revision = ?2
+                   AND (kind NOT IN ('native_water', 'native_ui') OR state_revision = ?4)",
                 params![id, source_revision, state_json, base_state_revision, now_ms],
             )
             .context("save miniapp state")?;
         }
         self.get_miniapp(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stage_native_candidate(
+        &self,
+        kind: &str,
+        id: &str,
+        title: &str,
+        source: &str,
+        conversation: &str,
+        prior: Option<&StoredMiniApp>,
+        now: i64,
+    ) -> Result<StoredMiniApp> {
+        let description = match kind {
+            "native_water" => "按杯记录饮水量，查看每日进度",
+            "native_ui" => "",
+            _ => anyhow::bail!("不是原生小应用"),
+        };
+        {
+            let conn = self.conn.lock().expect("sqlite mutex poisoned");
+            if let Some(old) = prior {
+                let changed = conn.execute(
+                    "UPDATE miniapps SET candidate_source = ?2,
+                     candidate_revision = MAX(source_revision, candidate_revision) + 1,
+                     status = 'checking', status_detail = NULL, updated_at = ?3
+                     WHERE id = ?1 AND kind = ?5 AND status = 'ready' AND source_revision = ?4",
+                    params![id, source, now, old.source_revision, kind],
+                )?;
+                anyhow::ensure!(changed == 1, "小应用正在更新，请稍后重试");
+            } else {
+                conn.execute(
+                    "INSERT INTO miniapps (id, kind, title, description, source_revision, candidate_source,
+                     candidate_revision, status, conversation_id, message_id, created_at, updated_at)
+                     VALUES (?1, ?7, ?2, ?8, 0, ?3,
+                     1, 'checking', ?4, ?5, ?6, ?6)",
+                    params![id, title, source, conversation, format!("msg-miniapp-{id}"), now, kind, description],
+                )?;
+            }
+        }
+        self.get_miniapp(id)?.ok_or_else(|| anyhow::anyhow!("未找到小应用"))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1186,12 +1227,13 @@ impl LocalStore {
         is_repair: bool,
         now_ms: i64,
     ) -> Result<StoredMiniApp> {
+        let kind = "openui";
         let existing = self.get_miniapp(id)?;
         match existing {
             None => {
                 let row = StoredMiniApp {
                     id: id.to_string(),
-                    kind: "openui".to_string(),
+                    kind: kind.to_string(),
                     title: title.unwrap_or("未命名小应用").to_string(),
                     description: description.unwrap_or("").to_string(),
                     source: String::new(),
@@ -1222,6 +1264,7 @@ impl LocalStore {
                 Ok(row)
             }
             Some(prev) => {
+                anyhow::ensure!(prev.kind == kind, "小应用类型不匹配，无法应用此修改");
                 let next_candidate_rev = prev.source_revision.max(prev.candidate_revision) + 1;
                 let conn = self.conn.lock().expect("sqlite mutex poisoned");
                 conn.execute(
@@ -1621,6 +1664,25 @@ fn miniapp_candidate_promote_live_merge_and_safe_revert() -> Result<()> {
     assert!(!store.delete_miniapp("builtin-gomoku")?);
     assert!(store.delete_miniapp("app-tracker")?);
     assert!(store.get_miniapp("app-tracker")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn native_ui_candidates_keep_their_kind_and_guard_state_revisions() -> Result<()> {
+    let store = LocalStore::open(":memory:")?;
+    let page = r#"{"version":1,"look":"celadon","fields":[],"collections":[],"sections":[{"type":"cover","id":"cover","title":"账本"}]}"#;
+    let staged = store.stage_native_candidate("native_ui", "app-native-ui", "账本", page, "primary", None, 100)?;
+    assert_eq!(staged.kind, "native_ui");
+    let ready = store.promote_miniapp_candidate("app-native-ui", 1, page, None, 110)?.unwrap();
+    assert_eq!(ready.kind, "native_ui");
+    assert!(store.save_miniapp_state("app-native-ui", 1, 0, r#"{"fields":{},"collections":{},"checks":{}}"#, 120)?.is_some());
+    let stale = store.save_miniapp_state("app-native-ui", 1, 0, r#"{"fields":{},"collections":{},"checks":{}}"#, 130)?.unwrap();
+    assert_eq!(stale.state_revision, 1);
+    store.stage_native_candidate("native_ui", "app-native-ui", "", page, "primary", Some(&ready), 135)?;
+    assert!(store.stage_native_candidate("native_ui", "app-native-ui", "", page, "primary", Some(&ready), 136).is_err());
+    assert!(store.stage_miniapp_candidate(
+        "app-native-ui", None, None, page, None, None, None, None, false, 140,
+    ).is_err());
     Ok(())
 }
 

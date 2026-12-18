@@ -4,8 +4,8 @@ import {
   type BuiltinMiniAppBundle,
 } from "./builtin-miniapps.generated.ts";
 
-export type MiniAppKind = "builtin" | "openui" | "html_sandbox";
-export type MiniAppTrustTier = "builtin" | "openui" | "html_sandbox";
+export type MiniAppKind = "native_water" | "native_ui" | "builtin" | "openui" | "html_sandbox";
+export type MiniAppTrustTier = MiniAppKind;
 export type MiniAppPhase = "checking" | "repairing" | "ready" | "failed";
 
 export interface MiniAppVerificationCheck {
