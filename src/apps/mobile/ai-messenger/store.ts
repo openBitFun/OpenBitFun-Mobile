@@ -271,6 +271,18 @@ export const focusedCardId = signal<string>("");
 export const hopPulse = signal<number>(0);
 
 export const modelConfig = signal<PublicModelConfig>(defaultPublicModelConfig);
+/**
+ * State for the optional automation host only. Connected OpenBitFun
+ * computers are represented by appState().devices and remoteSessions.
+ */
+export type AutomationConnectionState = { host: boolean; github: boolean; gmail: boolean };
+export const automationConnection = signal<AutomationConnectionState>({ host: false, github: false, gmail: false });
+export function setAutomationConnection(next: AutomationConnectionState) {
+  automationConnection.set(next);
+}
+export function clearAutomationConnection() {
+  automationConnection.set({ host: false, github: false, gmail: false });
+}
 export const deviceListStatus = signal<"loading" | "ready" | "failed">("loading");
 export const authState = signal<PublicAuthState>(defaultPublicAuthState);
 export const pendingLogin = signal<AuthStartResponse | null>(null);

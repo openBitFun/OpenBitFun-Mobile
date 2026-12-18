@@ -18,6 +18,7 @@ export type OutboundDraft = {
 export type Route =
   | { name: "home" }
   | { name: "settings_account" }
+  | { name: "settings_plugins" }
   | { name: "settings_model" }
   | { name: "model_setup"; initialMode?: ModelMode }
   | { name: "settings_memory" }

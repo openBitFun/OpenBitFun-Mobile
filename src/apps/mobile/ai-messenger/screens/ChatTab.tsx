@@ -3,10 +3,11 @@ import { RecoveryCard } from "../components/RecoveryCard";
 import { RichText } from "../components/RichText";
 import { Clipboard, computed, effect, Image, Keyboard, keyboardFrame, List, Picker, platform, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
-import { discussions, prepareDiscussion, clearDiscussion, previewEdits, activeConversationId, activeTab, activeTurnFor, addChatAttachment, attachmentsFor, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, clearChatAttachments, imagePreviews, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, recoveryItems, removeChatAttachment, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, speechState, stopVoiceInput, submitDirectDraft, sendToBifang, toggleVoiceInput } from "../store";
+import { discussions, prepareDiscussion, clearDiscussion, previewEdits, activeConversationId, activeTab, activeTurnFor, addChatAttachment, attachmentsFor, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, clearChatAttachments, imagePreviews, memoryWrites, dispatch, hapticSelection, markLiveImRead, modelConfig, automationConnection, recoveryItems, removeChatAttachment, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, speechState, stopVoiceInput, submitDirectDraft, sendToBifang, toggleVoiceInput } from "../store";
 import { arrayBufferToBase64, extractPublicHttpUrl, formatBytes, isReadableTextFile, MAX_ATTACHMENT_FILE_BYTES, MAX_IMAGE_ATTACHMENTS, MAX_IMAGE_FILE_BYTES } from "../domain/attachments";
 import { navigation, openChat } from "../navigation";
 import { resolveDraftRecipient, latestMessages, proposalById, taskById } from "../domain/model";
+import { pluginAuthRequired, pluginIntent } from "../domain/plugins";
 import { ApprovalCard } from "../components/ApprovalCard";
 import { DeliveryPreview } from "../components/DeliveryPreview";
 import { Action, ControlIcon, Copy, EdgeFade, MessageComposer } from "../ui";
@@ -437,6 +438,9 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     const liveImQuotable = direct() && !mine && message.kind === "text";
     const hasActions = editable || liveImQuotable;
     const isAssistantProse = !direct() && !mine && message.kind === "text";
+    const source = isAssistantProse ? findSourceUserMessage(message) : undefined;
+    const pluginProvider = source ? pluginIntent(source.text) : null;
+    const showPluginLogin = !!pluginProvider && pluginAuthRequired(message.text) && !automationConnection()[pluginProvider] && !message.streaming;
     const memoSaved = () => p.state.memories.some(m => m.id === "memo-" + message.id);
     const previous = () => p.state.proposals.find(t => t.id === "proposal-from-" + message.id &&
       t.conversationId === message.conversationId && t.status !== "dismissed");
@@ -461,6 +465,25 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
             <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
             <Copy size={15} muted>正在回复…</Copy>
           </View> : null}
+        {showPluginLogin ? <View testID="agent-plugin-login-card" class="rounded-2xl border border-border bg-card p-4 gap-3">
+          <View class="flex-row items-start gap-2.5">
+            <View class="h-8 w-8 rounded-xl bg-accent items-center justify-center">
+              <ControlIcon name="link" size={16} tone="accent"/>
+            </View>
+            <View class="min-w-0 flex-1 gap-1">
+              <Copy size={15} bold>{automationConnection().host ? `需要登录 ${pluginProvider === "github" ? "GitHub" : "Gmail"}` : `需要在已连接电脑上登录 ${pluginProvider === "github" ? "GitHub" : "Gmail"}`}</Copy>
+              <Copy size={13} muted>{automationConnection().host
+                ? "登录自动化服务并完成授权后，就可以继续处理这条请求。"
+                : "当前会把需要浏览器或仓库的任务下发到已连接电脑，执行前会在这里请你确认。"}</Copy>
+            </View>
+          </View>
+          <Button testID="agent-plugin-login" onPress={() => {
+            Keyboard.dismiss();
+            navigation.push({ name: automationConnection().host ? "settings_plugins" : "settings_account" });
+          }} class="self-start min-h-10 rounded-full bg-primary px-4 justify-center active:opacity-80">
+            <Copy size={13} bold class="text-primary-foreground">{automationConnection().host ? "去登录" : "去连接电脑"}</Copy>
+          </Button>
+        </View> : null}
         {message.savedMemories?.length ? <View class="pt-1 gap-1.5">
           {message.savedMemories.map(note => {
             const exists = () => p.state.memories.some(m => m.id === note.id);

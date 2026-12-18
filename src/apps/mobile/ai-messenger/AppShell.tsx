@@ -9,6 +9,7 @@ import {
   SettingsNotificationsScreen,
   SettingsWardrobeScreen,
 } from "./screens/SettingsScreens";
+import { PluginsScreen } from "./screens/Plugins";
 import { SessionInspector } from "./screens/SessionInspector";
 import { NewTask } from "./screens/NewTask";
 import { TaskDetail } from "./screens/TaskDetail";
@@ -24,6 +25,7 @@ import { Copy } from "./ui";
 
 function Page(p: { route: Route }) {
   switch (p.route.name) {
+    case "settings_plugins": return <PluginsScreen/>;
     case "settings_account": return <SettingsAccountScreen/>;
     case "settings_model": return <SettingsModelScreen/>;
     case "model_setup": return <SettingsModelScreen onboarding initialMode={p.route.initialMode}/>;

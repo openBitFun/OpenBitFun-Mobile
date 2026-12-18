@@ -15,7 +15,7 @@
     "build:miniapps": "node scripts/build-miniapps.mjs",
     "build:genui-runtime": "node scripts/build-genui-runtime.mjs",
     "theme:color-audit:all": "node scripts/audit-frontend-colors.mjs",
-    "check": "pnpm run mobile:design-lab:check && pnpm run theme:color-audit:all && node --experimental-strip-types --test src/apps/mobile/ai-messenger/domain/*.test.ts && node --test src/apps/mobile/ai-messenger/theme/tokens.test.mjs scripts/nsh-ui.contract.test.mjs",
+    "check": "pnpm run mobile:design-lab:check && pnpm run theme:color-audit:all && node --experimental-strip-types --test src/apps/mobile/ai-messenger/domain/*.test.ts && node --test src/apps/mobile/ai-messenger/theme/tokens.test.mjs scripts/nsh-ui.contract.test.mjs src/apps/automation/*.test.mjs",
     "brand:generate": "node scripts/generate-brand-assets.mjs"
   },
   "devDependencies": {
