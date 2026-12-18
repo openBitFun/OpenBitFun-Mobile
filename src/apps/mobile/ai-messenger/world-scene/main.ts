@@ -535,6 +535,7 @@ function initDiorama() {
 
   let currentRoomX = ROOM_X.cabin;
   let targetRoomX = ROOM_X.cabin;
+  let fieldMode = false;
   let visibleRatio = 0.62;
   let smoothVisibleRatio = 0.62;
   let orbitYawOffset = 0;
@@ -1206,6 +1207,128 @@ function initDiorama() {
   registerInteractive(plantHit, "plant");
   gardenRoot.add(plantHit);
 
+  // =========================================================================
+  // FIELD PROTOTYPE: a single continuous life surface, rendered with the same
+  // studio-grade materials as the main world. This is a focused alternative
+  // to room navigation, not a second low-fidelity UI layer.
+  // =========================================================================
+  const fieldRoot = new THREE.Group();
+  fieldRoot.visible = false;
+  scene.add(fieldRoot);
+  buildCutawayBase(fieldRoot, true);
+  const fieldFloor = new THREE.Mesh(new THREE.PlaneGeometry(4.76, 4.76), floorMat);
+  fieldFloor.rotation.x = -Math.PI / 2;
+  fieldFloor.position.y = 0.002;
+  fieldFloor.receiveShadow = true;
+  fieldRoot.add(fieldFloor);
+
+  const fieldRug = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.62, 1.62, 0.035, 40),
+    new THREE.MeshStandardMaterial({ color: 0xd8c5a8, roughness: 0.96 }),
+  );
+  fieldRug.scale.z = 0.70;
+  fieldRug.position.set(0.32, 0.028, 0.28);
+  fieldRug.receiveShadow = true;
+  fieldRoot.add(fieldRug);
+  addContactShadow(fieldRoot, 0.30, 0.28, 3.0, 2.3, 0.045, 0.5);
+
+  const fieldWindowMat = new THREE.MeshStandardMaterial({ color: 0x9fc8d2, roughness: 0.78 });
+  const fieldWindow = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.18, 0.06), fieldWindowMat);
+  fieldWindow.position.set(0.2, 1.66, -2.28);
+  fieldRoot.add(fieldWindow);
+  const fieldWindowFrame = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.25, 0.09), trimMat);
+  fieldWindowFrame.position.set(0.2, 1.66, -2.22);
+  const fieldWindowBar = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.07, 0.09), trimMat);
+  fieldWindowBar.position.set(0.2, 1.66, -2.22);
+  fieldRoot.add(fieldWindowFrame, fieldWindowBar);
+  const fieldHorizon = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.42, 0.02), new THREE.MeshStandardMaterial({ color: 0x89a879, roughness: 1 }));
+  fieldHorizon.position.set(0.2, 1.20, -2.21);
+  fieldRoot.add(fieldHorizon);
+
+  const fieldDesk = new THREE.Group();
+  fieldDesk.position.set(0.30, 0, 0.15);
+  const fieldTop = new THREE.Mesh(new RoundedBoxGeometry(2.55, 0.15, 1.18, 5, 0.055), deskWoodMat);
+  fieldTop.position.y = 0.47;
+  fieldTop.castShadow = true;
+  fieldDesk.add(fieldTop);
+  for (const [x, z] of [[-1.03, -0.38], [1.03, -0.38], [-0.92, 0.42], [0.92, 0.42]] as const) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.46, 10), trimMat);
+    leg.position.set(x, 0.23, z);
+    fieldDesk.add(leg);
+  }
+  fieldRoot.add(fieldDesk);
+
+  const fieldPaper = new THREE.Group();
+  fieldPaper.position.set(-0.57, 0.60, 0.10);
+  fieldPaper.rotation.y = -0.22;
+  const fieldPaperMat = new THREE.MeshStandardMaterial({ color: 0xfff5d8, roughness: 0.88 });
+  const paperBody = new THREE.Mesh(new RoundedBoxGeometry(0.62, 0.022, 0.78, 2, 0.015), fieldPaperMat);
+  const paperLineMat = new THREE.MeshBasicMaterial({ color: 0xb26b56 });
+  for (let i = 0; i < 3; i++) {
+    const line = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.007, 0.018), paperLineMat);
+    line.position.set(-0.04, 0.018, -0.16 + i * 0.13);
+    fieldPaper.add(line);
+  }
+  const paperSeal = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 8), new THREE.MeshStandardMaterial({ color: 0xcf6d52, roughness: 0.54 }));
+  paperSeal.scale.z = 0.34;
+  paperSeal.position.set(0.20, 0.025, 0.23);
+  fieldPaper.add(paperBody, paperSeal);
+  fieldRoot.add(fieldPaper);
+  registerInteractive(fieldPaper, "corkboard");
+
+  const fieldMonitor = new THREE.Group();
+  fieldMonitor.position.set(0.74, 0.60, -0.10);
+  const fieldMonitorFrame = new THREE.Mesh(new RoundedBoxGeometry(0.92, 0.56, 0.09, 4, 0.045), new THREE.MeshStandardMaterial({ color: 0x35424a, roughness: 0.46, metalness: 0.22 }));
+  const fieldMonitorScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 0.38), new THREE.MeshBasicMaterial({ color: 0x162431 }));
+  fieldMonitorScreen.position.set(0, 0.02, 0.052);
+  fieldMonitorScreen.rotation.x = -0.04;
+  const monitorStand = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.26, 10), trimMat);
+  monitorStand.position.y = -0.37;
+  const monitorFoot = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.025, 0.20, 3, 0.012), trimMat);
+  monitorFoot.position.y = -0.49;
+  fieldMonitor.add(fieldMonitorFrame, fieldMonitorScreen, monitorStand, monitorFoot);
+  fieldRoot.add(fieldMonitor);
+  registerInteractive(fieldMonitor, "workbench");
+
+  const fieldRadio = new THREE.Group();
+  fieldRadio.position.set(-0.98, 0.60, -0.26);
+  const radioBody = new THREE.Mesh(new RoundedBoxGeometry(0.52, 0.34, 0.22, 4, 0.045), new THREE.MeshStandardMaterial({ color: 0xc87552, roughness: 0.72 }));
+  const radioGrille = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.025, 24), new THREE.MeshStandardMaterial({ color: 0x6e4538, roughness: 0.78 }));
+  radioGrille.rotation.x = Math.PI / 2;
+  radioGrille.position.set(-0.09, 0.02, 0.12);
+  const radioKnob = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.03, 12), brassMat);
+  radioKnob.rotation.x = Math.PI / 2;
+  radioKnob.position.set(0.17, 0.03, 0.12);
+  fieldRadio.add(radioBody, radioGrille, radioKnob);
+  fieldRoot.add(fieldRadio);
+  registerInteractive(fieldRadio, "radio");
+
+  const fieldMemory = new THREE.Group();
+  fieldMemory.position.set(1.22, 0.60, 0.45);
+  const memoryBook = new THREE.Mesh(new RoundedBoxGeometry(0.55, 0.08, 0.42, 3, 0.025), new THREE.MeshStandardMaterial({ color: 0x8e6fa0, roughness: 0.84 }));
+  memoryBook.rotation.y = -0.18;
+  const memoryBand = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.09, 0.44), brassMat);
+  memoryBand.position.x = -0.04;
+  fieldMemory.add(memoryBook, memoryBand);
+  fieldRoot.add(fieldMemory);
+  registerInteractive(fieldMemory, "bookshelf");
+
+  const fieldPlant = new THREE.Group();
+  fieldPlant.position.set(-1.62, 0, -1.20);
+  const fieldPot = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.18, 0.36, 18), new THREE.MeshStandardMaterial({ color: 0xd58b62, roughness: 0.92 }));
+  fieldPot.position.y = 0.18;
+  fieldPlant.add(fieldPot);
+  for (const [x, y, z, scale] of [[0, 0.78, 0, 0.34], [-0.20, 0.60, 0.05, 0.23], [0.18, 0.64, -0.05, 0.25]] as const) {
+    const leaf = new THREE.Mesh(new THREE.SphereGeometry(scale, 12, 10), new THREE.MeshStandardMaterial({ color: 0x6f9b69, roughness: 0.94 }));
+    leaf.scale.set(0.75, 1.12, 0.52);
+    leaf.position.set(x, y, z);
+    fieldPlant.add(leaf);
+  }
+  fieldRoot.add(fieldPlant);
+  registerInteractive(fieldPlant, "plant");
+
+  const FIELD_WAYPOINTS: Array<[number, number]> = [[1.56, -0.66], [0.62, -0.15], [-0.35, 0.32], [0.58, 0.72]];
+
   // Garden Fireflies / Pollen Motes
   const fireflyCount = 26;
   const ffGeo = new THREE.BufferGeometry();
@@ -1620,6 +1743,21 @@ function initDiorama() {
       return;
     }
     switch (msg.type) {
+      case "set_field_mode": {
+        fieldMode = Boolean((msg as AppToWorldMessage & { enabled?: boolean }).enabled);
+        fieldRoot.visible = fieldMode;
+        cabinRoot.visible = !fieldMode;
+        studioRoot.visible = !fieldMode;
+        gardenRoot.visible = !fieldMode;
+        currentRoomX = targetRoomX = 0;
+        crossing = null;
+        bifangCtrl.lastRoom = snapshot.environment.activeRoom;
+        bifangCtrl.waypointIdx = 0;
+        bifangCtrl.targetPos.set(...FIELD_WAYPOINTS[0], 0.76);
+        bifangGroup.position.set(FIELD_WAYPOINTS[0][0], 0.76, FIELD_WAYPOINTS[0][1]);
+        showToast(fieldMode ? "生活表面：毕方、工作、设备和记忆在同一处" : "回到箱庭空间");
+        break;
+      }
       case "sync_snapshot":
         applySnapshot(msg.snapshot);
         if (!positioned) {
@@ -1740,7 +1878,16 @@ function initDiorama() {
     if (target && target !== "bifang") {
       triggerObjectPulse(hit.object);
       postToApp({ type: "interact", target });
-      if (!window.nsh && (target === "radio" || target === "cartridge")) {
+      if (!window.nsh && fieldMode) {
+        const fieldSpeech: Partial<Record<WorldInteractTarget, string>> = {
+          corkboard: "纸上有 3 条设计评审，毕方可以先帮你收成一段回复。",
+          workbench: "Mac 还在运行世界构建，剩 18 分钟。先别打断它。",
+          radio: "iPhone 2 分钟前同步，办公室 Mac 正在工作。",
+          bookshelf: "这里保存着你今天删掉第三个房间的决定。",
+          plant: "今天的状态有点满，先做一件小事。",
+        };
+        showBubble(fieldSpeech[target] ?? "毕方把这件事记住了。", 3.6);
+      } else if (!window.nsh && (target === "radio" || target === "cartridge")) {
         document.querySelector<HTMLButtonElement>(`[data-act="${target}"]`)?.click();
       } else if (!window.nsh) showToast(`互动：${target}`);
       return;
@@ -1794,14 +1941,14 @@ function initDiorama() {
 
   function updateBifangFSM(dt: number, nowSec: number) {
     const room = snapshot.environment.activeRoom;
-    const roomOriginX = ROOM_X[room] ?? 0;
+    const roomOriginX = fieldMode ? 0 : (ROOM_X[room] ?? 0);
     const inTransit = crossing !== null;
 
     // Saved rooms start at rest. A crossing takes over the pose until arrival.
     if (room !== bifangCtrl.lastRoom) {
       if (room !== "cabin") life = new CabinLife();
       bifangCtrl.lastRoom = room;
-      const wp = ROOM_WAYPOINTS[room][0];
+      const wp = fieldMode ? FIELD_WAYPOINTS[0] : ROOM_WAYPOINTS[room][0];
       if (!inTransit) bifangGroup.position.set(roomOriginX + wp[0], 0.52, wp[1] - roomOriginX);
       bifangCtrl.targetPos.set(roomOriginX + wp[0], 0.52, wp[1] - roomOriginX);
       bifangCtrl.pauseTimer = 5.2;
@@ -1817,8 +1964,8 @@ function initDiorama() {
 
     bifangCtrl.attention = Math.max(0, bifangCtrl.attention - dt);
     const engaged = stroking || bifangCtrl.attention > 0 || bubbleTimer > 0 || closeupDebug;
-    const cabin = !inTransit && room === "cabin";
-    const routine = snapshot.bifang.activity === "working" ? "read" : snapshot.bifang.activity === "awaiting" ? "letter" : null;
+    const cabin = !inTransit && (room === "cabin" || fieldMode);
+    const routine = !fieldMode && snapshot.bifang.activity === "working" ? "read" : !fieldMode && snapshot.bifang.activity === "awaiting" ? "letter" : null;
     const pose = life.update(dt, cabin ? routine : null, cabin && snapshot.environment.bedtime, engaged, cabin && act === "resting");
     portraitGrip = life.action === "bed" ? 0 : Math.max(pose.left[3], pose.right[3]);
     const held = props.update(life.action, pose, STICKY_HEX[life.color as keyof typeof STICKY_HEX], snapshot.workstation.artifactCount > 0);
@@ -1849,7 +1996,7 @@ function initDiorama() {
       if (distWp < 0.08) {
         bifangCtrl.pauseTimer -= dt;
         if (bifangCtrl.pauseTimer <= 0) {
-          const wps = ROOM_WAYPOINTS[room];
+          const wps = fieldMode ? FIELD_WAYPOINTS : ROOM_WAYPOINTS[room];
           bifangCtrl.waypointIdx = (bifangCtrl.waypointIdx + 1) % wps.length;
           const [wx, wz] = wps[bifangCtrl.waypointIdx];
           bifangCtrl.targetPos.set(roomOriginX + wx, 0.52, wz - roomOriginX);
@@ -2078,7 +2225,7 @@ function initDiorama() {
       }
     }
 
-    if (Math.abs(currentRoomX - ROOM_X.studio) < 9) updateMonitorCanvas(now);
+    if (fieldMode || Math.abs(currentRoomX - ROOM_X.studio) < 9) updateMonitorCanvas(now);
     updateBifangFSM(dt, nowSec);
     renderer.render(scene, camera);
     reportPins();
@@ -2110,6 +2257,7 @@ function initStandalonePreviewToolbar(
   bar.id = "preview-toolbar";
   bar.innerHTML = `
     <span class="tag">Diorama</span>
+    <button data-act="field">生活表面</button>
     <button data-act="cabin">小屋</button>
     <button data-act="studio">工作室</button>
     <button data-act="garden">花园</button>
@@ -2130,14 +2278,21 @@ function initStandalonePreviewToolbar(
     <button data-act="cheer">庆祝</button>
   `;
   document.body.appendChild(bar);
+  if (new URLSearchParams(window.location.search).has("field")) {
+    dispatch(JSON.stringify({ type: "set_field_mode", enabled: true }));
+  }
   const times: TimeOfDay[] = ["morning", "afternoon", "evening", "night"];
   bar.addEventListener("click", e => {
     const btn = (e.target as HTMLElement).closest("button");
     if (!btn) return;
     const snap = structuredClone(getSnap());
     const act = btn.getAttribute("data-act");
+    if (act === "field") {
+      return dispatch(JSON.stringify({ type: "set_field_mode", enabled: true }));
+    }
     if (act === "cabin" || act === "studio" || act === "garden") {
       snap.environment.activeRoom = act;
+      dispatch(JSON.stringify({ type: "set_field_mode", enabled: false }));
       return dispatch(JSON.stringify({ type: "sync_snapshot", snapshot: snap }));
     }
     if (act === "ambient") return dispatch(JSON.stringify({ type: "set_stage_framing", visibleRatio: 0.62 }));
