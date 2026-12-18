@@ -18,7 +18,7 @@ export function Overview(p: OverviewProps) {
   const format = (n: number) => new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(n);
   const amount = format(p.total);
   const max = Math.max(...p.week, 1);
-  return <View class={"gap-3 " + (dark ? "bg-primary rounded-3xl p-5" : mint ? "bg-accent rounded-3xl p-5" : orbit ? "bg-card rounded-3xl p-5" : "border-b border-border pb-5")}>
+  return <View testID="native-ui-overview" class={"gap-3 " + (dark ? "bg-primary rounded-3xl p-5" : mint ? "bg-accent rounded-3xl p-5" : orbit ? "bg-card rounded-3xl p-5" : "border-b border-border pb-5")}>
     <View class="flex-row items-center gap-3">
       <View class="min-w-0 flex-1 gap-1">
         <Copy size={14} class={ink}>{p.label}（{p.unit}）</Copy>
