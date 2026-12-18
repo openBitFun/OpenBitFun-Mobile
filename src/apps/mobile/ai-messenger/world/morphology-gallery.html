@@ -1,27 +1,87 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>毕方 · 形态方案对比</title><style>
-*{box-sizing:border-box}html,body{margin:0;background:#0d141a;color:#ecf3f1;font-family:ui-rounded,"PingFang SC",system-ui,sans-serif}body{padding:28px}.head{max-width:1260px;margin:0 auto 20px;display:flex;justify-content:space-between;align-items:end;gap:18px}.head h1{margin:0;font-size:29px;letter-spacing:-.05em}.head p{margin:7px 0 0;color:#8ea19c;font-size:13px}.hint{font-size:12px;color:#839691;white-space:nowrap}.grid{max-width:1260px;margin:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.card{position:relative;min-height:300px;border:1px solid rgba(173,211,199,.16);border-radius:18px;overflow:hidden;background:#162129;box-shadow:0 18px 34px rgba(0,0,0,.26);isolation:isolate}.card:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(6,12,16,.03) 35%,rgba(6,12,16,.80) 100%);pointer-events:none;z-index:1}.card img{display:block;width:100%;height:300px;object-fit:cover;filter:saturate(.92) contrast(1.04);opacity:.92}.label{position:absolute;left:12px;top:12px;z-index:3;display:flex;align-items:baseline;gap:7px;padding:7px 10px;border:1px solid rgba(255,255,255,.15);border-radius:999px;background:rgba(12,21,27,.82);box-shadow:0 5px 14px rgba(0,0,0,.18);backdrop-filter:blur(10px);font-size:12px}.label span{font-size:10px;color:#9eb0aa}.label a{font-size:10px;color:#8de1d0;text-decoration:none;margin-left:3px;font-weight:800}.card-ui{position:absolute;left:14px;right:14px;bottom:13px;z-index:3}.status{display:flex;align-items:center;gap:7px;font-size:11px;font-weight:800;color:#b9f1dd}.status i{width:7px;height:7px;border-radius:50%;background:#64e4ba;box-shadow:0 0 0 4px rgba(100,228,186,.12)}.context{margin-top:5px;font-size:12px;color:#f0f6f4;letter-spacing:-.01em}.context-tags{display:flex;gap:5px;margin-top:8px}.context-tags span{padding:3px 7px;border-radius:999px;background:rgba(255,255,255,.10);color:#9db1ab;font-size:9px}.card:nth-child(3n+2) .status{color:#b8d8ff}.card:nth-child(3n+2) .status i{background:#83b9ff;box-shadow:0 0 0 4px rgba(131,185,255,.12)}.card:nth-child(3n) .status{color:#f3d897}.card:nth-child(3n) .status i{background:#edc56d;box-shadow:0 0 0 4px rgba(237,197,109,.12)}@media(max-width:960px){body{padding:18px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:720px){body{padding:12px}.head{display:block}.hint{display:block;margin-top:8px;white-space:normal}.grid{grid-template-columns:1fr}.card,.card img{min-height:290px;height:290px}}
-</style></head><body><header class="head"><div><h1>毕方 · 形态方案对比</h1><p>十二个结构方向同时展示，点击单张可进入交互预览。</p></div><div class="hint">羽膜 / 花冠 / 巢穴 / 轨道 / 脊柱 / 流带 / 星簇 / 触台 / 折页 / 迁徙 / 茧房 / 群岛</div></header><main class="grid">
-  <article class="card"><img alt="羽膜 形态预览" src="morphology-fan.png"><div class="label"><b>羽膜</b><span>水平展开</span><a href="preview.html?morph=fan" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>待确认</div><div class="context">3 条评审 · 毕方正在收拢</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>毕方 · 形态探索</title><style>
+*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#f5f1e9;color:#2c3733;font-family:ui-rounded,"PingFang SC","Noto Sans CJK SC",system-ui,sans-serif}body{padding:22px 18px 46px;background:radial-gradient(circle at 84% -12%,#fffdf9 0 24%,transparent 52%),linear-gradient(152deg,#f5f1e9 0%,#eaf0eb 100%)}.shell{max-width:1180px;margin:auto}.head{display:flex;justify-content:space-between;align-items:flex-end;gap:26px;padding:2px 4px 20px}.eyebrow{display:flex;align-items:center;gap:8px;color:#4c7f73;font-size:10px;font-weight:800;letter-spacing:.14em;text-transform:uppercase}.eyebrow i{display:block;width:8px;height:8px;border-radius:50%;background:#d98262;box-shadow:0 0 0 5px rgba(217,130,98,.14)}h1{margin:9px 0 0;font-size:34px;letter-spacing:-.07em;line-height:1.05;color:#26342f}.lead{max-width:600px;margin:10px 0 0;color:#66756e;font-size:14px;line-height:1.6}.note{max-width:270px;padding:12px 14px;border:1px solid rgba(81,120,106,.20);border-radius:16px;background:rgba(255,253,249,.68);color:#6f8178;font-size:11px;line-height:1.65;box-shadow:0 8px 24px rgba(76,65,50,.05)}.note strong{color:#426c61}.bar{display:flex;align-items:center;gap:9px;margin:0 0 14px;padding:10px 12px;border:1px solid rgba(81,120,106,.18);border-radius:14px;background:rgba(255,253,249,.72);color:#61736b;font-size:11px}.bar .dot{width:7px;height:7px;border-radius:50%;background:#d98262;box-shadow:0 0 0 4px rgba(217,130,98,.12)}.bar strong{color:#446c61}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}.card{position:relative;overflow:hidden;border:1px solid rgba(81,120,106,.22);border-radius:20px;background:rgba(255,253,249,.82);box-shadow:0 12px 28px rgba(67,59,47,.10);transition:transform 170ms ease,box-shadow 170ms ease}.card:hover{transform:translateY(-3px);box-shadow:0 17px 34px rgba(67,59,47,.16)}.card-link{display:block;color:inherit;text-decoration:none}.media{position:relative;aspect-ratio:1.46;overflow:hidden;background:#0d1724}.media:after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(11,19,30,.04) 48%,rgba(13,22,32,.42) 100%);pointer-events:none}.media img{display:block;width:100%;height:100%;object-fit:cover;filter:saturate(.95) contrast(1.03)}.index{position:absolute;left:12px;top:11px;z-index:2;padding:4px 7px;border:1px solid rgba(255,255,255,.58);border-radius:999px;background:rgba(12,21,31,.42);color:#f8f3e7;font-size:10px;letter-spacing:.08em}.open{position:absolute;right:12px;bottom:10px;z-index:2;padding:5px 8px;border:1px solid rgba(255,255,255,.38);border-radius:999px;background:rgba(12,21,31,.46);color:#fffaf1;font-size:10px}.copy{padding:13px 14px 14px}.name{display:flex;align-items:baseline;gap:8px}.name b{font-size:17px;letter-spacing:-.04em;color:#2d3b35}.name span{font-size:11px;color:#789087}.copy p{min-height:38px;margin:7px 0 11px;color:#61716a;font-size:12px;line-height:1.55}.meta{display:flex;gap:6px;flex-wrap:wrap}.meta span{padding:4px 7px;border-radius:999px;background:#edf3ee;color:#57766b;font-size:10px}.foot{margin-top:20px;color:#7b8a82;font-size:11px;text-align:center}.foot b{color:#4b7669;font-weight:700}@media(max-width:960px){body{padding:17px 14px 36px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.note{max-width:240px}}@media(max-width:640px){body{padding:13px 11px 28px}.head{display:block;padding:2px 3px 15px}.head h1{font-size:28px}.note{max-width:none;margin-top:13px}.lead{font-size:13px}.bar{font-size:10px}.grid{grid-template-columns:1fr;gap:12px}.media{aspect-ratio:1.58}.copy p{min-height:0}.foot{margin-top:15px}}
+</style></head><body><div class="shell"><header class="head"><div><div class="eyebrow"><i></i>BIFANG / FORM EXPLORATION</div><h1>毕方 · 形态探索</h1><p class="lead">这是一个只看“形态”的选择页。每张卡都是独立方向，不绑定箱庭房间，也不预设产品功能。先比较轮廓、节奏和动作，再决定哪些值得继续。</p></div><div class="note"><strong>仅供探索</strong><br>这里保留毕方的生命感作为比例参照，周围结构全部可以被替换、拆分或放弃。</div></header><div class="bar"><span class="dot"></span><span><strong>12 个独立方向</strong> 点击卡片进入动态原型，拖动查看空间结构。</span></div><main class="grid">
+  <article class="card" data-family="平面">
+    <a class="card-link" href="preview.html?morph=fan" aria-label="查看羽膜形态">
+      <div class="media"><img alt="羽膜 形态预览" src="morphology-fan.png"><span class="index">01</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>羽膜</b><span>横向翼展</span></div><p>把身体拉成一张可折叠的翼面。</p><div class="meta"><span>平面 / 展开</span><span>收拢 · 呼吸</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="花冠 形态预览" src="morphology-crown.png"><div class="label"><b>花冠</b><span>向上生长</span><a href="preview.html?morph=crown" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>工作中</div><div class="context">Mac 构建运行中 · 18 分钟</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+  <article class="card" data-family="轴向">
+    <a class="card-link" href="preview.html?morph=crown" aria-label="查看花冠形态">
+      <div class="media"><img alt="花冠 形态预览" src="morphology-crown.png"><span class="index">02</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>花冠</b><span>垂直生长</span></div><p>让注意力沿着一根轴向上长出层次。</p><div class="meta"><span>轴向 / 层叠</span><span>上扬 · 绽放</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="巢穴 形态预览" src="morphology-nest.png"><div class="label"><b>巢穴</b><span>向内包裹</span><a href="preview.html?morph=nest" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>记忆</div><div class="context">今天的决定已保存</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+  <article class="card" data-family="包裹">
+    <a class="card-link" href="preview.html?morph=nest" aria-label="查看巢穴形态">
+      <div class="media"><img alt="巢穴 形态预览" src="morphology-nest.png"><span class="index">03</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>巢穴</b><span>内向收拢</span></div><p>用包裹感保护一个正在形成的核心。</p><div class="meta"><span>包裹 / 向心</span><span>合拢 · 守护</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="轨道 形态预览" src="morphology-orbit.png"><div class="label"><b>轨道</b><span>环绕脉冲</span><a href="preview.html?morph=orbit" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>设备在线</div><div class="context">iPhone / Mac 已同步</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+  <article class="card" data-family="环形">
+    <a class="card-link" href="preview.html?morph=orbit" aria-label="查看轨道形态">
+      <div class="media"><img alt="轨道 形态预览" src="morphology-orbit.png"><span class="index">04</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>轨道</b><span>环绕中心</span></div><p>把变化变成围绕毕方运行的有序轨迹。</p><div class="meta"><span>环形 / 节律</span><span>旋转 · 脉冲</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="脊柱 形态预览" src="morphology-spine.png"><div class="label"><b>脊柱</b><span>骨节延展</span><a href="preview.html?morph=spine" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>进行中</div><div class="context">1 个上下文正在推进</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+  <article class="card" data-family="骨节">
+    <a class="card-link" href="preview.html?morph=spine" aria-label="查看脊柱形态">
+      <div class="media"><img alt="脊柱 形态预览" src="morphology-spine.png"><span class="index">05</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>脊柱</b><span>轴向连接</span></div><p>用一条连续骨架表达前后相连的过程。</p><div class="meta"><span>骨节 / 连续</span><span>伸展 · 传导</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="流带 形态预览" src="morphology-river.png"><div class="label"><b>流带</b><span>连续迁流</span><a href="preview.html?morph=river" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>待确认</div><div class="context">消息沿流带等待回应</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+  <article class="card" data-family="曲面">
+    <a class="card-link" href="preview.html?morph=river" aria-label="查看流带形态">
+      <div class="media"><img alt="流带 形态预览" src="morphology-river.png"><span class="index">06</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>流带</b><span>连续曲面</span></div><p>让形体像一条柔软的带子，保持方向又允许转弯。</p><div class="meta"><span>曲面 / 流动</span><span>漂移 · 回弹</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="星簇 形态预览" src="morphology-constellation.png"><div class="label"><b>星簇</b><span>节点成网</span><a href="preview.html?morph=constellation" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>记忆关联</div><div class="context">4 个节点已建立关系</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+  <article class="card" data-family="节点">
+    <a class="card-link" href="preview.html?morph=constellation" aria-label="查看星簇形态">
+      <div class="media"><img alt="星簇 形态预览" src="morphology-constellation.png"><span class="index">07</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>星簇</b><span>点线网络</span></div><p>用稀疏节点组成可以被重新连线的关系图。</p><div class="meta"><span>节点 / 连线</span><span>闪烁 · 聚散</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="触台 形态预览" src="morphology-tactile.png"><div class="label"><b>触台</b><span>可触器件</span><a href="preview.html?morph=tactile" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>可执行</div><div class="context">整理 / 询问 / 送出 / 留存</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+  <article class="card" data-family="台面">
+    <a class="card-link" href="preview.html?morph=tactile" aria-label="查看触台形态">
+      <div class="media"><img alt="触台 形态预览" src="morphology-tactile.png"><span class="index">08</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>触台</b><span>多点交互</span></div><p>把几个可触的动作压缩成一件小型器物。</p><div class="meta"><span>台面 / 组件</span><span>按压 · 回应</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="折页 形态预览" src="morphology-book.png"><div class="label"><b>折页</b><span>双面展开</span><a href="preview.html?morph=book" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>已留存</div><div class="context">第 28 页 · 原型决定</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+  <article class="card" data-family="折叠">
+    <a class="card-link" href="preview.html?morph=book" aria-label="查看折页形态">
+      <div class="media"><img alt="折页 形态预览" src="morphology-book.png"><span class="index">09</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>折页</b><span>可展开结构</span></div><p>像一本会留下折痕的立体册页，打开才看到下一层。</p><div class="meta"><span>折叠 / 层页</span><span>翻开 · 留痕</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="迁徙 形态预览" src="morphology-caravan.png"><div class="label"><b>迁徙</b><span>队列同行</span><a href="preview.html?morph=caravan" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>同行中</div><div class="context">毕方携带 4 个上下文</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+  <article class="card" data-family="队列">
+    <a class="card-link" href="preview.html?morph=caravan" aria-label="查看迁徙形态">
+      <div class="media"><img alt="迁徙 形态预览" src="morphology-caravan.png"><span class="index">10</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>迁徙</b><span>分段队列</span></div><p>让形体由多个相互牵引的段落组成。</p><div class="meta"><span>队列 / 牵引</span><span>跟随 · 停驻</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="茧房 形态预览" src="morphology-cocoon.png"><div class="label"><b>茧房</b><span>三片壳叶</span><a href="preview.html?morph=cocoon" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>孵化中</div><div class="context">跨设备感知正在长出</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
+  <article class="card" data-family="壳体">
+    <a class="card-link" href="preview.html?morph=cocoon" aria-label="查看茧房形态">
+      <div class="media"><img alt="茧房 形态预览" src="morphology-cocoon.png"><span class="index">11</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>茧房</b><span>包裹保护</span></div><p>先把变化藏进外壳，再从缝隙里露出回应。</p><div class="meta"><span>壳体 / 缝隙</span><span>收缩 · 孵化</span></div></div>
+    </a>
+  </article>
 
-  <article class="card"><img alt="群岛 形态预览" src="morphology-archipelago.png"><div class="label"><b>群岛</b><span>浮岛成群</span><a href="preview.html?morph=archipelago" target="_blank">进入</a></div><div class="card-ui"><div class="status"><i></i>已连接</div><div class="context">5 个设备节点在场</div><div class="context-tags"><span>待办</span><span>设备</span><span>记忆</span></div></div></article>
-</main></body></html>
+  <article class="card" data-family="岛屿">
+    <a class="card-link" href="preview.html?morph=archipelago" aria-label="查看群岛形态">
+      <div class="media"><img alt="群岛 形态预览" src="morphology-archipelago.png"><span class="index">12</span><span class="open">查看动态原型 ↗</span></div>
+      <div class="copy"><div class="name"><b>群岛</b><span>离散节点</span></div><p>把整体拆成彼此可感知的浮岛，保持距离也保持关系。</p><div class="meta"><span>岛屿 / 桥接</span><span>漂浮 · 连接</span></div></div>
+    </a>
+  </article>
+</main><div class="foot">形态资产会继续沉淀。最终只保留你认可的方向。</div></div></body></html>

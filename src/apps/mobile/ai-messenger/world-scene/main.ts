@@ -1750,8 +1750,15 @@ function initDiorama() {
   }
 
   function applyMorphAtmosphere(enabled: boolean) {
+    // The garden's shared water plane spans the whole three-room world. It is
+    // useful in the diorama, but would read as an accidental floor in a
+    // standalone form study.
+    waterSurface.visible = !enabled;
     if (!enabled) {
+      if (!bgSphere.parent) scene.add(bgSphere);
       bgSphere.visible = true;
+      (bgSphere.material as THREE.ShaderMaterial).visible = true;
+      renderer.setClearColor(0x000000, 0);
       scene.background = null;
       const atm = TIME_ATMOSPHERES[snapshot.environment.timeOfDay];
       bgUniforms.topColor.value.setHex(atm.bgTop);
@@ -1764,9 +1771,12 @@ function initDiorama() {
       scene.environmentIntensity = atm.envIntensity * 0.60;
       return;
     }
-    // The form lab uses the same dark, information-dense visual language as the
-    // product surface. The warm key light keeps the Bifang readable on the stage.
+    // The form lab uses a neutral dark study stage so silhouette differences stay
+    // visible. The warm key light keeps the Bifang readable without a room context.
+    scene.remove(bgSphere);
     bgSphere.visible = false;
+    (bgSphere.material as THREE.ShaderMaterial).visible = false;
+    renderer.setClearColor(0x0b121d, 1);
     scene.background = new THREE.Color(0x0b121d);
     bgUniforms.topColor.value.setHex(0x0b121d);
     bgUniforms.bottomColor.value.setHex(0x0f1a2a);
@@ -1955,13 +1965,13 @@ function initDiorama() {
       postToApp({ type: "interact", target });
       if (!window.nsh && (fieldMode || morphMode)) {
         const fieldSpeech: Partial<Record<WorldInteractTarget, string>> = {
-          corkboard: morphMode ? "这枚红色器官正在收拢 3 条评审。点它，毕方会把意见变成一封信。" : "纸上有 3 条设计评审，毕方可以先帮你收成一段回复。",
-          workbench: morphMode ? "蓝色器官里有一个正在运行的工作。它会自己呼吸，不需要你一直盯着。" : "Mac 还在运行世界构建，剩 18 分钟。先别打断它。",
-          radio: morphMode ? "设备信号从膜的边缘进来。iPhone 2 分钟前同步，Mac 仍在工作。" : "iPhone 2 分钟前同步，办公室 Mac 正在工作。",
-          bookshelf: morphMode ? "紫色器官保存着一个决定。它不是文件夹，是一段仍然会影响下一步的记忆。" : "这里保存着你今天删掉第三个房间的决定。",
+          corkboard: morphMode ? "结构节点 A：触碰会让外缘向内收拢，再慢慢回到原位。" : "纸上有 3 条设计评审，毕方可以先帮你收成一段回复。",
+          workbench: morphMode ? "结构节点 B：这里保留一拍呼吸，让相邻部件产生跟随的迟滞。" : "Mac 还在运行世界构建，剩 18 分钟。先别打断它。",
+          radio: morphMode ? "结构节点 D：边缘触点响应拖动，轨迹会沿表面传递。" : "iPhone 2 分钟前同步，办公室 Mac 正在工作。",
+          bookshelf: morphMode ? "结构节点 C：这一层记录材质和连接方式，靠近后才会显出细节。" : "这里保存着你今天删掉第三个房间的决定。",
           plant: "今天的状态有点满，先做一件小事。",
         };
-        showBubble(fieldSpeech[target] ?? "毕方把这件事记住了。", 3.6);
+        showBubble(fieldSpeech[target] ?? (morphMode ? "结构节点已响应。" : "毕方把这件事记住了。"), 3.6);
       } else if (!window.nsh && (target === "radio" || target === "cartridge")) {
         document.querySelector<HTMLButtonElement>(`[data-act="${target}"]`)?.click();
       } else if (!window.nsh) showToast(`互动：${target}`);
@@ -1979,7 +1989,7 @@ function initDiorama() {
       if (allowTap) {
         startHop();
         postToApp({ type: "bifang_pet" });
-        if (!window.nsh && !closeupDebug) showBubble("嘿嘿，再摸一下～", 1.6);
+        if (!window.nsh && !closeupDebug) showBubble(morphMode ? "表面有回应。" : "嘿嘿，再摸一下～", 1.6);
       }
       return;
     }
@@ -2243,7 +2253,38 @@ function initDiorama() {
       const baseDist = aspect < 0.75 ? Math.max(15.2, 9.6 / aspect) : Math.max(15.2, 13.7 / aspect);
       const tRatio = THREE.MathUtils.clamp((smoothVisibleRatio - 0.34) / (0.84 - 0.34), 0, 1);
       const distFactor = THREE.MathUtils.lerp(1.06, aspect < 0.75 ? 1 : 0.90, tRatio);
-      const dist = baseDist * distFactor * (1 + 0.075 * Math.sin(Math.PI * (crossing?.t ?? 0)) ** 2);
+      // Morphology is presented as a form study. Keep the subject large enough
+      // to inspect instead of leaving it as a distant thumbnail in the stage.
+      // Keep the form study close enough to inspect. The regular world uses a
+      // wide diorama framing, while the standalone morphology lab is a
+      // catalogue of silhouettes. A closer camera makes the differences in
+      // negative space, joints, and surface detail readable on a phone.
+      // Fit the widest study (the four-wing fan) inside the comparison frame.
+      // A closer value makes the phone preview crop the outer silhouette.
+      // Leave a small breathing margin around the widest fan silhouette on
+      // narrow screens. Narrow studies receive a closer framing so their
+      // joints and surface details remain inspectable on a phone. The fan is
+      // deliberately kept farther out because its horizontal wingspan is the
+      // widest silhouette in the set.
+      const mobileMorphZoom: Partial<Record<MorphologyVariant, number>> = {
+        crown: 0.44,
+        nest: 0.50,
+        orbit: 0.52,
+        spine: 0.44,
+        river: 0.56,
+        constellation: 0.50,
+        tactile: 0.56,
+        book: 0.54,
+        caravan: 0.48,
+        cocoon: 0.50,
+        archipelago: 0.50,
+      };
+      const morphologyZoom = !morphMode
+        ? 1
+        : aspect < 0.75
+          ? (mobileMorphZoom[morphologyVariant] ?? 0.66)
+          : 0.66;
+      const dist = baseDist * distFactor * morphologyZoom * (1 + 0.075 * Math.sin(Math.PI * (crossing?.t ?? 0)) ** 2);
 
       const az = Math.PI / 4 + orbitYawOffset;
       const el = 0.49 + orbitPitchOffset;
@@ -2369,6 +2410,32 @@ function initStandalonePreviewToolbar(
   `;
   document.body.appendChild(bar);
   const previewQuery = new URLSearchParams(window.location.search);
+  const morphologyOnly = previewQuery.has("morph") || previewQuery.has("form");
+  if (morphologyOnly) {
+    // The form study is intentionally a separate decision surface. Keep this
+    // route focused on comparing silhouettes instead of exposing the product
+    // room controls that belong to the main world preview.
+    bar.innerHTML = `
+      <span class="tag">形态探索</span>
+      <a href="morphology-gallery.html" style="color:#3f5149;text-decoration:none;border:1px solid rgba(89,119,105,.20);background:rgba(255,255,255,.58);border-radius:10px;padding:5px 10px;font-size:12px">返回画廊</a>
+      <button data-act="close">回到初始</button>
+      <button data-act="cheer">触发呼吸</button>
+    `;
+  }
+  const morphInfo: Record<string, { title: string; copy: string; status: string }> = {
+    fan: { title: "羽膜", copy: "四片柔性膜从核心向四向展开，先看它的低重心轮廓。", status: "基线 · 膜面 / 4 片" },
+    crown: { title: "花冠", copy: "羽片只向上生长，顶部轮廓随呼吸轻轻起伏。", status: "竖向 · 羽片 / 3 层" },
+    nest: { title: "巢穴", copy: "多重环弧向内包裹，中心会在收缩和探出之间变化。", status: "包裹 · 环弧 / 3 重" },
+    orbit: { title: "轨道", copy: "两条不对称环轨围绕核心转动，节点打破绝对的圆。", status: "环绕 · 轨道 / 2 条" },
+    spine: { title: "脊柱", copy: "骨节沿一条软轴连续延展，每一节都带一点跟随的迟滞。", status: "延展 · 骨节 / 5 枚" },
+    river: { title: "流带", copy: "一条连续带体穿过核心，转向时留下柔软的回弹。", status: "流动 · 曲面 / 1 条" },
+    constellation: { title: "星簇", copy: "稀疏节点用细线组成网络，靠近时才显出关系。", status: "连接 · 节点 / 6 枚" },
+    tactile: { title: "触台", copy: "身体和低矮器台合成一个平面，局部起伏承担触碰反馈。", status: "平面 · 触点 / 4 个" },
+    book: { title: "折页", copy: "两面页片围绕中缝开合，折痕把平面变成立体。", status: "开合 · 页片 / 2 面" },
+    caravan: { title: "迁徙", copy: "多个单元沿着一条牵引线排成队列，停下时仍会传递余势。", status: "队列 · 单元 / 5 枚" },
+    cocoon: { title: "茧房", copy: "三片半透明壳叶围住中心，开口伴随呼吸缓慢撑开。", status: "保护 · 壳叶 / 3 片" },
+    archipelago: { title: "群岛", copy: "多个浮岛保持间距又互相牵引，连接线可以断开再重连。", status: "分散 · 浮岛 / 5 座" },
+  };
   if (previewQuery.has("gallery")) {
     bar.style.display = "none";
     document.getElementById("world-toast")?.style.setProperty("display", "none");
@@ -2383,6 +2450,24 @@ function initStandalonePreviewToolbar(
     const requested = previewQuery.get("morph") ?? previewQuery.get("form");
     if (requested && ["fan", "crown", "nest", "orbit", "spine", "river", "constellation", "tactile", "book", "caravan", "cocoon", "archipelago"].includes(requested)) {
       dispatch(JSON.stringify({ type: "set_morph_variant", variant: requested }));
+      if (!previewQuery.has("gallery")) {
+        const info = morphInfo[requested];
+        const overlay = document.getElementById("morph-overlay");
+        const title = document.getElementById("morph-overlay-title");
+        const copy = document.getElementById("morph-overlay-copy");
+        const status = document.getElementById("morph-overlay-structure");
+        const motion = document.getElementById("morph-overlay-motion");
+        const material = document.getElementById("morph-overlay-material");
+        if (info && overlay && title && copy && status && motion && material) {
+          title.textContent = info.title;
+          copy.textContent = info.copy;
+          status.textContent = info.status;
+          motion.textContent = "动作 · 呼吸 / 跟随";
+          material.textContent = "材质 · 柔光 / 哑面";
+          overlay.classList.add("visible");
+        }
+        bar.style.display = "none";
+      }
     }
   }
   const times: TimeOfDay[] = ["morning", "afternoon", "evening", "night"];
