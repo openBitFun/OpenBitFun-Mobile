@@ -48,6 +48,20 @@ const BIFANG_COLOR_HEX: Record<BifangColor, string> = Object.fromEntries(
   BIFANG_COLORS.map(c => [c.key, c.hex]),
 ) as Record<BifangColor, string>;
 
+const MOBILE_MORPH_ZOOM: Partial<Record<MorphologyVariant, number>> = {
+  crown: 0.44,
+  nest: 0.50,
+  orbit: 0.52,
+  spine: 0.44,
+  river: 0.56,
+  constellation: 0.50,
+  tactile: 0.56,
+  book: 0.54,
+  caravan: 0.48,
+  cocoon: 0.50,
+  archipelago: 0.50,
+};
+
 const THEME_PALETTES: Record<
   RoomTheme,
   {
@@ -1799,6 +1813,7 @@ function initDiorama() {
       case "set_field_mode": {
         fieldMode = Boolean((msg as AppToWorldMessage & { enabled?: boolean }).enabled);
         morphMode = false;
+        applyMorphAtmosphere(false);
         fieldRoot.visible = fieldMode;
         membraneRoot.visible = false;
         cabinRoot.visible = !fieldMode;
@@ -2266,23 +2281,10 @@ function initDiorama() {
       // joints and surface details remain inspectable on a phone. The fan is
       // deliberately kept farther out because its horizontal wingspan is the
       // widest silhouette in the set.
-      const mobileMorphZoom: Partial<Record<MorphologyVariant, number>> = {
-        crown: 0.44,
-        nest: 0.50,
-        orbit: 0.52,
-        spine: 0.44,
-        river: 0.56,
-        constellation: 0.50,
-        tactile: 0.56,
-        book: 0.54,
-        caravan: 0.48,
-        cocoon: 0.50,
-        archipelago: 0.50,
-      };
       const morphologyZoom = !morphMode
         ? 1
         : aspect < 0.75
-          ? (mobileMorphZoom[morphologyVariant] ?? 0.66)
+          ? (MOBILE_MORPH_ZOOM[morphologyVariant] ?? 0.66)
           : 0.66;
       const dist = baseDist * distFactor * morphologyZoom * (1 + 0.075 * Math.sin(Math.PI * (crossing?.t ?? 0)) ** 2);
 
