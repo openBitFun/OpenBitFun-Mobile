@@ -92,3 +92,7 @@ pnpm run preview:world-gpu review android
 ```
 
 `check` 运行 NSH、TypeScript 和 Rust 检查。`test` 额外要求可用的 GPU，真实创建 wgpu 渲染管线并读回像素。`review` 等待渲染器就绪，切换特写、打盹、点醒和昼夜，保存五张截图供检查。预览窗口会回到日间全景。iOS 通过端口接入 NSH 会话。Android 开发宿主不接受附加的测试步骤，改用 ADB 与 UI Automator 捕获实际屏幕并检查毕方的颜色区域。测试时保持预览在前台，多设备时用 `ANDROID_SERIAL` 指定目标。
+
+## 十种第一性原型
+
+打开 [prototype-lab.html](../../world/prototype-lab.html) 查看十种完全不同的世界与交互方向。它们保留毕方作为生命接口，分别尝试注意力、时间、感知、意图、状态、叙事、能力、记忆、触觉和同行十种空间逻辑。每个方向都可以点击完成一次核心行为，用于评审世界模型，不代表最终产品定案。
