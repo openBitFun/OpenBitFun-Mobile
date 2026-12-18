@@ -66,3 +66,17 @@ test("reading shortcuts update both rolling and daily totals", async () => {
   await app.waitFor("text:合计 190 分钟");
   await app.waitFor("text:100%");
 });
+
+test("all native UI section types render with stable test ids", async () => {
+  const app = await open("./testing/NativeUiAllSectionsApp.tsx");
+  for (const id of [
+    "cover", "overview", "ticket", "countdown", "hero", "metrics", "progress", "chart", "form",
+    "quick", "filters", "list", "checklist", "timeline", "leaderboard", "callout", "divider",
+  ]) await app.waitFor("id:native-ui-" + id);
+  await app.press("id:native-ui-filter-filters-1");
+  await app.waitFor("text:工作");
+  await app.press("id:native-ui-check-checklist-one");
+  await app.waitFor("text:1/1");
+  await app.press("id:native-ui-quick-quick-focus");
+  await app.waitFor("text:专注");
+});

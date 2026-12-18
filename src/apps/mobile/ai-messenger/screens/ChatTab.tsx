@@ -436,7 +436,10 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     const editable = !direct() && mine && message.kind === "text";
     const liveImQuotable = direct() && !mine && message.kind === "text";
     const hasActions = editable || liveImQuotable;
-    const isAssistantProse = !direct() && !mine && message.kind === "text";
+    // Work summaries are assistant-authored prose with a distinct domain kind.
+    // Keep them on the same rich-text surface as ordinary assistant replies so
+    // they do not fall through to a user-style bubble.
+    const isAssistantProse = !direct() && !mine && (message.kind === "text" || message.kind === "work_summary");
     const memoSaved = () => p.state.memories.some(m => m.id === "memo-" + message.id);
     const previous = () => p.state.proposals.find(t => t.id === "proposal-from-" + message.id &&
       t.conversationId === message.conversationId && t.status !== "dismissed");

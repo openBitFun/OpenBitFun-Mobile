@@ -31,7 +31,7 @@ import { Action, FormField } from "../ui";
 
 ## 运行与检查
 
-使用 NSH CLI 0.9.0。从仓库根目录进入原型。
+使用 NSH CLI 0.10.0。从仓库根目录进入原型。
 
 ```sh
 cd src/apps/mobile/ai-messenger
