@@ -166,3 +166,11 @@ AGENTS.override.md
 
 # Bundled Local GenUI documents projected by prepare:assets.
 /src/shared/generative-ui/generated/mobile/
+
+# Local automation credentials and queues
+.env
+.env.*
+!.env.example
+/src/apps/automation/*.pem
+/src/apps/automation/*.sqlite*
+/src/apps/automation/credentials*
