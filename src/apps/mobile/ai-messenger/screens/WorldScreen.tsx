@@ -327,7 +327,7 @@ export function WorldScreen() {
     };
   });
   const activeRoom = () => worldState().activeRoom;
-  const pillClass = "bg-card/95 border border-border/70";
+  const pillClass = "bg-card/70 border border-white/25";
   const moodDotClass = () => {
     const mood = snap().bifang.mood;
     if (mood === "awaiting") return "bg-obf-warning-ink";
@@ -435,9 +435,9 @@ export function WorldScreen() {
     {/* Minimal floating top chrome */}
     <View class="absolute left-0 right-0 px-4" style={{ top: safeArea().top + 6, pointerEvents: "box-none" }}>
       <View class="flex-row items-center justify-between gap-2" style={{ pointerEvents: "box-none" }}>
-        <View testID="world-room-indicator" class={`flex-row items-center gap-2 rounded-full px-3 py-2 ${pillClass}`}>
+        <View testID="world-room-indicator" class={`flex-row items-center gap-1.5 rounded-full px-2.5 py-1.5 ${pillClass}`}>
           <View class="h-1.5 w-1.5 rounded-full bg-obf-brand-dot"/>
-          <Copy size={12} bold>{ROOMS.find(room => room.key === activeRoom())?.label ?? "小屋"}</Copy>
+          <Copy size={11} bold>{ROOMS.find(room => room.key === activeRoom())?.label ?? "小屋"}</Copy>
           {moodDotClass() ? (
             <View class="pl-1 items-center justify-center">
               <View class={`h-2 w-2 rounded-full ${moodDotClass()}`}/>
@@ -450,7 +450,7 @@ export function WorldScreen() {
             <Button testID="world-camera"
               accessibilityLabel={closeUp() ? "看小屋" : "看毕方"}
               onPress={() => { hapticSelection(); closeUp.set(!closeUp()); }}
-              class={`w-9 h-9 rounded-full items-center justify-center ${pillClass}`}>
+              class={`w-8 h-8 rounded-full items-center justify-center ${pillClass}`}>
               <ControlIcon name={closeUp() ? "zoomOut" : "zoomIn"} size={18}/>
             </Button>
           ) : null}
@@ -461,7 +461,7 @@ export function WorldScreen() {
               hapticSelection();
               activeSheet.set("mirror");
             }}
-            class={`w-9 h-9 rounded-full items-center justify-center ${pillClass}`}>
+            class={`w-8 h-8 rounded-full items-center justify-center ${pillClass}`}>
             <ControlIcon name="palette" size={17}/>
           </Button>
 
@@ -473,7 +473,7 @@ export function WorldScreen() {
               hapticSelection();
               hubOpen.set(true);
             }}
-            class={`w-9 h-9 rounded-full items-center justify-center ${pillClass}`}>
+            class={`w-8 h-8 rounded-full items-center justify-center ${pillClass}`}>
             <View style={{ position: "relative" }}>
               <ControlIcon name="menu" size={17}/>
               {hasAttentionDot() ? (

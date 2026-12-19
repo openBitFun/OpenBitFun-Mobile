@@ -31,22 +31,22 @@ export function CabinPins(p: {
     const board = place === "corkboard";
     const label = () => desk ? deskLabel() : board ? (p.todos ? "待办 " + p.todos : "待办墙")
       : p.work.artifactCount ? "交付 " + p.work.artifactCount : "书架";
-    const x = () => Math.max(51, Math.min(size().width - 51, p.positions[place].x * size().width));
+    const x = () => Math.max(45, Math.min(size().width - 45, p.positions[place].x * size().width));
     const y = () => p.positions[place].y * viewportHeight();
     const gap = () => Math.min(60, Math.max(36, size().width * (desk ? 0.095 : 0.115)));
     const top = () => desk ? y() + gap() : y() - gap() - 42;
     const waiting = () => desk && p.work.waitingCount > 0;
     return <View class="absolute items-center" style={{
-      pointerEvents: "box-none", left: x() - 51, width: 102, top: top(),
+      pointerEvents: "box-none", left: x() - 45, width: 90, top: top(),
     }}>
       <View class="absolute bg-card/90" style={{ width: 1, top: desk ? -20 : 36, height: 26, pointerEvents: "none" }}/>
       <View class="absolute w-2 h-2 rounded-full bg-card border border-border" style={{ top: desk ? -24 : 59, pointerEvents: "none" }}/>
       <Button testID={"pin-" + place} accessibilityLabel={label()} onPress={() => p.visit(place)}
-        class="min-h-11 justify-center active:opacity-70">
-        <View class={`flex-row items-center gap-1.5 px-3 py-1.5 rounded-full border border-border/60 ${waiting() ? "bg-obf-warning" : "bg-card"}`}>
+        class="min-h-10 justify-center active:opacity-70">
+        <View class={`flex-row items-center gap-1.5 px-2.5 py-1 rounded-full border border-white/30 ${waiting() ? "bg-obf-warning/90" : "bg-background/35"}`}>
           <ControlIcon name={board ? "check" : desk ? (waiting() ? "bell" : "laptop") : "memory"}
-            tone={waiting() ? "warning" : board ? "link" : "default"} size={14}/>
-          <Copy bold lines={1} size={12} class={waiting() ? "text-obf-warning-ink" : ""}>{label()}</Copy>
+            tone={waiting() ? "warning" : board ? "link" : "default"} size={13}/>
+          <Copy bold lines={1} size={11} class={waiting() ? "text-obf-warning-ink" : ""}>{label()}</Copy>
         </View>
       </Button>
     </View>;

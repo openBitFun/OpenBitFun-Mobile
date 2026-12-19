@@ -19,17 +19,19 @@ export function WorldWaypoints(p: {
   function shore(edge: Shore, destination: RoomId) {
     const x = () => p.positions[edge].x * size().width;
     const y = () => p.positions[edge].y * height();
+    const arrow = edge === "leftExit" ? "←" : "→";
     return <View class="absolute items-center" style={{
       pointerEvents: "box-none",
-      width: 80,
-      left: Math.max(4, Math.min(size().width - 84, x() - 40)),
+      width: 96,
+      left: Math.max(4, Math.min(size().width - 100, x() - 48)),
       top: Math.max(safeArea().top + 46, Math.min(size().height - safeArea().bottom - 112, y() + 8)),
     }}>
       <Button testID={"world-waypoint-" + destination} accessibilityLabel={"前往" + LABELS[destination]}
         onPress={() => p.visit(destination)}
-        class="h-11 w-20 items-center justify-center active:opacity-70">
-        <View class="h-8 min-w-16 flex-row items-center justify-center rounded-full border border-white/35 bg-card/65 px-3">
-          <Copy size={12} bold lines={1}>{LABELS[destination]}</Copy>
+        class="h-10 w-24 items-center justify-center active:opacity-70">
+        <View class="h-7 min-w-20 flex-row items-center justify-center gap-1 rounded-full border border-white/25 bg-background/35 px-2.5">
+          <Copy size={11} muted>{arrow}</Copy>
+          <Copy size={11} bold lines={1}>{LABELS[destination]}</Copy>
         </View>
       </Button>
     </View>;

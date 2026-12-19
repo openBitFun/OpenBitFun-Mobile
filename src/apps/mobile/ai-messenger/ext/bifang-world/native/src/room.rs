@@ -156,6 +156,38 @@ impl Scene {
             postcard: false,
         });
     }
+
+    /// The original reference asset gives the antenna orb a very large
+    /// presence in the portrait camera. Scale only the orb section of mode 6
+    /// around the collar so the face remains the visual anchor at phone size.
+    pub fn refine_character_landmarks(&self, vertices: &mut [f32]) {
+        for item in self
+            .draws
+            .iter()
+            .filter(|item| item.zone == "pet" && item.mode == 6)
+        {
+            for index in item.start as usize..(item.start + item.count) as usize {
+                let base = index * 12;
+                let y = vertices[base + 1];
+                if y <= 0.43 {
+                    continue;
+                }
+                let scale = 0.84_f32;
+                vertices[base] *= scale;
+                vertices[base + 1] = 0.244 + (y - 0.244) * scale;
+                vertices[base + 2] *= scale;
+                // Keep the orb's normal unit length after the non-uniform
+                // transform around the collar.
+                let nx = vertices[base + 4];
+                let ny = vertices[base + 5];
+                let nz = vertices[base + 6];
+                let length = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
+                vertices[base + 4] = nx / length;
+                vertices[base + 5] = ny / length;
+                vertices[base + 6] = nz / length;
+            }
+        }
+    }
 }
 
 #[cfg(test)]

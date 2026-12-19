@@ -149,8 +149,14 @@ fn place(point: vec3f, mode: u32) -> vec3f {
     let fibre = normalize(tangent);
     let h = normalize(normalize(f.eye.xyz-root)+vec3f(.61,.68,-.4));
     let sheen = pow(saturate(1.-abs(dot(fibre,h)-.28)),4.) * t * (0.38+0.62*guard);
+    // Keep the silhouette fluffy while giving the crown and cheek plane a
+    // readable value gradient. This stops the coat collapsing into one blue
+    // noise mass in the wide shot.
+    let crown = smoothstep(-.72,.78,d.y);
+    let cheek = smoothstep(.34,.92,d.z) * (1.-smoothstep(.68,1.,abs(d.x)));
+    let coatLight = 0.90 + 0.10*crown + 0.045*cheek;
     return Surface(f.camera*vec4f(world,1),world,normal,
-        vec4f(f.tint.rgb*variety,1),vec2f(t,sheen),9u);
+        vec4f(f.tint.rgb*variety*coatLight,1),vec2f(t,sheen),9u);
 }
 
 fn film(input: vec3f) -> vec3f {
@@ -195,8 +201,11 @@ struct SkyPoint {
     let night = f.eye.w;
     let dusk = saturate(f.stage.w);
     let dawn = saturate(-f.stage.w);
-    let top = mix(mix(vec3f(.55,.74,.90),vec3f(.009,.016,.048),night),vec3f(.068,.067,.166),dusk);
-    let bottom = mix(mix(vec3f(.91,.87,.77),vec3f(.035,.059,.121),night),vec3f(.54,.28,.232),dusk);
+    // Keep a readable horizon at night. The previous near-black gradient
+    // isolated every room as a floating card even when the shared passage was
+    // visible underneath it.
+    let top = mix(mix(vec3f(.55,.74,.90),vec3f(.018,.032,.072),night),vec3f(.068,.067,.166),dusk);
+    let bottom = mix(mix(vec3f(.42,.56,.61),vec3f(.10,.17,.22),night),vec3f(.54,.28,.232),dusk);
     let at = vec2f(s.uv.x-.5,(s.uv.y-f.stage.y)/f.stage.x);
     let haze = 1.-smoothstep(.05,.93,length(at));
     let shade = at-vec2f(0,.32);
