@@ -1124,15 +1124,15 @@ export function WorldDialogueLayer(p: {
     {/* Organic floating ambient bubbles when veil is closed */}
     {!showVeil() ? <View class="absolute left-0 right-0 bottom-0" style={{ pointerEvents: "box-none" }}>
       {/* Soft feathered atmospheric backdrop just under the bottom composer */}
-      <View class="absolute left-0 right-0 bottom-0 bg-background/70" style={{
-        height: bottomInset() + composerHeight() + 44,
+      <View class="absolute left-0 right-0 bottom-0 bg-background/45" style={{
+        height: bottomInset() + composerHeight() + 22,
         pointerEvents: "none",
-        backdropFilter: "blur(8px)",
+        backdropFilter: "blur(5px)",
         maskImage: "linear-gradient(to top, black 0%, black 42%, rgba(0,0,0,0.45) 75%, transparent 100%)",
       }}/>
 
       <View class="px-3.5 gap-2" onLayout={e => p.onAmbientHeight(e.bounds.size.height)}
-        style={{ paddingBottom: bottomInset() + composerHeight() + 8, pointerEvents: "box-none" }}>
+        style={{ paddingBottom: bottomInset() + composerHeight() + 4, pointerEvents: "box-none" }}>
         {/* Live approval always surfaces cleanly even in clean mode */}
         {liveApprovals().length > 0 ? <View class="gap-2">
           <ApprovalCard

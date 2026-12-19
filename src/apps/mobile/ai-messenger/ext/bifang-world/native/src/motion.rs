@@ -183,7 +183,10 @@ impl Motion {
         let ratio = self.ratio.unwrap_or(0.92);
         let az = std::f32::consts::FRAC_PI_4 + self.orbit[0];
         let el = 0.49 + self.orbit[1];
-        let wide = 15.2_f32.max(9.6 / aspect) * (1. + 0.16 * (0.62 - ratio).max(0.));
+        // Portrait phones otherwise leave a large empty field around the
+        // room. Bring the shared diorama closer while keeping the full floor
+        // and both exits readable above the composer.
+        let wide = 15.2_f32.max(8.3 / aspect) * (1. + 0.16 * (0.62 - ratio).max(0.));
         let close = 4.65_f32.max(2.68 / aspect);
         // Interpolate logarithmic distance for an even change in apparent size.
         let dist = (1. + 0.075 * travel.strength()) * wide * (close / wide).powf(z);
@@ -225,11 +228,13 @@ impl Motion {
             + 0.11 * settle
             - 0.14 * rest;
         let size = 1. - stretch * 0.48;
+        // A slightly taller, narrower chest reads as a small bird-like body
+        // in the medium shot while keeping the soft rounded silhouette.
         let body = Mat4::from_translation(pos)
             * Mat4::from_rotation_y(yaw)
             * Mat4::from_rotation_x(pitch)
             * Mat4::from_rotation_z(roll)
-            * Mat4::from_scale(vec3(size, 1. + stretch, size) * 1.78);
+            * Mat4::from_scale(vec3(size * 0.94, (1. + stretch) * 1.08, size * 0.94) * 1.78);
         // The antenna trails takeoff and swings forward after both landings.
         let spring = |start: f32| {
             let age = (t - start).max(0.);

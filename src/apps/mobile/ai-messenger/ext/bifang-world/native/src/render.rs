@@ -91,6 +91,7 @@ impl Renderer {
             .chunks_exact(4)
             .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
             .collect();
+        scene.refine_character_landmarks(&mut vertices);
         scene.add_procedural_body(&mut vertices);
         let geometry = vertex_buffer(
             "cabin and Rust sculpted coat",
@@ -361,9 +362,32 @@ impl Renderer {
                 "cabin" => Place::Cabin,
                 _ => motion.travel.place,
             };
+            // Adjacent rooms are useful while crossing the shared shoreline,
+            // but their cutaway floor and wall shells project as bright wedges
+            // once the destination is settled. Keep the common water/passage
+            // meshes in every room and draw the neighbouring room only during
+            // the hand-off animation.
+            if motion.travel.from.is_none()
+                && item.zone != "water"
+                && zone != motion.travel.place
+            {
+                continue;
+            }
+            // The exporter also contains an opaque water bed under the
+            // translucent shoreline. Its mode-30 fade is meant for blending,
+            // so writing it through the opaque pass creates a white triangular
+            // leak at the edge of portrait cameras. The translucent surface
+            // remains and supplies the animated water and bridge context.
+            if item.zone == "water" && item.mode == 30 && !item.alpha {
+                continue;
+            }
             if self.size.0 < self.size.1
                 && zone != motion.travel.place
-                && (motion.travel.camera().x - zone.origin().x).abs() > 5.35
+                // Keep the nearest neighbouring room in the portrait frame.
+                // The old cutoff hid every adjacent island and made each room
+                // read as a separate card. The shared passage now provides a
+                // visible shoreline and bridge, so only the far room is culled.
+                && (motion.travel.camera().x - zone.origin().x).abs() > 8.4
                 && motion.orbit[0].abs() < 0.1
             {
                 continue;
