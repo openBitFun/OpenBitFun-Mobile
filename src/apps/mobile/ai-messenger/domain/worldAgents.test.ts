@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createCleanState } from "./model.ts";
-import { projectWorldAgentEncounters, projectWorldAgents, worldAgentActivityFor } from "./worldAgents.ts";
+import {
+  projectWorldAgentEncounterViews,
+  projectWorldAgentEncounters,
+  projectWorldAgents,
+  worldAgentActivityFor,
+  worldAgentEncounterLabel,
+} from "./worldAgents.ts";
 
 const now = new Date(2026, 11, 19, 10, 0).getTime();
 
@@ -68,5 +74,73 @@ test("projects social encounters for delegation, approval and delivery", () => {
   assert.deepEqual(encounters.map(item => item.kind).sort(), ["approval", "delegation", "delivery"].sort());
   assert.equal(encounters.find(item => item.kind === "delegation")?.toAgentId, "worker");
   assert.equal(encounters.find(item => item.kind === "approval")?.toAgentId, null);
+});
+
+test("projects a conversation encounter and ignores user replies and reply-chain duplicates", () => {
+  const state = createCleanState();
+  state.agents.push({ id: "worker", name: "小羽", role: "执行 Agent", description: "", capabilities: [], availability: "busy" });
+  state.conversations.push({
+    id: "team", title: "协作", kind: "direct", participantIds: ["bifang", "worker"],
+    messageIds: [], unreadCount: 0, revision: 0,
+  });
+  state.messages.push({
+    id: "agent-message", conversationId: "team", authorId: "worker", text: "构建已经完成，交给毕方验收。",
+    createdAt: now - 500, kind: "text",
+  });
+  state.messages.push({
+    id: "agent-reply", conversationId: "team", authorId: "bifang", text: "收到。",
+    createdAt: now - 200, replyToId: "agent-message", kind: "text",
+  });
+  state.messages.push({
+    id: "user-message", conversationId: "team", authorId: "user", text: "好的",
+    createdAt: now - 100, kind: "text",
+  });
+
+  const encounters = projectWorldAgentEncounters(state, now);
+  assert.equal(encounters.length, 1);
+  assert.equal(encounters[0]?.kind, "conversation");
+  assert.equal(encounters[0]?.fromAgentId, "worker");
+  assert.equal(encounters[0]?.toAgentId, "bifang");
+  assert.equal(encounters[0]?.room, projectWorldAgents(state, now).find(item => item.id === "worker")?.room);
+  assert.equal(worldAgentEncounterLabel(encounters[0]!), "Agent 交流 · 构建已经完成，交给毕方验收。");
+});
+
+test("encounter views resolve both NPC endpoints and retain approval without a target", () => {
+  const state = createCleanState();
+  state.agents.push({ id: "worker", name: "小羽", role: "执行 Agent", description: "", capabilities: [], availability: "busy" });
+  state.proposals.push({
+    id: "proposal-view", conversationId: "primary", proposerAgentId: "bifang", ownerAgentId: "worker",
+    title: "运行回归测试", objective: "", suggestedTarget: "mobile", status: "pending", createdAt: now - 50,
+  });
+  state.approvals.push({
+    id: "approval-view", taskId: "task-view", requesterAgentId: "bifang", target: "connected", resource: "MacBook",
+    operation: "execute", purpose: "测试", status: "pending", createdAt: now - 40, expiresAt: now + 1000,
+  });
+
+  const views = projectWorldAgentEncounterViews(state, now);
+  const delegation = views.find(view => view.encounter.kind === "delegation");
+  const approval = views.find(view => view.encounter.kind === "approval");
+  assert.equal(delegation?.from?.id, "bifang");
+  assert.equal(delegation?.to?.id, "worker");
+  assert.equal(approval?.from?.id, "bifang");
+  assert.equal(approval?.to, null);
+});
+
+test("expired and stale encounters are omitted from the projection", () => {
+  const state = createCleanState();
+  state.proposals.push({
+    id: "old-proposal", conversationId: "primary", proposerAgentId: "bifang", ownerAgentId: "missing",
+    title: "过期派发", objective: "", suggestedTarget: "mobile", status: "pending", createdAt: now - 16 * 60 * 1000,
+  });
+  state.approvals.push({
+    id: "expired-approval", taskId: "task-old", requesterAgentId: "bifang", target: "connected", resource: "MacBook",
+    operation: "write", purpose: "过期", status: "pending", createdAt: now - 1000, expiresAt: now - 1,
+  });
+  state.tasks.push({
+    id: "old-task", conversationId: "primary", title: "过期交付", objective: "", ownerAgentId: "bifang",
+    requestedTarget: "mobile", effectiveTarget: "mobile", status: "completed", runIds: [], instructionIds: [],
+    createdAt: now - 16 * 60 * 1000, updatedAt: now - 16 * 60 * 1000,
+  });
+  assert.deepEqual(projectWorldAgentEncounters(state, now), []);
 });
 

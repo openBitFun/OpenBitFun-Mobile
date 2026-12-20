@@ -1,6 +1,5 @@
 import type {
   Agent,
-  LiveApprovalRequest,
   Message,
   RemoteSession,
   State,
@@ -56,6 +55,18 @@ export interface WorldAgentEncounter {
   room: WorldAgentRoom;
   startedAt: number;
   expiresAt: number;
+}
+
+/**
+ * An encounter with the NPC records already resolved. Keeping the endpoints
+ * on the projection makes renderers independent from the product State shape
+ * and lets WebGL/native surfaces render a handoff without doing their own
+ * agent lookup.
+ */
+export interface WorldAgentEncounterView {
+  encounter: WorldAgentEncounter;
+  from: WorldAgentNpc | null;
+  to: WorldAgentNpc | null;
 }
 
 const RECENT_MESSAGE_MS = 90 * 1000;
@@ -257,11 +268,15 @@ export function projectWorldAgentEncounters(state: State, now = Date.now()): Wor
     });
   }
   const byId = new Map(state.messages.map(message => [message.id, message]));
+  const projectedAgents = projectWorldAgents(state, now);
+  const projectedById = new Map(projectedAgents.map(agent => [agent.id, agent]));
   for (const message of state.messages) {
     if (message.authorId === "user" || now - message.createdAt > RECENT_MESSAGE_MS) continue;
     const conversation = state.conversations.find(item => item.id === message.conversationId);
     const recipient = conversation?.participantIds.find(id => id !== message.authorId && state.agents.some(agent => agent.id === id));
     if (!recipient) continue;
+    const text = message.text.trim();
+    if (!text) continue;
     // Keep one encounter per reply chain. This prevents a streaming message
     // from creating a growing stack of identical speech bubbles.
     if (message.replyToId && byId.has(message.replyToId)) continue;
@@ -270,8 +285,11 @@ export function projectWorldAgentEncounters(state: State, now = Date.now()): Wor
       kind: "conversation",
       fromAgentId: message.authorId,
       toAgentId: recipient,
-      text: message.text.trim().slice(0, 96),
-      room: "studio",
+      text: text.slice(0, 96),
+      // Conversations happen where the speaking NPC currently is. This is
+      // important when the primary agent is waiting in the cabin or a remote
+      // worker is visible in the studio/garden.
+      room: projectedById.get(message.authorId)?.room ?? "studio",
       startedAt: message.createdAt,
       expiresAt: message.createdAt + RECENT_MESSAGE_MS,
     });
@@ -290,6 +308,31 @@ export function projectWorldAgentEncounters(state: State, now = Date.now()): Wor
     });
   }
   return encounters.sort((a, b) => b.startedAt - a.startedAt);
+}
+
+/**
+ * Resolves encounter endpoints against the same stable NPC projection used by
+ * the scene. A missing endpoint is represented by null because proposals and
+ * approvals can outlive a removed agent or a disconnected device session.
+ */
+export function projectWorldAgentEncounterViews(state: State, now = Date.now()): WorldAgentEncounterView[] {
+  const agents = projectWorldAgents(state, now);
+  const byId = new Map(agents.map(agent => [agent.id, agent]));
+  return projectWorldAgentEncounters(state, now).map(encounter => ({
+    encounter,
+    from: byId.get(encounter.fromAgentId) ?? null,
+    to: encounter.toAgentId ? byId.get(encounter.toAgentId) ?? null : null,
+  }));
+}
+
+/** Short copy suitable for an encounter bubble or an accessibility label. */
+export function worldAgentEncounterLabel(encounter: WorldAgentEncounter): string {
+  switch (encounter.kind) {
+    case "delegation": return `派发给 Agent · ${encounter.text}`;
+    case "approval": return `等待你的确认 · ${encounter.text}`;
+    case "conversation": return `Agent 交流 · ${encounter.text}`;
+    case "delivery": return `已交付 · ${encounter.text}`;
+  }
 }
 
 export function worldAgentActivityFor(state: State, agentId: string, now = Date.now()): WorldAgentActivity {
