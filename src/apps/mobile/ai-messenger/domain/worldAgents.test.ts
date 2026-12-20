@@ -40,6 +40,47 @@ test("projects running, awaiting, delegating and offline agent NPC states", () =
   assert.equal(worldAgentActivityFor(state, "worker", now), "working");
 });
 
+test("keeps a busy Agent visibly working while task evidence is catching up", () => {
+  const state = createCleanState();
+  state.agents.push({ id: "busy-only", name: "小羽", role: "执行 Agent", description: "", capabilities: [], availability: "busy" });
+  assert.equal(worldAgentActivityFor(state, "busy-only", now), "working");
+  assert.equal(projectWorldAgents(state, now).find(item => item.id === "busy-only")?.activity, "working");
+});
+
+test("maps a recent user message to the Agent's talking state", () => {
+  const state = createCleanState();
+  state.messages.push({
+    id: "user-primary-message",
+    conversationId: "primary",
+    authorId: "user",
+    text: "请看一下今天的进展",
+    createdAt: now - 200,
+    kind: "text",
+  });
+  const primary = projectWorldAgents(state, now).find(item => item.id === "bifang");
+  assert.equal(primary?.activity, "talking");
+  assert.equal(primary?.speech, "请看一下今天的进展");
+
+  state.agents.push({ id: "worker", name: "小羽", role: "执行 Agent", description: "", capabilities: [], availability: "available" });
+  state.conversations.push({ id: "worker-direct", title: "小羽", kind: "direct", participantIds: ["user", "worker"], messageIds: [], unreadCount: 0, revision: 0 });
+  state.messages.push({ id: "user-worker-message", conversationId: "worker-direct", authorId: "user", text: "帮我确认构建结果", createdAt: now - 100, kind: "text" });
+  const worker = projectWorldAgents(state, now).find(item => item.id === "worker");
+  assert.equal(worker?.activity, "talking");
+  assert.equal(worker?.speech, "帮我确认构建结果");
+});
+
+test("shows a run waiting for approval even when the approval record is delayed", () => {
+  const state = createCleanState();
+  state.agents.push({ id: "worker", name: "小羽", role: "执行 Agent", description: "", capabilities: [], availability: "busy" });
+  state.tasks.push({
+    id: "approval-lag", conversationId: "primary", title: "等待授权", objective: "", ownerAgentId: "worker",
+    requestedTarget: "connected", effectiveTarget: "connected", status: "queued", runIds: ["approval-run"], currentRunId: "approval-run",
+    instructionIds: [], createdAt: now - 500, updatedAt: now - 100,
+  });
+  state.runs.push({ id: "approval-run", taskId: "approval-lag", attempt: 1, target: "connected", status: "waiting_approval", startedAt: now - 100 });
+  assert.equal(projectWorldAgents(state, now).find(item => item.id === "worker")?.activity, "awaiting_approval");
+});
+
 test("projects remote sessions as visible NPCs with device and session identity", () => {
   const state = createCleanState();
   state.remoteSessions.push({
@@ -103,6 +144,23 @@ test("projects a conversation encounter and ignores user replies and reply-chain
   assert.equal(encounters[0]?.toAgentId, "bifang");
   assert.equal(encounters[0]?.room, projectWorldAgents(state, now).find(item => item.id === "worker")?.room);
   assert.equal(worldAgentEncounterLabel(encounters[0]!), "Agent 交流 · 构建已经完成，交给毕方验收。");
+});
+
+test("projects a primary Agent reply as a user-facing encounter", () => {
+  const state = createCleanState();
+  state.messages.push({
+    id: "primary-reply",
+    conversationId: "primary",
+    authorId: "bifang",
+    text: "我已经把今天的工作整理好了。",
+    createdAt: now - 300,
+    kind: "text",
+  });
+  const encounter = projectWorldAgentEncounters(state, now).find(item => item.id === "conversation:primary-reply");
+  assert.equal(encounter?.kind, "conversation");
+  assert.equal(encounter?.fromAgentId, "bifang");
+  assert.equal(encounter?.toAgentId, null);
+  assert.equal(encounter?.room, "cabin");
 });
 
 test("encounter views resolve both NPC endpoints and retain approval without a target", () => {

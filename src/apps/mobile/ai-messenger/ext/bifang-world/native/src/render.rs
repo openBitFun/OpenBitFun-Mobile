@@ -38,6 +38,7 @@ pub(crate) struct Renderer {
     npc_vertex_count: u32,
     npc_centers: Vec<Vec3>,
     npc_ids: Vec<String>,
+    last_agent_markers: Option<String>,
     pub size: (u32, u32),
     pub format: gpu::TextureFormat,
 }
@@ -487,6 +488,7 @@ impl Renderer {
             npc_vertex_count: 0,
             npc_centers: Vec::new(),
             npc_ids: Vec::new(),
+            last_agent_markers: None,
             size,
             format,
         }
@@ -781,12 +783,14 @@ impl Renderer {
             let Some(from) = centers.get(encounter.from_agent_id.as_str()).copied() else {
                 continue;
             };
-            let Some(to_id) = encounter.to_agent_id.as_deref() else {
-                continue;
-            };
-            let Some(to) = centers.get(to_id).copied() else {
-                continue;
-            };
+            // A null endpoint is a reply to the user in a primary/topic
+            // thread. Give it a stable near-field anchor so native shows the
+            // same speaking-to-you gesture as the WebView scene.
+            let to = encounter
+                .to_agent_id
+                .as_deref()
+                .and_then(|to_id| centers.get(to_id).copied())
+                .unwrap_or_else(|| place.origin() + vec3(0., 0.54, -1.35));
             let color = match encounter.kind.as_str() {
                 "approval" => [1., 0.58, 0.12, 0.82],
                 "delivery" => [0.16, 0.82, 0.48, 0.82],
@@ -892,6 +896,37 @@ impl Renderer {
         }
         let camera = glam::Mat4::from_cols_array_2d(data[..4].try_into().unwrap());
         self.update_npcs(frame, motion, agents, encounters);
+        // Native cannot draw text inside WGSL. Emit a sparse, quantized marker
+        // stream for the host overlay instead. Positions move in hundredths
+        // of the viewport so active NPCs do not cause a 30 Hz layout update.
+        let mut marker_rows = Vec::with_capacity(self.npc_centers.len());
+        for (index, center) in self.npc_centers.iter().enumerate() {
+            let Some(id) = self.npc_ids.get(index) else {
+                continue;
+            };
+            let Some(agent) = agents.iter().find(|agent| &agent.id == id) else {
+                continue;
+            };
+            let projected = camera.project_point3(*center + vec3(0., 0.50, 0.));
+            if !projected.is_finite() || projected.z > 1.0 {
+                continue;
+            }
+            let quantize = |value: f32| (value * 100.).round() / 100.;
+            marker_rows.push(serde_json::json!({
+                "id": agent.id,
+                "name": agent.name,
+                "status": if agent.status_label.is_empty() { agent.activity.label() } else { agent.status_label.as_str() },
+                "activity": agent.activity.wire_name(),
+                "progress": agent.progress,
+                "x": quantize((0.5 + projected.x * 0.5).clamp(0., 1.)),
+                "y": quantize((0.5 - projected.y * 0.5).clamp(0., 1.)),
+            }));
+        }
+        let marker_signature = serde_json::to_string(&marker_rows).unwrap_or_default();
+        if self.last_agent_markers.as_deref() != Some(marker_signature.as_str()) {
+            frame.emit("agentMarkers", serde_json::json!({ "agents": marker_rows }));
+            self.last_agent_markers = Some(marker_signature);
+        }
         // No marker traffic while idle, stroking or in the close camera.
         if motion.travel.from.is_some() {
             self.last_camera = None;

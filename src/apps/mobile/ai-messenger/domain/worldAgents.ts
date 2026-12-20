@@ -83,6 +83,7 @@ type AgentSignals = {
   run: State["runs"][number] | undefined;
   approval: State["approvals"][number] | undefined;
   proposal: TaskProposal | undefined;
+  recentIncoming: Message | undefined;
   recentMessage: Message | undefined;
   recentCompleted: Task | undefined;
 };
@@ -112,25 +113,40 @@ function taskSignals(state: State, agentId: string, now: number): AgentSignals {
   const recentMessage = state.messages
     .filter(item => item.authorId === agentId && now - item.createdAt >= 0 && now - item.createdAt <= RECENT_MESSAGE_MS)
     .sort((a, b) => b.createdAt - a.createdAt)[0];
+  const userConversationIds = new Set(
+    state.conversations
+      .filter(conversation => conversation.participantIds.includes(agentId) &&
+        (conversation.participantIds.includes("user") ||
+          (agentId === "bifang" && conversation.kind !== "direct")))
+      .map(conversation => conversation.id),
+  );
+  const recentIncoming = state.messages
+    .filter(item => item.authorId === "user" && userConversationIds.has(item.conversationId) && now - item.createdAt >= 0 && now - item.createdAt <= RECENT_MESSAGE_MS)
+    .sort((a, b) => b.createdAt - a.createdAt)[0];
   const recentCompleted = tasks.find(item => item.status === "completed" && now - item.updatedAt >= 0 && now - item.updatedAt <= RECENT_COMPLETION_MS);
-  return { task, run, approval, proposal, recentMessage, recentCompleted };
+  return { task, run, approval, proposal, recentIncoming, recentMessage, recentCompleted };
 }
 
 function sessionSignals(state: State, session: RemoteSession): AgentSignals {
   const task = session.linkedTaskId ? state.tasks.find(item => item.id === session.linkedTaskId) : undefined;
   const run = task?.currentRunId ? state.runs.find(item => item.id === task.currentRunId) : undefined;
   const approval = task?.approvalId ? state.approvals.find(item => item.id === task.approvalId && item.status === "pending") : undefined;
-  return { task, run, approval, proposal: undefined, recentMessage: undefined, recentCompleted: undefined };
+  return { task, run, approval, proposal: undefined, recentIncoming: undefined, recentMessage: undefined, recentCompleted: undefined };
 }
 
 function activityFor(signals: AgentSignals, availability: Agent["availability"], remote?: RemoteSession): WorldAgentActivity {
   if (availability === "offline" || remote?.status === "offline") return "offline";
-  if (signals.approval || remote?.status === "awaiting_approval" || signals.task?.status === "needs_input") return "awaiting_approval";
+  if (signals.approval || remote?.status === "awaiting_approval" || signals.task?.status === "needs_input" || signals.run?.status === "waiting_approval") return "awaiting_approval";
   if (signals.proposal) return "delegating";
-  if (signals.task?.status === "failed" || signals.task?.status === "cancelled" || signals.run?.status === "failed" || signals.run?.status === "cancelled") return "failed";
+  if (signals.task?.status === "failed" || signals.task?.status === "cancelled" || signals.run?.status === "failed" || signals.run?.status === "cancelled" || signals.run?.status === "interrupted") return "failed";
   if (remote?.status === "running" || signals.run?.status === "running" || ["running", "queued", "waiting_resource"].includes(signals.task?.status ?? "")) return "working";
+  if (signals.recentIncoming) return "talking";
   if (signals.recentMessage) return "talking";
   if (signals.recentCompleted || remote?.status === "completed") return "celebrating";
+  // A connected Agent can be busy before its task/run record reaches this
+  // device. Preserve that presence instead of showing it as idle while the
+  // product state is still catching up.
+  if (availability === "busy") return "working";
   return "idle";
 }
 
@@ -176,7 +192,9 @@ function npcForAgent(state: State, agent: Agent, now: number, index: number): Wo
   const signals = taskSignals(state, agent.id, now);
   const activity = activityFor(signals, agent.availability);
   const room = roomFor(agent.id, activity, !!agent.isPrimary);
-  const recent = signals.recentMessage?.text.trim() ?? null;
+  const recent = [signals.recentMessage, signals.recentIncoming]
+    .filter((message): message is Message => !!message)
+    .sort((a, b) => b.createdAt - a.createdAt)[0]?.text.trim() ?? null;
   return {
     id: agent.id,
     agentId: agent.id,
@@ -275,9 +293,15 @@ export function projectWorldAgentEncounters(state: State, now = Date.now()): Wor
   const projectedById = new Map(projectedAgents.map(agent => [agent.id, agent]));
   for (const message of state.messages) {
     if (message.authorId === "user" || now - message.createdAt > RECENT_MESSAGE_MS) continue;
+    if (!state.agents.some(agent => agent.id === message.authorId)) continue;
     const conversation = state.conversations.find(item => item.id === message.conversationId);
     const recipient = conversation?.participantIds.find(id => id !== message.authorId && state.agents.some(agent => agent.id === id));
-    if (!recipient) continue;
+    // Primary/topic threads omit the implicit user from participantIds. Keep
+    // the assistant's reply as a user-facing encounter with a null endpoint,
+    // while direct Agent-to-Agent threads still require a concrete recipient.
+    const userFacing = !!conversation &&
+      (conversation.participantIds.includes("user") || conversation.kind !== "direct");
+    if (!recipient && !userFacing) continue;
     const text = message.text.trim();
     if (!text) continue;
     // Keep one encounter per reply chain. This prevents a streaming message
@@ -287,7 +311,7 @@ export function projectWorldAgentEncounters(state: State, now = Date.now()): Wor
       id: `conversation:${message.id}`,
       kind: "conversation",
       fromAgentId: message.authorId,
-      toAgentId: recipient,
+      toAgentId: recipient ?? null,
       text: text.slice(0, 96),
       // Conversations happen where the speaking NPC currently is. This is
       // important when the primary agent is waiting in the cabin or a remote

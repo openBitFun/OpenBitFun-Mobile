@@ -27,6 +27,39 @@ pub(crate) enum Activity {
     Unknown,
 }
 
+impl Activity {
+    pub(crate) fn wire_name(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Walking => "walking",
+            Self::Talking => "talking",
+            Self::Working => "working",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::Delegating => "delegating",
+            Self::Celebrating => "celebrating",
+            Self::Sleeping => "sleeping",
+            Self::Offline => "offline",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Working => "正在工作",
+            Self::AwaitingApproval => "等你确认",
+            Self::Delegating => "正在派发子任务",
+            Self::Talking => "正在交流",
+            Self::Celebrating => "刚刚完成",
+            Self::Failed => "遇到问题",
+            Self::Offline => "暂时离线",
+            Self::Sleeping => "休息中",
+            Self::Walking => "正在移动",
+            Self::Idle | Self::Unknown => "随时待命",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct NormalizedPosition {

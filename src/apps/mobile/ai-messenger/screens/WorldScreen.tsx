@@ -49,7 +49,7 @@ import {
 import { ControlIcon, Copy } from "../ui";
 import { navigation, openChat } from "../navigation";
 import { BIFANG_COLORS } from "../domain/appearance.ts";
-import { Cabin } from "../ext/bifang-world/Cabin";
+import { Cabin, type NativeAgentMarker } from "../ext/bifang-world/Cabin";
 import { nativeCabinEnabled } from "../world/nativeCabin";
 import { WORLD_SCENE_HTML } from "../world/sceneHtml.generated";
 
@@ -82,6 +82,7 @@ export function WorldScreen() {
   const closeUp = signal(false);
   const nativePet = signal(0);
   const nativeCue = signal<CabinCue | null>(null);
+  const nativeAgentMarkers = signal<NativeAgentMarker[]>([]);
   const bubble = signal("");
   const useCabin = computed(() => nativeCabinEnabled && !nativeFailed());
   const sceneReady = () => useCabin() ? nativeReady() : webReady() && !webError();
@@ -113,6 +114,7 @@ export function WorldScreen() {
       closeUp.set(false);
       nativePet.set(0);
       nativeCue.set(null);
+      nativeAgentMarkers.set([]);
       bubble.set("");
     }
   });
@@ -236,6 +238,7 @@ export function WorldScreen() {
     traveling.set(!!markers() && sceneReady());
     closeUp.set(false);
     bubble.set("");
+    nativeAgentMarkers.set([]);
     markers.set(null);
     if (webError()) {
       webReady.set(false);
@@ -354,6 +357,14 @@ export function WorldScreen() {
     if (mood === "done") return "bg-obf-success";
     return null;
   };
+  const agentMarkerDotClass = (activity: string) => {
+    if (activity === "awaiting_approval") return "bg-obf-warning-ink";
+    if (activity === "failed") return "bg-obf-warning-ink";
+    if (activity === "offline") return "bg-secondary";
+    if (activity === "celebrating") return "bg-obf-success";
+    if (activity === "working" || activity === "delegating") return "bg-obf-brand-dot";
+    return "bg-obf-link";
+  };
   const hasAttentionDot = () => approvals().length > 0 || unreadDirectCount() > 0;
 
   return <View class="flex-1 bg-background" style={{ position: "relative" }}>
@@ -380,6 +391,7 @@ export function WorldScreen() {
             markers.set({ positions });
             traveling.set(false);
           }}
+          onAgentMarkers={agents => nativeAgentMarkers.set(agents)}
           onPet={() => triggerPet()}
           onAgentInteract={openAgent}
           onInteract={target => {
@@ -434,6 +446,28 @@ export function WorldScreen() {
         <View class="rounded-2xl bg-card/95 px-4 py-2">
           <Copy size={13} class="text-center">{bubble()}</Copy>
         </View>
+      </View>
+    ) : null}
+
+    {useCabin() && nativeAgentMarkers().length && !traveling() && !closeUp() && !activeSheet() && !hubOpen() &&
+      worldDialogueMode() !== "veil" && !keyboardFrame().height ? (
+      <View class="absolute inset-0" style={{ pointerEvents: "none" }}>
+        {nativeAgentMarkers().filter(marker => marker.y < 0.80).map(marker => (
+          <View
+            class="rounded-xl bg-card/90 border border-white/20 px-2 py-1"
+            style={{
+              position: "absolute",
+              left: marker.x * windowSize().width - 44,
+              top: marker.y * windowSize().height - 34,
+              maxWidth: 110,
+            }}>
+            <View class="flex-row items-center gap-1">
+              <View class={`h-1.5 w-1.5 rounded-full ${agentMarkerDotClass(marker.activity)}`}/>
+              <Copy size={10} bold lines={1}>{marker.name}</Copy>
+            </View>
+            <Copy size={9} muted lines={1}>{marker.status}</Copy>
+          </View>
+        ))}
       </View>
     ) : null}
 

@@ -11,7 +11,7 @@ mod travel;
 use nsh_core::{JsonValue, prelude::*};
 use nsh_gpu::{GpuContext, GpuFrame, GpuRegistry, GpuRenderer};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[native_module("bifang-world")]
 fn native(registry: &mut Registry) {
@@ -161,6 +161,9 @@ impl GpuRenderer for Cabin {
     }
 
     fn animating(&self) -> bool {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_millis() as u64);
         let agents_in_motion = self
             .agents
             .iter()
@@ -178,10 +181,10 @@ impl GpuRenderer for Cabin {
         !self.paused
             && (self.motion.in_motion()
                 || agents_in_motion
-                || self
-                    .encounters
-                    .iter()
-                    .any(|encounter| encounter.room == self.motion.travel.place)
+                || self.encounters.iter().any(|encounter| {
+                    encounter.room == self.motion.travel.place
+                        && (encounter.expires_at == 0 || encounter.expires_at > now_ms)
+                })
                 || self.wake.is_none())
     }
 
@@ -318,6 +321,11 @@ fn active_agent_or_encounter_keeps_native_clock_running() {
     assert!(view.animating());
 
     view.set_prop("agents", Some(&serde_json::json!([])));
+    let future_expiry = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 60_000;
     view.set_prop(
         "encounters",
         Some(&serde_json::json!([{
@@ -327,7 +335,7 @@ fn active_agent_or_encounter_keeps_native_clock_running() {
             "room": "cabin",
             "text": "确认操作",
             "startedAt": 1_u64,
-            "expiresAt": 2_u64,
+            "expiresAt": future_expiry,
         }])),
     );
     assert!(view.animating());

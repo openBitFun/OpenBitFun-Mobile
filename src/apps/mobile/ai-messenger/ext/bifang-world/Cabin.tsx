@@ -38,6 +38,15 @@ type CabinProps = {
 };
 
 type Markers = Record<"corkboard" | "workbench" | "bookshelf" | "leftExit" | "rightExit", Point>;
+export type NativeAgentMarker = {
+  id: string;
+  name: string;
+  status: string;
+  activity: string;
+  progress: number | null;
+  x: number;
+  y: number;
+};
 
 const Surface = gpuView<CabinProps & {
   paused: boolean;
@@ -48,15 +57,17 @@ const Surface = gpuView<CabinProps & {
   ready: { width: number; height: number };
   interact: { target: Target; agentId?: string };
   markers: { positions: Markers; room: Place };
+  agentMarkers: { agents: NativeAgentMarker[] };
 }>("bifang.cabin", {
   props: ["near", "night", "sleeping", "pet", "cue", "paused", "ratio", "color", "smooth", "mood", "room", "agents", "encounters", "tap", "orbit", "stroke"],
-  events: ["ready", "interact", "markers"],
+  events: ["ready", "interact", "markers", "agentMarkers"],
 });
 
 export function Cabin(props: CabinProps & {
   onPet: () => void;
   onReady: () => void;
   onMarkers?: (positions: Markers, room: Place) => void;
+  onAgentMarkers?: (agents: NativeAgentMarker[]) => void;
   suspended?: boolean;
   onInteract?: (target: Exclude<Target, "bifang">) => void;
   onAgentInteract?: (agentId: string) => void;
@@ -94,6 +105,7 @@ export function Cabin(props: CabinProps & {
     paused={lifecycle() !== "active" || !!props.suspended}
     onReady={props.onReady}
     onMarkers={e => props.onMarkers?.(e.positions, e.room)}
+    onAgentMarkers={e => props.onAgentMarkers?.(e.agents)}
     onLayout={e => { size = e.bounds.size; }}
     tap={tap()}
     orbit={orbit()}
