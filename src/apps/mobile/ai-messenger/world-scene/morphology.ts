@@ -648,7 +648,7 @@ export function createMorphologyAsset(options: MorphologyOptions): MorphologyAss
     }
     // The membrane family gets the vein network. New structural studies use their
     // own surface language so a shared halo cannot flatten the comparison.
-    filaments.visible = sharedFamily && variant !== "orbit";
+    filaments.visible = sharedFamily;
     if (variant === "orbit") filaments.scale.setScalar(0.84);
     else filaments.scale.setScalar(1);
   }

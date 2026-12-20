@@ -47,6 +47,7 @@ import {
   worldState,
 } from "../store";
 import { ControlIcon, Copy } from "../ui";
+import { navigation, openChat } from "../navigation";
 import { BIFANG_COLORS } from "../domain/appearance.ts";
 import { Cabin } from "../ext/bifang-world/Cabin";
 import { nativeCabinEnabled } from "../world/nativeCabin";
@@ -296,6 +297,16 @@ export function WorldScreen() {
         }
         activeSheet.set(msg.target);
         break;
+      case "agent_interact": {
+        const agent = snap().agents.find(item => item.id === msg.agentId);
+        if (agent?.sessionId) {
+          navigation.push({ name: "session", id: agent.sessionId });
+        } else {
+          const thread = state().conversations.find(item => item.participantIds.includes(agent?.agentId ?? msg.agentId));
+          openChat(thread?.id ?? "primary");
+        }
+        break;
+      }
       case "bifang_pet":
         triggerPet();
         break;

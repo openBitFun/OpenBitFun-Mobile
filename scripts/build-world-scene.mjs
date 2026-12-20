@@ -18,6 +18,7 @@ const result = await build({
   write: false,
   format: "iife",
   target: ["safari16", "chrome110"],
+  loader: { ".webp": "dataurl" },
 });
 
 const rawJs = result.outputFiles[0].text;

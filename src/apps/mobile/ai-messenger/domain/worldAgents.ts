@@ -16,6 +16,7 @@ export type WorldAgentActivity =
   | "awaiting_approval"
   | "delegating"
   | "celebrating"
+  | "failed"
   | "sleeping"
   | "offline";
 
@@ -126,6 +127,7 @@ function activityFor(signals: AgentSignals, availability: Agent["availability"],
   if (availability === "offline" || remote?.status === "offline") return "offline";
   if (signals.approval || remote?.status === "awaiting_approval" || signals.task?.status === "needs_input") return "awaiting_approval";
   if (signals.proposal) return "delegating";
+  if (signals.task?.status === "failed" || signals.task?.status === "cancelled" || signals.run?.status === "failed" || signals.run?.status === "cancelled") return "failed";
   if (remote?.status === "running" || signals.run?.status === "running" || ["running", "queued", "waiting_resource"].includes(signals.task?.status ?? "")) return "working";
   if (signals.recentMessage) return "talking";
   if (signals.recentCompleted || remote?.status === "completed") return "celebrating";
@@ -139,6 +141,7 @@ function statusLabel(activity: WorldAgentActivity): string {
     case "delegating": return "正在派发子任务";
     case "talking": return "正在交流";
     case "celebrating": return "刚刚完成";
+    case "failed": return "遇到问题";
     case "offline": return "暂时离线";
     case "sleeping": return "休息中";
     case "walking": return "正在移动";

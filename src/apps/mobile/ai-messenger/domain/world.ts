@@ -101,6 +101,7 @@ export type WorldToAppMessage =
   | { type: "markers"; room: RoomId; positions: CabinMarkers; aspect: number }
   | { type: "world_ready" }
   | { type: "interact"; target: WorldInteractTarget }
+  | { type: "agent_interact"; agentId: string }
   | { type: "bifang_pet" }
   | { type: "background_tap" };
 
