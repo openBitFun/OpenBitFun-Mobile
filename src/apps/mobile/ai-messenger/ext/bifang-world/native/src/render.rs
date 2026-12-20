@@ -686,25 +686,153 @@ impl Renderer {
                 7,
                 14,
             );
+            // Give every companion a small, readable plush silhouette. The
+            // features stay deliberately low-poly so the native path keeps
+            // the same soft diorama language as the baked room assets.
+            let ear = [
+                (head[0] * 0.82 + 0.16).min(1.),
+                (head[1] * 0.82 + 0.16).min(1.),
+                (head[2] * 0.82 + 0.16).min(1.),
+                1.,
+            ];
+            let ear_inner = [0.94, 0.56, 0.58, 0.92];
+            for side in [-1., 1.] {
+                npc_uv_sphere(
+                    &mut vertices,
+                    body_center + vec3(side * 0.108, 0.312, 0.004),
+                    vec3(0.050, 0.066, 0.028),
+                    ear,
+                    5,
+                    8,
+                );
+                npc_uv_sphere(
+                    &mut vertices,
+                    body_center + vec3(side * 0.108, 0.314, 0.029),
+                    vec3(0.024, 0.037, 0.009),
+                    ear_inner,
+                    4,
+                    7,
+                );
+            }
             // White eyes keep the native NPCs in the same visual family as
-            // Bifang. They face the camera side of the room and blink by
-            // briefly shrinking during the sleeping phase.
+            // Bifang. A tiny pupil and cheek tint make the direction of the
+            // gaze legible at phone scale. Sleeping characters narrow their
+            // eyes instead of losing the face entirely.
             let eye_scale = if agent.activity == Activity::Sleeping {
                 0.25
             } else {
                 1.0
             };
             let eye = [0.96, 0.98, 0.94, 1.];
+            let pupil = [0.11, 0.16, 0.19, 0.95];
+            let look = if matches!(
+                agent.activity,
+                Activity::Talking | Activity::AwaitingApproval
+            ) {
+                (motion.time * 0.85 + phase).sin() * 0.008
+            } else {
+                0.0
+            };
             for side in [-1., 1.] {
                 npc_uv_sphere(
                     &mut vertices,
-                    body_center + vec3(side * 0.052, 0.22, 0.105),
+                    body_center + vec3(side * 0.052, 0.22, 0.112),
                     vec3(0.032, 0.038 * eye_scale, 0.018),
                     eye,
                     5,
                     8,
                 );
+                if eye_scale > 0.3 {
+                    npc_uv_sphere(
+                        &mut vertices,
+                        body_center + vec3(side * 0.052 + look, 0.22, 0.128),
+                        vec3(0.012, 0.016, 0.006),
+                        pupil,
+                        4,
+                        7,
+                    );
+                }
             }
+            let cheek = [1.0, 0.47, 0.52, 0.68];
+            for side in [-1., 1.] {
+                npc_uv_sphere(
+                    &mut vertices,
+                    body_center + vec3(side * 0.079, 0.183, 0.119),
+                    vec3(0.021, 0.013, 0.006),
+                    cheek,
+                    4,
+                    7,
+                );
+            }
+            npc_uv_sphere(
+                &mut vertices,
+                body_center + vec3(0., 0.181, 0.126),
+                vec3(0.010, 0.008, 0.005),
+                pupil,
+                4,
+                7,
+            );
+            npc_rect(
+                &mut vertices,
+                body_center + vec3(0., 0.166, 0.129),
+                0.028,
+                0.006,
+                pupil,
+            );
+            // A small belly patch, mitten-like arms and feet give agents a
+            // grounded toy-like weight. Their colors are derived from the
+            // body, so different agents remain distinct without textures.
+            let patch = [
+                (body[0] * 0.68 + 0.30).min(1.),
+                (body[1] * 0.68 + 0.30).min(1.),
+                (body[2] * 0.68 + 0.30).min(1.),
+                0.9,
+            ];
+            npc_uv_sphere(
+                &mut vertices,
+                body_center + vec3(0., -0.005, 0.132),
+                vec3(0.095, 0.105, 0.018),
+                patch,
+                5,
+                10,
+            );
+            for side in [-1., 1.] {
+                let swing = if matches!(
+                    agent.activity,
+                    Activity::Walking
+                        | Activity::Working
+                        | Activity::Delegating
+                        | Activity::Talking
+                ) {
+                    (motion.time * 2.4 + phase).sin() * 0.018
+                } else {
+                    0.0
+                };
+                npc_uv_sphere(
+                    &mut vertices,
+                    body_center + vec3(side * 0.172, 0.012 + swing, 0.008),
+                    vec3(0.043, 0.083, 0.050),
+                    body,
+                    5,
+                    8,
+                );
+                npc_uv_sphere(
+                    &mut vertices,
+                    body_center + vec3(side * 0.072, -0.183, 0.035),
+                    vec3(0.064, 0.035, 0.062),
+                    head,
+                    5,
+                    8,
+                );
+            }
+            npc_uv_sphere(
+                &mut vertices,
+                body_center + vec3(0.154, 0.015, -0.115),
+                vec3(0.075, 0.080, 0.070),
+                body,
+                5,
+                8,
+            );
             // A small antenna bead gives the plush avatar a readable crown
             // silhouette without adding another shader or texture.
             npc_uv_sphere(
