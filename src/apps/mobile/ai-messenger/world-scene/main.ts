@@ -24,6 +24,7 @@ import { finishCabin, linen } from "./cabinLight.ts";
 import { drawWindow, furnishCabin, ginghamTexture, mirrorTexture, quiltGeometry } from "./cabin.ts";
 import { createBifangRig } from "./bifang.ts";
 import { createMorphologyAsset, type MorphologyVariant } from "./morphology.ts";
+import { createAgentNpcManager, type AgentNpcDefinition } from "./npc.ts";
 
 declare global {
   interface Window {
@@ -440,6 +441,7 @@ function defaultSnapshot(): WorldSnapshot {
   const timeOfDay: TimeOfDay =
     hour >= 5 && hour <= 10 ? "morning" : hour >= 11 && hour <= 16 ? "afternoon" : hour >= 17 && hour <= 20 ? "evening" : "night";
   return {
+    agents: [],
     bifang: {
       color: "bifang",
       finish: "plush",
@@ -1492,6 +1494,301 @@ function initDiorama() {
   bifangGroup.position.set(1.56, 0.76, -0.66);
   scene.add(bifangGroup);
 
+  // -----------------------------------------------------------------------
+  // Agent NPCs
+  // -----------------------------------------------------------------------
+  // The desktop companion packs are deliberately reused as world characters.
+  // Each NPC is a real sprite-sheet character with a home room, a route, a
+  // status row and a small name/status plate. The data source can later be
+  // replaced by the live fleet projection without changing the renderer.
+  type AgentNpcStatus = "idle" | "working" | "waiting" | "done" | "needs_you";
+  type AgentNpc = {
+    id: string;
+    name: string;
+    role: string;
+    sheetUrl: string;
+    homeRoom: RoomId;
+    color: number;
+    routes: Array<[number, number]>;
+    group: THREE.Group;
+    sprite: THREE.Sprite;
+    label: THREE.Sprite;
+    halo: THREE.Mesh;
+    target: THREE.Vector3;
+    waypoint: number;
+    pause: number;
+    speed: number;
+    status: AgentNpcStatus;
+    frame: number;
+    frameTime: number;
+    speaking: number;
+  };
+  const agentNpcs: AgentNpc[] = [];
+  const npcStatusRows: Record<AgentNpcStatus, number> = {
+    idle: 0,
+    done: 4,
+    needs_you: 6,
+    waiting: 6,
+    working: 7,
+  };
+  const npcStatusText: Record<AgentNpcStatus, string> = {
+    idle: "待命",
+    working: "工作中",
+    waiting: "等待中",
+    done: "已完成",
+    needs_you: "需要你",
+  };
+
+  function makeNpcLabel(name: string, role: string, status: AgentNpcStatus, color: number) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 128;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "rgba(255,252,246,.92)";
+    ctx.beginPath();
+    ctx.roundRect(8, 8, 496, 112, 24);
+    ctx.fill();
+    ctx.fillStyle = `#${color.toString(16).padStart(6, "0")}`;
+    ctx.beginPath();
+    ctx.arc(38, 64, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#27332f";
+    ctx.font = "700 28px system-ui, sans-serif";
+    ctx.fillText(name, 60, 52);
+    ctx.fillStyle = "#718078";
+    ctx.font = "500 20px system-ui, sans-serif";
+    ctx.fillText(`${role} · ${npcStatusText[status]}`, 60, 88);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false, depthTest: false });
+    const sprite = new THREE.Sprite(material);
+    sprite.scale.set(1.45, 0.36, 1);
+    return sprite;
+  }
+
+  function makeAgentNpc(config: {
+    id: string;
+    name: string;
+    role: string;
+    sheet: string;
+    homeRoom: RoomId;
+    color: number;
+    start: [number, number];
+    routes: Array<[number, number]>;
+  }): AgentNpc {
+    const group = new THREE.Group();
+    group.name = `agent-npc-${config.id}`;
+    const texture = new THREE.TextureLoader().load(config.sheet);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.repeat.set(1 / 8, 1 / 11);
+    texture.offset.set(0, 10 / 11);
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false, alphaTest: 0.04 }));
+    sprite.scale.set(0.82, 1.02, 1);
+    sprite.position.y = 0.52;
+    group.add(sprite);
+    const halo = new THREE.Mesh(
+      new THREE.TorusGeometry(0.34, 0.018, 8, 32),
+      new THREE.MeshBasicMaterial({ color: config.color, transparent: true, opacity: 0.58 }),
+    );
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.y = 0.015;
+    group.add(halo);
+    const label = makeNpcLabel(config.name, config.role, "idle", config.color);
+    label.position.set(0, 1.13, 0);
+    group.add(label);
+    const [x, z] = config.start;
+    const npc: AgentNpc = {
+      ...config,
+      sheetUrl: config.sheet,
+      group,
+      sprite,
+      label,
+      halo,
+      target: new THREE.Vector3(x, 0, z),
+      waypoint: 0,
+      pause: 1.4,
+      speed: 0,
+      status: "idle",
+      frame: 0,
+      frameTime: 0,
+      speaking: 0,
+    };
+    group.position.set(x, 0, z);
+    scene.add(group);
+    registerInteractive(group, "bifang");
+    agentNpcs.push(npc);
+    return npc;
+  }
+
+  const bitblobNpc = makeAgentNpc({
+    id: "bitblob", name: "Bitblob", role: "构建代理", sheet: "./assets/agent-companions/bitblob.webp",
+    homeRoom: "studio", color: 0x4e9fb0, start: [-0.72, -0.55],
+    routes: [[-0.72, -0.55], [0.32, -0.70], [0.75, 0.22], [-0.20, 0.46]],
+  });
+  const openbitfunGirlNpc = makeAgentNpc({
+    id: "openbitfun-girl", name: "小栖", role: "协调代理", sheet: "./assets/agent-companions/openbitfun-girl.webp",
+    homeRoom: "garden", color: 0xd27f62, start: [-0.70, 0.58],
+    routes: [[-0.70, 0.58], [0.25, 0.80], [0.84, -0.28], [-0.25, -0.75]],
+  });
+
+  function setNpcStatus(npc: AgentNpc, status: AgentNpcStatus) {
+    if (npc.status === status) return;
+    npc.status = status;
+    const texture = (npc.label.material as THREE.SpriteMaterial).map;
+    if (!texture) return;
+    const canvas = texture.image as HTMLCanvasElement;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "rgba(255,252,246,.92)";
+    ctx.beginPath(); ctx.roundRect(8, 8, 496, 112, 24); ctx.fill();
+    ctx.fillStyle = `#${npc.color.toString(16).padStart(6, "0")}`;
+    ctx.beginPath(); ctx.arc(38, 64, 10, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#27332f"; ctx.font = "700 28px system-ui, sans-serif"; ctx.fillText(npc.name, 60, 52);
+    ctx.fillStyle = "#718078"; ctx.font = "500 20px system-ui, sans-serif"; ctx.fillText(`${npc.role} · ${npcStatusText[status]}`, 60, 88);
+    texture.needsUpdate = true;
+    (npc.halo.material as THREE.MeshBasicMaterial).color.setHex(status === "needs_you" ? 0xf59e0b : npc.color);
+  }
+
+  function updateAgentNpcs(dt: number, nowSec: number) {
+    const ws = snapshot.workstation;
+    const bitStatus: AgentNpcStatus = ws.pendingApprovalsCount > 0 ? "needs_you" : ws.runningSessionsCount > 0 || snapshot.bifang.activity === "working" ? "working" : ws.artifactCount > 0 ? "done" : "idle";
+    const girlStatus: AgentNpcStatus = ws.pendingApprovalsCount > 0 ? "waiting" : ws.onlineDevicesCount > 0 ? "working" : ws.artifactCount > 0 ? "done" : "idle";
+    setNpcStatus(bitblobNpc, bitStatus);
+    setNpcStatus(openbitfunGirlNpc, girlStatus);
+    for (const npc of agentNpcs) {
+      const homeX = ROOM_X[npc.homeRoom];
+      const visible = !fieldMode && !morphMode && Math.abs(currentRoomX - homeX) < span * 0.72;
+      npc.group.visible = visible;
+      if (!visible) continue;
+      npc.pause -= dt;
+      const dist = Math.hypot(npc.group.position.x - (homeX + npc.target.x), npc.group.position.z - (npc.target.z - homeX));
+      if (dist < 0.08) {
+        npc.speed = THREE.MathUtils.damp(npc.speed, 0, 8, dt);
+        if (npc.pause <= 0) {
+          npc.waypoint = (npc.waypoint + 1) % npc.routes.length;
+          const [x, z] = npc.routes[npc.waypoint];
+          npc.target.set(x, 0, z);
+          npc.pause = npc.status === "working" ? 1.6 : 2.4;
+          npc.speaking = npc.status === "needs_you" || npc.status === "waiting" ? 1.8 : 0;
+        }
+      } else {
+        const dx = homeX + npc.target.x - npc.group.position.x;
+        const dz = npc.target.z - homeX - npc.group.position.z;
+        const len = Math.hypot(dx, dz) || 1;
+        npc.speed = THREE.MathUtils.damp(npc.speed, npc.status === "working" ? 0.58 : 0.42, 6, dt);
+        npc.group.position.x += (dx / len) * npc.speed * dt;
+        npc.group.position.z += (dz / len) * npc.speed * dt;
+        npc.group.rotation.y = Math.atan2(dx, dz);
+      }
+      npc.frameTime += dt;
+      if (npc.frameTime > 0.16) {
+        npc.frameTime = 0;
+        npc.frame = (npc.frame + 1) % (npc.status === "working" ? 8 : 6);
+        const map = (npc.sprite.material as THREE.SpriteMaterial).map;
+        if (map) {
+          map.offset.x = npc.frame / 8;
+          map.offset.y = 10 / 11 - npcStatusRows[npc.status] / 11;
+          map.needsUpdate = true;
+        }
+      }
+      npc.speaking = Math.max(0, npc.speaking - dt);
+      npc.label.visible = visible && (npc.status !== "idle" || npc.speaking > 0);
+      npc.label.position.y = 1.13 + Math.sin(nowSec * 2.2 + npc.frame) * 0.02;
+      npc.halo.scale.setScalar(1 + Math.sin(nowSec * 2.4 + npc.frame) * 0.05);
+    }
+  }
+
+  // The diorama is also a small settlement. Bifang remains the personal
+  // companion, while these agents make running work visible as movement,
+  // presence and a readable status. The app can replace the definitions when
+  // its live session projection is available.
+  const defaultAgentNpcs: AgentNpcDefinition[] = [
+    {
+      id: "aki",
+      name: "阿奇",
+      role: "构建代理",
+      color: "#7aa7ff",
+      room: "studio",
+      activity: "working",
+      status: "整理 world runtime",
+      localPosition: [0.20, -0.58],
+      waypoints: [[0.20, -0.58], [0.84, -0.44], [-0.36, -0.20]],
+    },
+    {
+      id: "mori",
+      name: "墨里",
+      role: "研究代理",
+      color: "#e7a16f",
+      room: "garden",
+      activity: "idle",
+      status: "等待新的探索任务",
+      localPosition: [-0.42, 0.64],
+      waypoints: [[-0.42, 0.64], [0.58, 0.42], [0.12, -0.54]],
+    },
+  ];
+  const npcManager = createAgentNpcManager({
+    scene,
+    glowTex,
+    contactTex,
+    camera,
+    sun: sunLight,
+    hemi: hemiLight,
+    lamp: bedsideLight,
+    paneLight,
+    onInteract: id => {
+      if (!window.nsh) showBubble(id === "aki" ? "阿奇正在整理构建结果。" : "墨里在花园里等下一项研究。", 2.6);
+    },
+  });
+  npcManager.sync(defaultAgentNpcs);
+  interactiveMeshes.push(...npcManager.hitMeshes());
+
+  function projectedNpcActivity(activity: string): AgentNpcDefinition["activity"] {
+    switch (activity) {
+      case "working":
+      case "delegating":
+        return "working";
+      case "awaiting_approval":
+        return "awaiting";
+      case "talking":
+        return "talking";
+      case "celebrating":
+        return "done";
+      case "offline":
+      case "sleeping":
+        return "offline";
+      default:
+        return "idle";
+    }
+  }
+
+  function syncProjectedNpcs(next: WorldSnapshot) {
+    const projected = (next.agents ?? [])
+      .filter(agent => agent.id !== "bifang")
+      .map((agent, index): AgentNpcDefinition => {
+        const activity = projectedNpcActivity(agent.activity);
+        const colors = ["#7aa7ff", "#e7a16f", "#a78bfa", "#79d2b0", "#f6c453"];
+        const localPosition: [number, number] = [
+          (agent.position.x - 0.5) * 3.0,
+          (agent.position.y - 0.5) * 3.0,
+        ];
+        return {
+          id: agent.id,
+          name: agent.name,
+          role: agent.role,
+          color: colors[index % colors.length],
+          room: agent.room,
+          activity,
+          status: agent.speech ?? agent.focus ?? agent.statusLabel,
+          localPosition,
+        };
+      });
+    npcManager.sync(projected.length > 0 ? projected : defaultAgentNpcs);
+  }
+
   const sparkleGeo = new THREE.OctahedronGeometry(0.046, 0);
   const sparkleMat = [0xffc243,0x62dbbc].map(color => new THREE.MeshBasicMaterial({color}));
   const sparkles: Array<{ mesh: THREE.Mesh; vel: THREE.Vector3; life: number }> = [];
@@ -1762,6 +2059,7 @@ function initDiorama() {
   function applySnapshot(next: WorldSnapshot) {
     snapshot = next;
     targetRoomX = ROOM_X[next.environment.activeRoom] ?? 0;
+    syncProjectedNpcs(next);
 
     if (lastTheme !== next.environment.roomTheme) {
       lastTheme = next.environment.roomTheme;
@@ -2066,6 +2364,11 @@ function initDiorama() {
 
   function handleTap(clientX: number, clientY: number) {
     const hit = pick(clientX, clientY);
+    const npcId = hit?.object.userData.npcId as string | undefined;
+    if (npcId) {
+      npcManager.interact(npcId);
+      return;
+    }
     const target = hit?.object.userData.target as WorldInteractTarget | undefined;
     if (target && target !== "bifang") {
       triggerObjectPulse(hit.object);
@@ -2285,6 +2588,13 @@ function initDiorama() {
         }
       }
     }
+    npcManager.update(dt, {
+      activeRoom: room,
+      roomX: currentRoomX,
+      fieldMode,
+      morphMode,
+      nowSec,
+    });
   }
 
   let closeupDebug = false;
@@ -2448,6 +2758,7 @@ function initDiorama() {
       morphSceneGroups["star-archipelago"].position.y = Math.sin(nowSec * 0.42) * 0.016;
     }
     updateBifangFSM(dt, nowSec);
+    updateAgentNpcs(dt, nowSec);
     renderer.render(scene, camera);
     reportPins();
   }
