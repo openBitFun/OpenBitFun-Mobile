@@ -134,7 +134,11 @@ export function WorldScreen() {
     const nextHour = new Date(now);
     nextHour.setMinutes(60, 0, 0);
     const next = Math.min(nextHour.getTime(), approvals()[0]?.liveApproval.expiresAt ?? Infinity,
-      ...state().approvals.filter(a => a.status === "pending" && a.expiresAt > now).map(a => a.expiresAt));
+      ...state().approvals.filter(a => a.status === "pending" && a.expiresAt > now).map(a => a.expiresAt),
+      // Conversation, delegation and delivery encounters are short-lived
+      // visual signals too. Wake the snapshot at expiry so both renderers
+      // remove their line or bubble without waiting for an hour.
+      ...snap().encounters.map(encounter => encounter.expiresAt).filter(expiresAt => expiresAt > now));
     const timer = setTimeout(() => attentionClock.set(Date.now()), Math.max(1, next - now + 1));
     return () => clearTimeout(timer);
   });
@@ -208,6 +212,16 @@ export function WorldScreen() {
     }
     wasModelReady = ready;
   });
+
+  function openAgent(agentId: string) {
+    const agent = snap().agents.find(item => item.id === agentId);
+    if (agent?.sessionId) {
+      navigation.push({ name: "session", id: agent.sessionId });
+      return;
+    }
+    const thread = state().conversations.find(item => item.participantIds.includes(agent?.agentId ?? agentId));
+    openChat(thread?.id ?? "primary");
+  }
 
   function triggerPet(customSpeech?: string): string {
     petBifangInWorld();
@@ -298,13 +312,7 @@ export function WorldScreen() {
         activeSheet.set(msg.target);
         break;
       case "agent_interact": {
-        const agent = snap().agents.find(item => item.id === msg.agentId);
-        if (agent?.sessionId) {
-          navigation.push({ name: "session", id: agent.sessionId });
-        } else {
-          const thread = state().conversations.find(item => item.participantIds.includes(agent?.agentId ?? msg.agentId));
-          openChat(thread?.id ?? "primary");
-        }
+        openAgent(msg.agentId);
         break;
       }
       case "bifang_pet":
@@ -363,6 +371,8 @@ export function WorldScreen() {
           color={BIFANG_COLORS.find(c => c.key === snap().bifang.color)?.hex}
           pet={nativePet()}
           cue={nativeCue()}
+          agents={snap().agents}
+          encounters={snap().encounters}
           ratio={targetVisibleRatio()}
           onReady={() => nativeReady.set(true)}
           onMarkers={(positions, room) => {
@@ -371,8 +381,10 @@ export function WorldScreen() {
             traveling.set(false);
           }}
           onPet={() => triggerPet()}
+          onAgentInteract={openAgent}
           onInteract={target => {
             if (target === "background") handleBackgroundTap();
+            else if (target === "agent") return;
             else activeSheet.set(target);
           }}
         />

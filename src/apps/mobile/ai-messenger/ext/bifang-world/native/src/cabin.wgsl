@@ -39,6 +39,10 @@ struct Surface {
 
 fn place(point: vec3f, mode: u32) -> vec3f {
     if mode == 30u { return point; }
+    // Agent NPC vertices are emitted directly in room/world coordinates. They
+    // intentionally bypass Bifang's facial/body pose matrix while sharing the
+    // same camera, depth buffer and material pipeline.
+    if mode == 22u { return point; }
     if mode < 4u || mode == 10u { return point; }
     if mode >= 17u && mode <= 20u { return (f.paws[mode-17u] * vec4f(point,1)).xyz; }
     if mode == 16u { return point + f.foot.xyz; }
@@ -97,6 +101,11 @@ fn place(point: vec3f, mode: u32) -> vec3f {
     if mode == 21u {
         return Surface(f.camera*vec4f(p,1), p, normalize((f.body*vec4f(v.n.xyz,0)).xyz),
             vec4f(f.tint.rgb,1), uv, 21u);
+    }
+    if mode == 22u {
+        // Native NPC vertices already carry world-space normals and colors.
+        // Keep them independent of Bifang's body transform and coat tint.
+        return Surface(f.camera*vec4f(p,1), p, v.n.xyz, v.color, uv, mode);
     }
     if mode >= 11u {
         var n = (f.prop * vec4f(v.n.xyz,0)).xyz;
@@ -257,6 +266,14 @@ struct SkyPoint {
         water = mix(water,vec3f(.035,.26,.23),.68*f.tide.y*exp(-3.9*dot(trail,trail)));
         water += vec3f(.7,.94,.93)*wake*f.tide.y*.57;
         return display(water,fade*(.59+.25*shore+.12*beam));
+    }
+    if mode == 22u {
+        let n = normalize(s.normal);
+        let v = normalize(f.eye.xyz - s.world);
+        let key = mix(vec3f(1., .82, .66), vec3f(.44, .62, 1.), f.eye.w);
+        let light = .64 + .30 * max(dot(n, normalize(vec3f(4., 6., 2.))), 0.)
+            + .14 * pow(saturate(1. - abs(dot(v, n))), 1.8);
+        return display(c.rgb * (key * light + vec3f(.08, .10, .12)), c.a);
     }
     if mode==2u || mode==7u { return display(c.rgb,c.a); }
     if mode==1u { return display(film(c.rgb),c.a); }

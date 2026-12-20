@@ -35,6 +35,7 @@ fn draw_cabin() {
         ("close-turn", true, false, false),
         ("close-letter", true, false, false),
         ("close-rub", true, false, true),
+        ("npc", false, false, false),
     ] {
         let card = match name {
             "online" => "board",
@@ -52,6 +53,36 @@ fn draw_cabin() {
             serde_json::json!({})
         };
         cabin.set_prop("room", Some(&settings));
+        if name == "npc" {
+            cabin.set_prop(
+                "agents",
+                Some(&serde_json::json!([
+                    {
+                        "id": "native-worker",
+                        "agentId": "native-worker",
+                        "source": "agent",
+                        "name": "工作 Agent",
+                        "role": "测试",
+                        "avatar": "plush",
+                        "room": "cabin",
+                        "position": { "x": 0.45, "y": 0.62 },
+                        "activity": "working",
+                        "statusLabel": "正在工作",
+                        "focus": "native draw",
+                        "speech": null,
+                        "progress": 0.5,
+                        "targetAgentId": null,
+                        "deviceId": null,
+                        "sessionId": null,
+                        "updatedAt": 1_u64,
+                    }
+                ])),
+            );
+            cabin.set_prop("encounters", Some(&serde_json::json!([])));
+        } else {
+            cabin.set_prop("agents", Some(&serde_json::json!([])));
+            cabin.set_prop("encounters", Some(&serde_json::json!([])));
+        }
         let size = wgpu::Extent3d {
             width,
             height,

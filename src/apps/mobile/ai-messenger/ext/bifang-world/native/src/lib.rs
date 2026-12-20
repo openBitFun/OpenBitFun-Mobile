@@ -1,4 +1,5 @@
 //! Shared NSH GPU surface. The host owns presentation and GPU device lifetime.
+mod agents;
 mod groom;
 mod hit;
 mod life;
@@ -20,6 +21,11 @@ fn native(registry: &mut Registry) {
 #[derive(Default)]
 struct Cabin {
     renderer: Option<render::Renderer>,
+    /// Agent/encounter state is kept at the native boundary even before the
+    /// optional NPC draw pass is enabled. This prevents the native surface
+    /// from silently losing state when it is switched on.
+    agents: Vec<agents::AgentNpc>,
+    encounters: Vec<agents::Encounter>,
     motion: motion::Motion,
     room: room::Room,
     last: Option<Duration>,
@@ -65,6 +71,20 @@ impl GpuRenderer for Cabin {
             "cue" => {
                 if let Some(v) = value {
                     self.motion.life.cue(v);
+                }
+            }
+            "agents" => {
+                if let Some(v) = value {
+                    if let Ok(next) = serde_json::from_value::<Vec<agents::AgentNpc>>(v.clone()) {
+                        self.agents = next;
+                    }
+                }
+            }
+            "encounters" => {
+                if let Some(v) = value {
+                    if let Ok(next) = serde_json::from_value::<Vec<agents::Encounter>>(v.clone()) {
+                        self.encounters = next;
+                    }
                 }
             }
             "near" => self.motion.near = on,
@@ -141,7 +161,28 @@ impl GpuRenderer for Cabin {
     }
 
     fn animating(&self) -> bool {
-        !self.paused && (self.motion.in_motion() || self.wake.is_none())
+        let agents_in_motion = self
+            .agents
+            .iter()
+            .filter(|agent| agent.room == self.motion.travel.place)
+            .any(|agent| {
+                matches!(
+                    agent.activity,
+                    agents::Activity::Walking
+                        | agents::Activity::Working
+                        | agents::Activity::Talking
+                        | agents::Activity::Delegating
+                        | agents::Activity::Celebrating
+                )
+            });
+        !self.paused
+            && (self.motion.in_motion()
+                || agents_in_motion
+                || self
+                    .encounters
+                    .iter()
+                    .any(|encounter| encounter.room == self.motion.travel.place)
+                || self.wake.is_none())
     }
 
     fn render(&mut self, frame: &mut GpuFrame<'_>) {
@@ -165,10 +206,14 @@ impl GpuRenderer for Cabin {
         if !self.paused {
             self.motion.advance(dt);
         }
-        self.renderer
-            .as_mut()
-            .unwrap()
-            .draw(frame, &self.motion, &self.room, self.tap.take());
+        self.renderer.as_mut().unwrap().draw(
+            frame,
+            &self.motion,
+            &self.room,
+            &self.agents,
+            &self.encounters,
+            self.tap.take(),
+        );
         if !self.paused
             && !self.motion.in_motion()
             && let Some(wake) = &self.wake
@@ -192,6 +237,100 @@ fn tapping_restarts_only_for_a_new_gesture() {
     assert!(!view.animating());
     view.set_prop("pet", Some(&serde_json::json!(2)));
     assert_eq!(view.motion.pet, 1.18);
+}
+
+#[test]
+fn native_surface_retains_agent_and_encounter_snapshot_state() {
+    let mut view = Cabin::default();
+    view.set_prop(
+        "agents",
+        Some(&serde_json::json!([{
+            "id": "worker",
+            "agentId": "worker",
+            "source": "agent",
+            "name": "小羽",
+            "role": "执行 Agent",
+            "avatar": "plush",
+            "room": "studio",
+            "position": { "x": 0.45, "y": 0.60 },
+            "activity": "delegating",
+            "statusLabel": "正在派发子任务",
+            "focus": "回归测试",
+            "speech": null,
+            "progress": null,
+            "targetAgentId": "runner",
+            "deviceId": null,
+            "sessionId": null,
+            "updatedAt": 123_u64,
+        }])),
+    );
+    view.set_prop(
+        "encounters",
+        Some(&serde_json::json!([{
+            "id": "delegation:p1",
+            "kind": "delegation",
+            "fromAgentId": "worker",
+            "toAgentId": "runner",
+            "text": "回归测试",
+            "room": "studio",
+            "startedAt": 120_u64,
+            "expiresAt": 900_u64,
+        }])),
+    );
+    assert_eq!(view.agents.len(), 1);
+    assert_eq!(view.agents[0].activity, agents::Activity::Delegating);
+    assert_eq!(view.agents[0].target_agent_id.as_deref(), Some("runner"));
+    assert_eq!(view.encounters.len(), 1);
+    assert_eq!(view.encounters[0].from_agent_id, "worker");
+}
+
+#[test]
+fn malformed_agent_snapshot_does_not_erase_last_valid_state() {
+    let mut view = Cabin::default();
+    view.set_prop(
+        "agents",
+        Some(&serde_json::json!([{
+            "id": "worker",
+            "room": "studio",
+            "activity": "working",
+        }])),
+    );
+    view.set_prop("agents", Some(&serde_json::json!({"invalid": true})));
+    assert_eq!(view.agents.len(), 1);
+    assert_eq!(view.agents[0].id, "worker");
+}
+
+#[test]
+fn active_agent_or_encounter_keeps_native_clock_running() {
+    let mut view = Cabin::default();
+    let (wake, _receiver) = sync_channel(1);
+    view.wake = Some(wake);
+    assert!(!view.animating());
+
+    view.set_prop(
+        "agents",
+        Some(&serde_json::json!([{
+            "id": "worker",
+            "room": "cabin",
+            "activity": "working",
+        }])),
+    );
+    assert!(view.animating());
+
+    view.set_prop("agents", Some(&serde_json::json!([])));
+    view.set_prop(
+        "encounters",
+        Some(&serde_json::json!([{
+            "id": "approval:1",
+            "kind": "approval",
+            "fromAgentId": "bifang",
+            "room": "cabin",
+            "text": "确认操作",
+            "startedAt": 1_u64,
+            "expiresAt": 2_u64,
+        }])),
+    );
+    assert!(view.animating());
 }
 
 #[cfg(test)]

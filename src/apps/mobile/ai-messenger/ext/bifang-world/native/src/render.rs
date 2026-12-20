@@ -1,5 +1,7 @@
+use crate::agents::{Activity, AgentNpc, Encounter};
 use crate::room::{Room, Scene};
 use crate::{groom, motion::Motion};
+use glam::{Vec3, vec3};
 use nsh_gpu::{
     GpuFrame,
     wgpu::{self as gpu, util::DeviceExt},
@@ -7,6 +9,7 @@ use nsh_gpu::{
 
 const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 const POINT: u64 = 48;
+const NPC_POINT: usize = 12;
 pub(super) const GEOMETRY: &[u8] = include_bytes!("baked/scene.bin");
 const TEXTURES: &[&[u8]] = include!("baked/textures.rs");
 
@@ -29,6 +32,12 @@ pub(crate) struct Renderer {
     thin: gpu::RenderPipeline,
     strands: gpu::RenderPipeline,
     caster: gpu::RenderPipeline,
+    npc_geometry: gpu::Buffer,
+    npc_modes: gpu::Buffer,
+    npc_capacity: usize,
+    npc_vertex_count: u32,
+    npc_centers: Vec<Vec3>,
+    npc_ids: Vec<String>,
     pub size: (u32, u32),
     pub format: gpu::TextureFormat,
 }
@@ -68,6 +77,125 @@ fn depth_pass(
         }),
         stencil_ops: None,
     }
+}
+
+fn npc_point(out: &mut Vec<f32>, position: Vec3, normal: Vec3, color: [f32; 4]) {
+    out.extend_from_slice(&[
+        position.x, position.y, position.z, 0., normal.x, normal.y, normal.z, 0., color[0],
+        color[1], color[2], color[3],
+    ]);
+}
+
+fn npc_triangle(out: &mut Vec<f32>, a: Vec3, b: Vec3, c: Vec3, color: [f32; 4]) {
+    let normal = (b - a).cross(c - a).normalize_or_zero();
+    npc_point(out, a, normal, color);
+    npc_point(out, b, normal, color);
+    npc_point(out, c, normal, color);
+}
+
+fn npc_uv_sphere(
+    out: &mut Vec<f32>,
+    center: Vec3,
+    radii: Vec3,
+    color: [f32; 4],
+    rings: usize,
+    segments: usize,
+) {
+    for row in 0..rings {
+        let a0 = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * row as f32 / rings as f32;
+        let a1 =
+            -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (row + 1) as f32 / rings as f32;
+        for col in 0..segments {
+            let b0 = std::f32::consts::TAU * col as f32 / segments as f32;
+            let b1 = std::f32::consts::TAU * (col + 1) as f32 / segments as f32;
+            let vertex = |a: f32, b: f32| {
+                let normal = vec3(a.cos() * b.cos(), a.sin(), a.cos() * b.sin());
+                (center + normal * radii, normal)
+            };
+            let (a, an) = vertex(a0, b0);
+            let (b, bn) = vertex(a1, b1);
+            let (c, cn) = vertex(a1, b0);
+            let (d, dn) = vertex(a0, b1);
+            npc_point(out, a, an, color);
+            npc_point(out, b, bn, color);
+            npc_point(out, c, cn, color);
+            npc_point(out, a, an, color);
+            npc_point(out, d, dn, color);
+            npc_point(out, b, bn, color);
+        }
+    }
+}
+
+fn npc_ring(out: &mut Vec<f32>, center: Vec3, radius: f32, color: [f32; 4]) {
+    let segments = 18usize;
+    let inner = radius * 0.72;
+    for index in 0..segments {
+        let a0 = std::f32::consts::TAU * index as f32 / segments as f32;
+        let a1 = std::f32::consts::TAU * (index + 1) as f32 / segments as f32;
+        let p = |angle: f32, r: f32| center + vec3(angle.cos() * r, 0., angle.sin() * r);
+        npc_triangle(out, p(a0, radius), p(a1, radius), p(a1, inner), color);
+        npc_triangle(out, p(a0, radius), p(a1, inner), p(a0, inner), color);
+    }
+}
+
+fn npc_rect(out: &mut Vec<f32>, center: Vec3, width: f32, height: f32, color: [f32; 4]) {
+    let a = center + vec3(-width * 0.5, 0., 0.);
+    let b = center + vec3(width * 0.5, 0., 0.);
+    let c = b + vec3(0., height, 0.);
+    let d = a + vec3(0., height, 0.);
+    let normal = vec3(0., 0., 1.);
+    npc_point(out, a, normal, color);
+    npc_point(out, b, normal, color);
+    npc_point(out, c, normal, color);
+    npc_point(out, a, normal, color);
+    npc_point(out, c, normal, color);
+    npc_point(out, d, normal, color);
+}
+
+fn npc_line(out: &mut Vec<f32>, from: Vec3, to: Vec3, width: f32, color: [f32; 4]) {
+    let delta = to - from;
+    let side = vec3(-delta.z, 0., delta.x).normalize_or(vec3(1., 0., 0.)) * width;
+    let a = from + side;
+    let b = from - side;
+    let c = to - side;
+    let d = to + side;
+    npc_triangle(out, a, b, c, color);
+    npc_triangle(out, a, c, d, color);
+}
+
+fn npc_hash(id: &str) -> f32 {
+    let mut hash = 2_166_136_261u32;
+    for byte in id.as_bytes() {
+        hash ^= *byte as u32;
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    (hash as f32 / u32::MAX as f32).fract()
+}
+
+fn npc_colors(agent: &AgentNpc) -> ([f32; 4], [f32; 4]) {
+    let body = if agent.avatar == "bifang" {
+        [0.18, 0.55, 0.52, 1.]
+    } else {
+        let hue = npc_hash(&agent.id);
+        [
+            0.30 + hue * 0.28,
+            0.42 + (1. - hue) * 0.22,
+            0.72 + hue * 0.14,
+            1.,
+        ]
+    };
+    let status = match agent.activity {
+        Activity::Working => [0.16, 0.56, 1., 0.9],
+        Activity::AwaitingApproval => [1., 0.58, 0.12, 0.96],
+        Activity::Delegating => [0.70, 0.38, 1., 0.92],
+        Activity::Talking => [0.16, 0.82, 0.78, 0.9],
+        Activity::Celebrating => [0.16, 0.82, 0.48, 0.94],
+        Activity::Failed => [0.96, 0.24, 0.25, 0.94],
+        Activity::Offline | Activity::Unknown => [0.42, 0.46, 0.50, 0.58],
+        Activity::Sleeping => [0.48, 0.48, 0.62, 0.54],
+        _ => [0.38, 0.78, 0.70, 0.72],
+    };
+    (body, status)
 }
 
 impl Renderer {
@@ -318,6 +446,22 @@ impl Renderer {
                 cache: None,
             })
         };
+        // NPCs are a small dynamic stream. Their meshes are generated on the
+        // CPU from the projected Agent snapshot and uploaded once per frame
+        // while an agent is moving. Keeping this separate from the baked room
+        // buffer avoids invalidating the room's shadow/material streams.
+        let npc_capacity = 32768usize;
+        let npc_geometry = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("agent npc geometry"),
+            size: (npc_capacity * NPC_POINT * std::mem::size_of::<f32>()) as u64,
+            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let npc_modes = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("agent npc material"),
+            contents: bytemuck::cast_slice(&[22f32, 1., 1., 1.]),
+            usage: gpu::BufferUsages::VERTEX,
+        });
         Self {
             scene,
             last_camera: None,
@@ -337,6 +481,12 @@ impl Renderer {
             thin: pipeline("solid", true),
             strands: pipeline("strand", false),
             caster: pipeline("depth", false),
+            npc_geometry,
+            npc_modes,
+            npc_capacity,
+            npc_vertex_count: 0,
+            npc_centers: Vec::new(),
+            npc_ids: Vec::new(),
             size,
             format,
         }
@@ -367,10 +517,7 @@ impl Renderer {
             // once the destination is settled. Keep the common water/passage
             // meshes in every room and draw the neighbouring room only during
             // the hand-off animation.
-            if motion.travel.from.is_none()
-                && item.zone != "water"
-                && zone != motion.travel.place
-            {
+            if motion.travel.from.is_none() && item.zone != "water" && zone != motion.travel.place {
                 continue;
             }
             // The exporter also contains an opaque water bed under the
@@ -430,11 +577,271 @@ impl Renderer {
         }
     }
 
+    fn update_npcs(
+        &mut self,
+        frame: &GpuFrame<'_>,
+        motion: &Motion,
+        agents: &[AgentNpc],
+        encounters: &[Encounter],
+    ) {
+        let place = motion.travel.place;
+        let mut visible: Vec<(&AgentNpc, Vec3)> = Vec::new();
+        let origin = place.origin();
+        // The cabin's central tea table occupies the normalized middle anchor
+        // used by the product projection. Put worker NPCs on the near floor
+        // band so their silhouettes remain readable instead of appearing to
+        // stand on the tabletop. The studio and garden have open work floors.
+        let room_depth_bias = if place == crate::travel::Place::Cabin {
+            -0.52
+        } else {
+            0.0
+        };
+        for agent in agents
+            .iter()
+            .filter(|agent| agent.room == place && agent.id != "bifang" && agent.avatar != "bifang")
+        {
+            // The product projection gives a normalized room anchor. Keep
+            // characters on the open floor, away from the baked furniture,
+            // and add a deterministic idle drift so they feel alive even
+            // while their backing task is quiet.
+            let phase = npc_hash(&agent.id) * std::f32::consts::TAU;
+            let base = origin
+                + vec3(
+                    (agent.position.x.clamp(0., 1.) - 0.5) * 2.25,
+                    // Baked room floors sit at roughly y=0.31. The body
+                    // radius is 0.20, so this keeps the feet on the floor
+                    // instead of letting the lower half disappear behind it.
+                    0.50,
+                    (agent.position.y.clamp(0., 1.) - 0.60) * 1.75 + 0.18 + room_depth_bias,
+                );
+            let moving = matches!(
+                agent.activity,
+                Activity::Walking | Activity::Working | Activity::Delegating | Activity::Talking
+            );
+            let amplitude = if matches!(agent.activity, Activity::Walking) {
+                0.40
+            } else if moving {
+                0.12
+            } else {
+                0.035
+            };
+            let speed = if matches!(agent.activity, Activity::Walking) {
+                0.9
+            } else {
+                0.58
+            };
+            let t = motion.time * speed + phase;
+            let center = base
+                + vec3(
+                    t.sin() * amplitude,
+                    (t * 1.8).sin() * 0.012,
+                    t.cos() * amplitude * 0.28,
+                );
+            visible.push((agent, center));
+        }
+
+        let mut vertices = Vec::<f32>::with_capacity(visible.len() * 1800 + encounters.len() * 36);
+        self.npc_centers.clear();
+        self.npc_ids.clear();
+        let mut centers = std::collections::HashMap::<&str, Vec3>::new();
+        // Delivery encounters target the primary Bifang companion. Keep its
+        // live travel position in the same lookup as projected agents so the
+        // native handoff line reaches the character across all three rooms.
+        if motion.travel.place == place {
+            centers.insert("bifang", motion.travel.pet());
+        }
+        for (agent, center) in &visible {
+            let phase = npc_hash(&agent.id) * std::f32::consts::TAU;
+            self.npc_centers.push(*center);
+            self.npc_ids.push(agent.id.clone());
+            centers.insert(agent.id.as_str(), *center);
+            let (body, status) = npc_colors(agent);
+            let head = [
+                (body[0] * 1.16).min(1.),
+                (body[1] * 1.16).min(1.),
+                (body[2] * 1.12).min(1.),
+                body[3],
+            ];
+            let bob = if agent.activity == Activity::Sleeping {
+                -0.012
+            } else {
+                0.0
+            };
+            let body_center = *center + vec3(0., bob, 0.);
+            npc_uv_sphere(
+                &mut vertices,
+                body_center,
+                vec3(0.17, 0.20, 0.145),
+                body,
+                8,
+                14,
+            );
+            npc_uv_sphere(
+                &mut vertices,
+                body_center + vec3(0., 0.205, 0.006),
+                vec3(0.125, 0.12, 0.12),
+                head,
+                7,
+                14,
+            );
+            // White eyes keep the native NPCs in the same visual family as
+            // Bifang. They face the camera side of the room and blink by
+            // briefly shrinking during the sleeping phase.
+            let eye_scale = if agent.activity == Activity::Sleeping {
+                0.25
+            } else {
+                1.0
+            };
+            let eye = [0.96, 0.98, 0.94, 1.];
+            for side in [-1., 1.] {
+                npc_uv_sphere(
+                    &mut vertices,
+                    body_center + vec3(side * 0.052, 0.22, 0.105),
+                    vec3(0.032, 0.038 * eye_scale, 0.018),
+                    eye,
+                    5,
+                    8,
+                );
+            }
+            // A small antenna bead gives the plush avatar a readable crown
+            // silhouette without adding another shader or texture.
+            npc_uv_sphere(
+                &mut vertices,
+                body_center + vec3(0., 0.39 + 0.012 * (motion.time * 3. + phase).sin(), 0.),
+                vec3(0.035, 0.035, 0.035),
+                status,
+                5,
+                8,
+            );
+            npc_ring(
+                &mut vertices,
+                body_center + vec3(0., -0.19, 0.),
+                0.235,
+                status,
+            );
+            // A dark backing and a colored progress fill make running and
+            // awaiting states legible at phone scale. Idle NPCs retain a tiny
+            // status dash so offline/available agents are still discoverable.
+            let progress = agent
+                .progress
+                .unwrap_or_else(|| {
+                    if matches!(agent.activity, Activity::Working | Activity::Delegating) {
+                        (motion.time * 0.32 + phase).sin() * 0.32 + 0.52
+                    } else {
+                        0.0
+                    }
+                })
+                .clamp(0., 1.);
+            let bar_z = body_center.z + 0.125;
+            npc_rect(
+                &mut vertices,
+                body_center + vec3(0., 0.48, bar_z - body_center.z),
+                0.29,
+                0.018,
+                [0.03, 0.07, 0.09, 0.75],
+            );
+            if progress > 0.01 {
+                npc_rect(
+                    &mut vertices,
+                    body_center
+                        + vec3(
+                            -0.145 + 0.145 * progress,
+                            0.48,
+                            bar_z - body_center.z + 0.002,
+                        ),
+                    0.29 * progress,
+                    0.018,
+                    status,
+                );
+            }
+            if matches!(agent.activity, Activity::Talking | Activity::Delegating) {
+                let dot_color = [0.93, 0.97, 0.96, 0.88];
+                for (index, dx) in [-0.055, 0., 0.055].iter().enumerate() {
+                    let lift = 0.54
+                        + index as f32 * 0.018
+                        + (motion.time * 4. + phase).sin().abs() * 0.012;
+                    npc_uv_sphere(
+                        &mut vertices,
+                        body_center + vec3(*dx, lift, 0.125),
+                        vec3(0.018, 0.018, 0.01),
+                        dot_color,
+                        4,
+                        7,
+                    );
+                }
+            }
+        }
+        // Encounter links are intentionally geometry-only. This keeps the
+        // handoff visible in native mode while text and full conversation
+        // remain in the host sheet after tapping a character.
+        for encounter in encounters
+            .iter()
+            .filter(|encounter| encounter.room == place)
+        {
+            let Some(from) = centers.get(encounter.from_agent_id.as_str()).copied() else {
+                continue;
+            };
+            let Some(to_id) = encounter.to_agent_id.as_deref() else {
+                continue;
+            };
+            let Some(to) = centers.get(to_id).copied() else {
+                continue;
+            };
+            let color = match encounter.kind.as_str() {
+                "approval" => [1., 0.58, 0.12, 0.82],
+                "delivery" => [0.16, 0.82, 0.48, 0.82],
+                "delegation" => [0.70, 0.38, 1., 0.82],
+                _ => [0.16, 0.82, 0.78, 0.72],
+            };
+            npc_line(
+                &mut vertices,
+                from + vec3(0., 0.22, 0.),
+                to + vec3(0., 0.22, 0.),
+                0.012,
+                color,
+            );
+        }
+        let count = vertices.len() / NPC_POINT;
+        if count > self.npc_capacity {
+            self.npc_geometry = frame.device().create_buffer(&gpu::BufferDescriptor {
+                label: Some("agent npc geometry resized"),
+                size: (count.next_power_of_two() * NPC_POINT * std::mem::size_of::<f32>()) as u64,
+                usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.npc_capacity = count.next_power_of_two();
+        }
+        if !vertices.is_empty() {
+            frame
+                .queue()
+                .write_buffer(&self.npc_geometry, 0, bytemuck::cast_slice(&vertices));
+        }
+        self.npc_vertex_count = count as u32;
+    }
+
+    fn pick_npc(&self, camera: glam::Mat4, point: [f32; 2]) -> Option<&str> {
+        let mut nearest = None;
+        let mut distance = f32::MAX;
+        for (index, center) in self.npc_centers.iter().enumerate() {
+            let p = camera.project_point3(*center + vec3(0., 0.18, 0.));
+            let dx = 0.5 + p.x * 0.5 - point[0];
+            let dy = 0.5 - p.y * 0.5 - point[1];
+            let d2 = dx * dx + dy * dy;
+            if d2 < 0.085 * 0.085 && d2 < distance {
+                distance = d2;
+                nearest = self.npc_ids.get(index).map(String::as_str);
+            }
+        }
+        nearest
+    }
+
     pub fn draw(
         &mut self,
         frame: &mut GpuFrame<'_>,
         motion: &Motion,
         room: &Room,
+        agents: &[AgentNpc],
+        encounters: &[Encounter],
         tap: Option<[f32; 2]>,
     ) {
         let size = (frame.width(), frame.height());
@@ -484,6 +891,7 @@ impl Renderer {
             data[27] = [1., 0.72, 0.27, 1.];
         }
         let camera = glam::Mat4::from_cols_array_2d(data[..4].try_into().unwrap());
+        self.update_npcs(frame, motion, agents, encounters);
         // No marker traffic while idle, stroking or in the close camera.
         if motion.travel.from.is_some() {
             self.last_camera = None;
@@ -495,14 +903,21 @@ impl Renderer {
             self.last_camera = Some(camera);
         }
         if let Some(pt) = tap.filter(|_| motion.travel.from.is_none()) {
-            let target = crate::hit::pick(
-                &self.scene.pins,
-                camera,
-                glam::Vec3::from_slice(&data[11]),
-                pt,
-                motion.travel.place,
-            );
-            frame.emit("interact", serde_json::json!({"target":target}));
+            if let Some(agent_id) = self.pick_npc(camera, pt) {
+                frame.emit(
+                    "interact",
+                    serde_json::json!({"target":"agent", "agentId": agent_id}),
+                );
+            } else {
+                let target = crate::hit::pick(
+                    &self.scene.pins,
+                    camera,
+                    glam::Vec3::from_slice(&data[11]),
+                    pt,
+                    motion.travel.place,
+                );
+                frame.emit("interact", serde_json::json!({"target":target}));
+            }
         }
         frame
             .queue()
@@ -537,6 +952,12 @@ impl Renderer {
         pass.set_bind_group(0, &self.uniforms, &[]);
         pass.set_pipeline(&self.solid);
         self.meshes(&mut pass, motion, Some(false), joint, paws);
+        if self.npc_vertex_count > 0 {
+            pass.set_vertex_buffer(0, self.npc_geometry.slice(..));
+            pass.set_vertex_buffer(1, self.npc_modes.slice(..));
+            pass.set_bind_group(1, &self.materials[0], &[]);
+            pass.draw(0..self.npc_vertex_count, 0..1);
+        }
         if !motion.smooth {
             pass.set_pipeline(&self.strands);
             pass.set_bind_group(1, &self.materials[0], &[]);

@@ -45,6 +45,10 @@ const harness = inject(
 async function bundle(contents) {
   const result = await build({
     stdin: { contents, resolveDir: dir, loader: "ts" },
+    // Agent companion sheets are imported by the shared WebGL scene. Keep the
+    // asset exporter self-contained so the native preview can still bundle
+    // that scene for its calibration harness.
+    loader: { ".webp": "dataurl" },
     bundle: true,
     write: false,
     minify: true,

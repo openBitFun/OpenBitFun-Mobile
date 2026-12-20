@@ -1,8 +1,9 @@
 import { gpuView, lifecycle, signal } from "nsh";
+import type { WorldAgentEncounter, WorldAgentNpc } from "../../domain/worldAgents.ts";
 
 type Point = { x: number; y: number };
 type Place = "cabin" | "studio" | "garden";
-type Target = "plant" | "radio" | "cartridge" | "bifang" | "calendar" | "corkboard" | "mirror" | "window" | "bookshelf" | "workbench" | "background";
+type Target = "plant" | "radio" | "cartridge" | "bifang" | "agent" | "calendar" | "corkboard" | "mirror" | "window" | "bookshelf" | "workbench" | "background";
 type CabinProps = {
   near: boolean;
   night: boolean;
@@ -13,6 +14,10 @@ type CabinProps = {
   color?: string;
   smooth?: boolean;
   mood?: string;
+  /** The same projected Agent state sent to the WebGL world. */
+  agents?: readonly WorldAgentNpc[];
+  /** Short-lived links between Agents, approvals and deliveries. */
+  encounters?: readonly WorldAgentEncounter[];
   room?: {
     place?: Place;
     stage?: number;
@@ -41,10 +46,10 @@ const Surface = gpuView<CabinProps & {
   stroke: Point & { active: boolean };
 }, {
   ready: { width: number; height: number };
-  interact: { target: Target };
+  interact: { target: Target; agentId?: string };
   markers: { positions: Markers; room: Place };
 }>("bifang.cabin", {
-  props: ["near", "night", "sleeping", "pet", "cue", "paused", "ratio", "color", "smooth", "mood", "room", "tap", "orbit", "stroke"],
+  props: ["near", "night", "sleeping", "pet", "cue", "paused", "ratio", "color", "smooth", "mood", "room", "agents", "encounters", "tap", "orbit", "stroke"],
   events: ["ready", "interact", "markers"],
 });
 
@@ -54,6 +59,7 @@ export function Cabin(props: CabinProps & {
   onMarkers?: (positions: Markers, room: Place) => void;
   suspended?: boolean;
   onInteract?: (target: Exclude<Target, "bifang">) => void;
+  onAgentInteract?: (agentId: string) => void;
 }) {
   const tap = signal({ x: 0, y: 0, seq: 0 });
   const orbit = signal({ x: 0, y: 0 });
@@ -79,6 +85,8 @@ export function Cabin(props: CabinProps & {
     smooth={props.smooth ?? false}
     color={props.color ?? "#2E8C86"}
     mood={props.mood ?? "idle"}
+    agents={props.agents ?? []}
+    encounters={props.encounters ?? []}
     room={props.room ?? {
       period: props.night ? "night" : "afternoon",
       theme: "warm-wood", day: new Date().getDate(), weekday: new Date().getDay(), notes: [],
@@ -119,6 +127,9 @@ export function Cabin(props: CabinProps & {
     }}
     onInteract={e => {
       if (e.target === "bifang") props.onPet();
+      else if (e.target === "agent") {
+        if (e.agentId) props.onAgentInteract?.(e.agentId);
+      }
       else props.onInteract?.(e.target);
     }}
   />;
