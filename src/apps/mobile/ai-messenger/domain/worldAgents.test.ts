@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createCleanState } from "./model.ts";
-import { projectWorldAgents, worldAgentActivityFor } from "./worldAgents.ts";
+import { projectWorldAgentEncounters, projectWorldAgents, worldAgentActivityFor } from "./worldAgents.ts";
 
 const now = new Date(2026, 11, 19, 10, 0).getTime();
 
@@ -56,5 +56,17 @@ test("NPC anchors are deterministic and stay inside the normalized scene", () =>
   assert.deepEqual(first.position, second.position);
   assert.ok(first.position.x > 0 && first.position.x < 1);
   assert.ok(first.position.y > 0 && first.position.y < 1);
+});
+
+test("projects social encounters for delegation, approval and delivery", () => {
+  const state = createCleanState();
+  state.agents.push({ id: "worker", name: "小羽", role: "执行 Agent", description: "", capabilities: [], availability: "busy" });
+  state.proposals.push({ id: "p", conversationId: "primary", proposerAgentId: "bifang", ownerAgentId: "worker", title: "跑一遍回归测试", objective: "", suggestedTarget: "mobile", status: "pending", createdAt: now - 20 });
+  state.approvals.push({ id: "a", taskId: "t", requesterAgentId: "bifang", target: "connected", resource: "MacBook", operation: "execute", purpose: "测试", status: "pending", createdAt: now - 10, expiresAt: now + 1000 });
+  state.tasks.push({ id: "done", conversationId: "primary", title: "已完成构建", objective: "", ownerAgentId: "worker", requestedTarget: "mobile", effectiveTarget: "mobile", status: "completed", runIds: [], instructionIds: [], createdAt: now - 100, updatedAt: now - 10 });
+  const encounters = projectWorldAgentEncounters(state, now);
+  assert.deepEqual(encounters.map(item => item.kind).sort(), ["approval", "delegation", "delivery"].sort());
+  assert.equal(encounters.find(item => item.kind === "delegation")?.toAgentId, "worker");
+  assert.equal(encounters.find(item => item.kind === "approval")?.toAgentId, null);
 });
 

@@ -442,6 +442,7 @@ function defaultSnapshot(): WorldSnapshot {
     hour >= 5 && hour <= 10 ? "morning" : hour >= 11 && hour <= 16 ? "afternoon" : hour >= 17 && hour <= 20 ? "evening" : "night";
   return {
     agents: [],
+    encounters: [],
     bifang: {
       color: "bifang",
       finish: "plush",

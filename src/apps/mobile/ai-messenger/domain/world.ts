@@ -2,7 +2,7 @@ import type { BifangColor, BifangFinish, Wardrobe } from "./appearance.ts";
 import { cabinRadio, type Cartridge, type RadioLight } from "./cabinStations.ts";
 import { cabinWork, shelfArtifacts } from "./cabinWork.ts";
 import type { State } from "./types.ts";
-import { projectWorldAgents, type WorldAgentNpc } from "./worldAgents.ts";
+import { projectWorldAgentEncounters, projectWorldAgents, type WorldAgentEncounter, type WorldAgentNpc } from "./worldAgents.ts";
 
 export type BifangMood = "idle" | "running" | "awaiting" | "done" | "sleeping";
 export type RoomId = "cabin" | "studio" | "garden";
@@ -61,6 +61,7 @@ export interface WorldState {
 
 export interface WorldSnapshot {
   agents: WorldAgentNpc[];
+  encounters: WorldAgentEncounter[];
   bifang: {
     color: BifangColor;
     finish: BifangFinish;
@@ -322,6 +323,7 @@ export function projectWorldSnapshot(input: {
 
   return {
     agents: projectWorldAgents(state, now),
+    encounters: projectWorldAgentEncounters(state, now),
     bifang: {
       color: wardrobe.color,
       finish: wardrobe.finish,

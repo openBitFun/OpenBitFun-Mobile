@@ -45,6 +45,19 @@ export interface WorldAgentNpc {
   updatedAt: number;
 }
 
+export type WorldAgentEncounterKind = "conversation" | "delegation" | "approval" | "delivery";
+
+export interface WorldAgentEncounter {
+  id: string;
+  kind: WorldAgentEncounterKind;
+  fromAgentId: string;
+  toAgentId: string | null;
+  text: string;
+  room: WorldAgentRoom;
+  startedAt: number;
+  expiresAt: number;
+}
+
 const RECENT_MESSAGE_MS = 90 * 1000;
 const RECENT_COMPLETION_MS = 15 * 60 * 1000;
 const ROOM_ANCHORS: Record<WorldAgentRoom, readonly { x: number; y: number }[]> = {
@@ -208,6 +221,75 @@ export function projectWorldAgents(state: State, now = Date.now()): WorldAgentNp
   const agents = state.agents.map((agent, index) => npcForAgent(state, agent, now, index));
   const sessions = state.remoteSessions.map((session, index) => npcForSession(state, session, now, index));
   return [...agents, ...sessions];
+}
+
+/**
+ * Projects short-lived social actions separately from NPC state. A renderer
+ * can turn these into a speech bubble, a handoff line, or a small walk toward
+ * another character without having to infer intent from task records.
+ */
+export function projectWorldAgentEncounters(state: State, now = Date.now()): WorldAgentEncounter[] {
+  const encounters: WorldAgentEncounter[] = [];
+  for (const proposal of state.proposals) {
+    if (proposal.status !== "pending" || now - proposal.createdAt > RECENT_COMPLETION_MS) continue;
+    encounters.push({
+      id: `delegation:${proposal.id}`,
+      kind: "delegation",
+      fromAgentId: proposal.proposerAgentId,
+      toAgentId: proposal.ownerAgentId,
+      text: proposal.title.slice(0, 96),
+      room: "cabin",
+      startedAt: proposal.createdAt,
+      expiresAt: proposal.createdAt + RECENT_COMPLETION_MS,
+    });
+  }
+  for (const approval of state.approvals) {
+    if (approval.status !== "pending" || approval.expiresAt <= now) continue;
+    encounters.push({
+      id: `approval:${approval.id}`,
+      kind: "approval",
+      fromAgentId: approval.requesterAgentId,
+      toAgentId: null,
+      text: `${approval.operation} · ${approval.resource}`.slice(0, 96),
+      room: "cabin",
+      startedAt: approval.createdAt,
+      expiresAt: approval.expiresAt,
+    });
+  }
+  const byId = new Map(state.messages.map(message => [message.id, message]));
+  for (const message of state.messages) {
+    if (message.authorId === "user" || now - message.createdAt > RECENT_MESSAGE_MS) continue;
+    const conversation = state.conversations.find(item => item.id === message.conversationId);
+    const recipient = conversation?.participantIds.find(id => id !== message.authorId && state.agents.some(agent => agent.id === id));
+    if (!recipient) continue;
+    // Keep one encounter per reply chain. This prevents a streaming message
+    // from creating a growing stack of identical speech bubbles.
+    if (message.replyToId && byId.has(message.replyToId)) continue;
+    encounters.push({
+      id: `conversation:${message.id}`,
+      kind: "conversation",
+      fromAgentId: message.authorId,
+      toAgentId: recipient,
+      text: message.text.trim().slice(0, 96),
+      room: "studio",
+      startedAt: message.createdAt,
+      expiresAt: message.createdAt + RECENT_MESSAGE_MS,
+    });
+  }
+  for (const task of state.tasks) {
+    if (task.status !== "completed" || now - task.updatedAt > RECENT_COMPLETION_MS) continue;
+    encounters.push({
+      id: `delivery:${task.id}`,
+      kind: "delivery",
+      fromAgentId: task.ownerAgentId,
+      toAgentId: "bifang",
+      text: task.title.slice(0, 96),
+      room: "garden",
+      startedAt: task.updatedAt,
+      expiresAt: task.updatedAt + RECENT_COMPLETION_MS,
+    });
+  }
+  return encounters.sort((a, b) => b.startedAt - a.startedAt);
 }
 
 export function worldAgentActivityFor(state: State, agentId: string, now = Date.now()): WorldAgentActivity {
