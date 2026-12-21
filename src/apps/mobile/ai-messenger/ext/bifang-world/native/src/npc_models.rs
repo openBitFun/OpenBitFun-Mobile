@@ -12,6 +12,12 @@ pub(crate) struct Model {
     pub vertices: usize,
 }
 
+/// The current source release has inconsistent vertex colours across its
+/// disconnected material islands. Keep the native procedural silhouette as
+/// the shipping path until the meshes are re-exported with mobile materials.
+/// The baked files and loader stay in place for that follow-up pass.
+pub(crate) const USE_BAKED_MODELS: bool = false;
+
 const DEEPSEEK: Model = Model {
     bytes: include_bytes!("baked/npc/deepseek.bin"),
     vertices: 15_126,

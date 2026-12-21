@@ -732,52 +732,48 @@ impl Renderer {
                 agent.activity,
                 Activity::Walking | Activity::Working | Activity::Delegating | Activity::Talking
             );
-            if let Some(model) = crate::npc_models::for_character(character) {
-                // The baked mobile LOD keeps the original contour and
-                // vertex-colour artwork. Live state remains native geometry
-                // on the same wgpu stream as the status ring and progress.
-                append_baked_model(
-                    &mut vertices,
-                    model,
-                    *center + vec3(0., -0.20 + bob, 0.),
-                    phase,
-                    motion.time,
-                    moving,
-                    body,
-                );
-                npc_ring(
-                    &mut vertices,
-                    body_center + vec3(0., -0.19, 0.),
-                    0.27,
-                    status,
-                );
-                let progress = agent
-                    .progress
-                    .unwrap_or_else(|| {
-                        if matches!(agent.activity, Activity::Working | Activity::Delegating) {
-                            (motion.time * 0.32 + phase).sin() * 0.32 + 0.52
-                        } else {
-                            0.
-                        }
-                    })
-                    .clamp(0., 1.);
-                npc_rect(
-                    &mut vertices,
-                    body_center + vec3(0., 0.40, 0.17),
-                    0.29,
-                    0.018,
-                    [0.03, 0.07, 0.09, 0.75],
-                );
-                if progress > 0.01 {
+            if crate::npc_models::USE_BAKED_MODELS {
+                if let Some(model) = crate::npc_models::for_character(character) {
+                    // The baked mobile LOD keeps the original contour and
+                    // vertex-colour artwork. Live state remains native geometry
+                    // on the same wgpu stream as the status ring and progress.
+                    append_baked_model(
+                        &mut vertices,
+                        model,
+                        *center + vec3(0., -0.20 + bob, 0.),
+                        phase,
+                        motion.time,
+                        moving,
+                        body,
+                    );
                     npc_rect(
                         &mut vertices,
-                        body_center + vec3(-0.145 + 0.145 * progress, 0.40, 0.172),
-                        0.29 * progress,
+                        body_center + vec3(0., 0.40, 0.17),
+                        0.29,
                         0.018,
-                        status,
+                        [0.03, 0.07, 0.09, 0.75],
                     );
+                    let progress = agent
+                        .progress
+                        .unwrap_or_else(|| {
+                            if matches!(agent.activity, Activity::Working | Activity::Delegating) {
+                                (motion.time * 0.32 + phase).sin() * 0.32 + 0.52
+                            } else {
+                                0.
+                            }
+                        })
+                        .clamp(0., 1.);
+                    if progress > 0.01 {
+                        npc_rect(
+                            &mut vertices,
+                            body_center + vec3(-0.145 + 0.145 * progress, 0.40, 0.172),
+                            0.29 * progress,
+                            0.018,
+                            status,
+                        );
+                    }
+                    continue;
                 }
-                continue;
             }
             npc_uv_sphere(
                 &mut vertices,
