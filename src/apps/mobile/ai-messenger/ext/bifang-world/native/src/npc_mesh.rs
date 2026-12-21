@@ -203,6 +203,162 @@ fn push_v(out: &mut Vec<f32>, p: Vec3, n: Vec3, c: [f32; 4]) {
     out.extend_from_slice(&[p.x, p.y, p.z, 0., n.x, n.y, n.z, 0., c[0], c[1], c[2], c[3]]);
 }
 
+#[inline]
+fn push_uv(out: &mut Vec<f32>, p: Vec3, n: Vec3, uv: [f32; 2], c: [f32; 4]) {
+    out.extend_from_slice(&[p.x, p.y, p.z, uv[0], n.x, n.y, n.z, uv[1], c[0], c[1], c[2], c[3]]);
+}
+
+/// 2x2 atlas cell for HD-2D chibi sprites (`None` uses the procedural 3D fallback).
+pub(crate) fn sprite_cell(character: Character) -> Option<(u32, u32)> {
+    match character {
+        Character::Deepseek => Some((0, 0)),
+        Character::Gpt => Some((1, 0)),
+        Character::Claude => Some((0, 1)),
+        Character::Gemini => Some((1, 1)),
+        Character::Generic | Character::Unknown => None,
+    }
+}
+
+/// Emit a 4-column x 6-row (48-triangle, 144-vertex) curved 2.5D sculptural
+/// relief sprite anchored at `origin.y` with forward torso/head dome bulge,
+/// subtle hair/skirt edge flutter, head-nod pitch, natural 3D yaw, breathing
+/// squash-stretch, hop lift and horizontal flip.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_chibi_sprite(
+    out: &mut Vec<f32>,
+    character: Character,
+    origin: Vec3,
+    camera_right: Vec3,
+    camera_facing: Vec3,
+    yaw_offset: f32,
+    flip_x: bool,
+    tint: [f32; 4],
+    pose: &NpcPose,
+) {
+    let Some((col, row)) = sprite_cell(character) else {
+        return;
+    };
+    const ATLAS: f32 = 1024.0;
+    const CELL: f32 = 512.0;
+    let cell_x = col as f32 * CELL;
+    let cell_y = row as f32 * CELL;
+    let u_left = (cell_x + 8.0) / ATLAS;
+    let u_right = (cell_x + 504.0) / ATLAS;
+    let v_top = (cell_y + 4.0) / ATLAS;
+    let v_bot = (cell_y + 500.0) / ATLAS;
+
+    let (u0, u1) = if flip_x {
+        (u_right, u_left)
+    } else {
+        (u_left, u_right)
+    };
+
+    // Subtle individual 3D turn around Y so figurines read with real spatial depth.
+    let yaw = yaw_offset.clamp(-0.28, 0.28);
+    let (syaw, cyaw) = yaw.sin_cos();
+    let char_right = (camera_right * cyaw + camera_facing * syaw).normalize();
+    let char_facing = (-camera_right * syaw + camera_facing * cyaw).normalize();
+
+    let world_h = 1.04_f32;
+    let world_w = 1.04_f32;
+    let tilt = 0.14_f32; // subtle backward tilt for isometric clarity
+    let (st, ct) = tilt.sin_cos();
+    let up = (Vec3::Y * ct - char_facing * st).normalize();
+    let tilted_facing = (char_facing * ct + Vec3::Y * st).normalize();
+
+    let breath = (pose.time * 2.15 + pose.phase).sin() * if pose.sleeping { 0.012 } else { 0.020 };
+    let hop_stretch = (pose.bob * 2.4).clamp(0.0, 0.055);
+    let scale_y = 1.0 + breath + hop_stretch;
+    let scale_x = 1.0 / scale_y.sqrt();
+    let sway = pose.head_tilt * 0.42 + pose.arm_swing * 0.032;
+
+    let base = origin + vec3(0.0, pose.bob, 0.0);
+    let cols = 4usize;
+    let rows = 6usize;
+    let grid = |ci: usize, ri: usize| -> (Vec3, Vec3, [f32; 2]) {
+        let fx = ci as f32 / cols as f32; // 0..1 left->right
+        let h = ri as f32 / rows as f32; // 0..1 bottom->top
+        let dome_x = (fx * std::f32::consts::PI).sin();
+        let dome_y = (h.powf(0.75) * std::f32::consts::PI * 0.92).sin();
+        let outer = ((fx - 0.5).abs() * 2.0).powi(2);
+        let flutter = (pose.time * 2.4 + pose.phase + h * 3.8 + fx * 2.2).sin() * outer * h * 0.018;
+        let nod_push = pose.head_nod * (h - 0.55).max(0.0) * 0.45;
+        let local_x = (fx - 0.5) * world_w * scale_x + sway * h * h + flutter * 0.35;
+        let local_y = h * world_h * scale_y;
+        let local_z = dome_x * dome_y * 0.115 + flutter + nod_push;
+        let pos = base + char_right * local_x + up * local_y + tilted_facing * local_z;
+
+        let nx = (fx - 0.5) * 1.15;
+        let ny = (h - 0.35) * 0.55;
+        let nz = (1.0 - (nx * nx * 0.45 + ny * ny * 0.35)).max(0.35).sqrt();
+        let normal = (char_right * nx + up * ny + tilted_facing * nz).normalize();
+
+        let u = u0 + (u1 - u0) * fx;
+        let v = v_bot + (v_top - v_bot) * h;
+        (pos, normal, [u, v])
+    };
+
+    for ri in 0..rows {
+        for ci in 0..cols {
+            let (p00, n00, uv00) = grid(ci, ri);
+            let (p10, n10, uv10) = grid(ci + 1, ri);
+            let (p11, n11, uv11) = grid(ci + 1, ri + 1);
+            let (p01, n01, uv01) = grid(ci, ri + 1);
+            push_uv(out, p00, n00, uv00, tint);
+            push_uv(out, p10, n10, uv10, tint);
+            push_uv(out, p11, n11, uv11, tint);
+            push_uv(out, p00, n00, uv00, tint);
+            push_uv(out, p11, n11, uv11, tint);
+            push_uv(out, p01, n01, uv01, tint);
+        }
+    }
+}
+
+/// Emit a sun-aligned alpha-cutout shadow-caster quad offset slightly away from
+/// the sun so the character casts a crisp silhouette shadow onto the floor/rug
+/// without self-shadowing her own face or white gown.
+pub(crate) fn append_chibi_shadow_caster(
+    out: &mut Vec<f32>,
+    character: Character,
+    origin: Vec3,
+    flip_x: bool,
+    bob: f32,
+) {
+    let Some((col, row)) = sprite_cell(character) else {
+        return;
+    };
+    const ATLAS: f32 = 1024.0;
+    const CELL: f32 = 512.0;
+    let cell_x = col as f32 * CELL;
+    let cell_y = row as f32 * CELL;
+    let u_left = (cell_x + 8.0) / ATLAS;
+    let u_right = (cell_x + 504.0) / ATLAS;
+    let v_top = (cell_y + 4.0) / ATLAS;
+    let v_bot = (cell_y + 500.0) / ATLAS;
+    let (u0, u1) = if flip_x {
+        (u_right, u_left)
+    } else {
+        (u_left, u_right)
+    };
+
+    let sun_facing = vec3(6.5, 0.0, -0.65).normalize();
+    let sun_right = vec3(0.65, 0.0, 6.5).normalize();
+    let half_w = 0.52_f32;
+    let h = 1.04_f32;
+    let base = origin - sun_facing * 0.11 + vec3(0.0, bob, 0.0);
+    let bl = base - sun_right * half_w;
+    let br = base + sun_right * half_w;
+    let tr = br + Vec3::Y * h;
+    let tl = bl + Vec3::Y * h;
+    let white = [1.0; 4];
+    push_uv(out, bl, sun_facing, [u0, v_bot], white);
+    push_uv(out, br, sun_facing, [u1, v_bot], white);
+    push_uv(out, tr, sun_facing, [u1, v_top], white);
+    push_uv(out, bl, sun_facing, [u0, v_bot], white);
+    push_uv(out, tr, sun_facing, [u1, v_top], white);
+    push_uv(out, tl, sun_facing, [u0, v_top], white);
+}
+
 fn push_tri(out: &mut Vec<f32>, a: (Vec3, Vec3), b: (Vec3, Vec3), c: (Vec3, Vec3), color: [f32; 4]) {
     push_v(out, a.0, a.1, color);
     push_v(out, b.0, b.1, color);
@@ -1415,34 +1571,31 @@ pub(crate) fn append_chibi_solid(
     }
 }
 
-/// Emit soft translucent contact shadow disc + floor status ring + overhead
-/// camera-facing progress pill & speech dots into `out` (mode 24).
+/// Emit tight soft contact AO disc directly under the shoes (merging with the
+/// real sun-cast silhouette shadow) and pulsing floor status ring into `out` (mode 24).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn append_chibi_overlay(
+pub(crate) fn append_chibi_ground_overlay(
     out: &mut Vec<f32>,
     origin: Vec3,
-    camera_right: Vec3,
-    camera_facing: Vec3,
     status_color: [f32; 4],
     activity: Activity,
-    progress: Option<f32>,
     time: f32,
     phase: f32,
 ) {
     let shadow_y = origin.y + 0.005;
-    let rings = [(0.0_f32, 0.40_f32), (0.17, 0.27), (0.30, 0.10), (0.38, 0.0)];
+    let rings = [(0.0_f32, 0.36_f32), (0.14, 0.22), (0.23, 0.08), (0.30, 0.0)];
     let segs = 18usize;
-    let dark = [0.06, 0.035, 0.02];
+    let dark = [0.055, 0.032, 0.018];
     for r in 0..rings.len() - 1 {
         let (r0, a0) = rings[r];
         let (r1, a1) = rings[r + 1];
         for s in 0..segs {
             let ang0 = std::f32::consts::TAU * s as f32 / segs as f32;
             let ang1 = std::f32::consts::TAU * (s + 1) as f32 / segs as f32;
-            let p00 = origin + vec3(ang0.cos() * r0, shadow_y - origin.y, ang0.sin() * r0);
-            let p01 = origin + vec3(ang1.cos() * r0, shadow_y - origin.y, ang1.sin() * r0);
-            let p10 = origin + vec3(ang0.cos() * r1, shadow_y - origin.y, ang0.sin() * r1);
-            let p11 = origin + vec3(ang1.cos() * r1, shadow_y - origin.y, ang1.sin() * r1);
+            let p00 = origin + vec3(ang0.cos() * r0, shadow_y - origin.y, ang0.sin() * r0 * 0.72);
+            let p01 = origin + vec3(ang1.cos() * r0, shadow_y - origin.y, ang1.sin() * r0 * 0.72);
+            let p10 = origin + vec3(ang0.cos() * r1, shadow_y - origin.y, ang0.sin() * r1 * 0.72);
+            let p11 = origin + vec3(ang1.cos() * r1, shadow_y - origin.y, ang1.sin() * r1 * 0.72);
             push_v(out, p00, Vec3::Y, [dark[0], dark[1], dark[2], a0]);
             push_v(out, p10, Vec3::Y, [dark[0], dark[1], dark[2], a1]);
             push_v(out, p11, Vec3::Y, [dark[0], dark[1], dark[2], a1]);
@@ -1454,19 +1607,40 @@ pub(crate) fn append_chibi_overlay(
 
     if !matches!(activity, Activity::Idle | Activity::Offline | Activity::Sleeping) {
         let ring_y = origin.y + 0.008;
-        let pulse = 1.0 + (time * 2.5 + phase).sin() * if activity == Activity::AwaitingApproval { 0.09 } else { 0.03 };
-        let inner = 0.258 * pulse;
-        let outer = 0.288 * pulse;
-        let ring_col = [status_color[0], status_color[1], status_color[2], status_color[3] * 0.56];
+        let pulse = 1.0
+            + (time * 2.5 + phase).sin()
+                * if activity == Activity::AwaitingApproval {
+                    0.09
+                } else {
+                    0.03
+                };
+        let inner = 0.278 * pulse;
+        let outer = 0.308 * pulse;
+        let ring_col = [status_color[0], status_color[1], status_color[2], status_color[3] * 0.54];
         for s in 0..segs {
             let a0 = std::f32::consts::TAU * s as f32 / segs as f32;
             let a1 = std::f32::consts::TAU * (s + 1) as f32 / segs as f32;
-            let p = |a: f32, r: f32| vec3(origin.x + a.cos() * r, ring_y, origin.z + a.sin() * r);
+            let p = |a: f32, r: f32| vec3(origin.x + a.cos() * r, ring_y, origin.z + a.sin() * r * 0.85);
             push_flat_tri(out, p(a0, outer), p(a1, outer), p(a1, inner), ring_col);
             push_flat_tri(out, p(a0, outer), p(a1, inner), p(a0, inner), ring_col);
         }
     }
+}
 
+/// Emit overhead camera-facing progress pill & animated speech/approval dots
+/// into `out` (mode 24, drawn after sprites).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_chibi_top_overlay(
+    out: &mut Vec<f32>,
+    origin: Vec3,
+    camera_right: Vec3,
+    camera_facing: Vec3,
+    status_color: [f32; 4],
+    activity: Activity,
+    progress: Option<f32>,
+    time: f32,
+    phase: f32,
+) {
     let fill = progress.unwrap_or_else(|| {
         if matches!(activity, Activity::Working | Activity::Delegating) {
             (time * 0.42 + phase).sin() * 0.30 + 0.55
@@ -1488,7 +1662,7 @@ pub(crate) fn append_chibi_overlay(
         push_v(out, tl, camera_facing, color);
     };
     if fill > 0.01 {
-        let bar_center = origin + vec3(0., 1.15, 0.);
+        let bar_center = origin + vec3(0., 1.18, 0.);
         quad(out, bar_center, 0.165, 0.022, [0.02, 0.04, 0.06, 0.72]);
         let f = fill.clamp(0.05, 1.0);
         let fill_w = 0.152 * f;
@@ -1502,7 +1676,7 @@ pub(crate) fn append_chibi_overlay(
             [0.95, 0.98, 0.98, 0.92]
         };
         for (i, dx) in [-0.052_f32, 0., 0.052].iter().enumerate() {
-            let lift = 1.21 + ((time * 4.2 + phase + i as f32 * 0.9).sin().max(0.)) * 0.026;
+            let lift = 1.24 + ((time * 4.2 + phase + i as f32 * 0.9).sin().max(0.)) * 0.026;
             quad(out, origin + camera_right * *dx + vec3(0., lift, 0.), 0.015, 0.015, dot_col);
         }
     }
@@ -1525,7 +1699,7 @@ pub(crate) fn append_encounter_arc(
         }
         let arc_pt = |t: f32| {
             let p = from.lerp(to, t);
-            p + vec3(0., 0.56 + 4.0 * t * (1.0 - t) * 0.42, 0.)
+            p + vec3(0., 1.02 + 4.0 * t * (1.0 - t) * 0.30, 0.)
         };
         let a = arc_pt(t0);
         let b = arc_pt(t1);
@@ -1590,5 +1764,108 @@ mod tests {
         }
         signatures.dedup();
         assert_eq!(signatures.len(), 5, "all 5 characters should be distinct");
+    }
+
+    #[test]
+    fn hd2d_sprites_are_grounded_with_valid_atlas_uvs() {
+        let floor_y = 0.03;
+        let right = vec3(1.0, 0.0, 0.0);
+        let facing = vec3(0.0, 0.0, 1.0);
+        for (ch, expected_cell) in [
+            (Character::Deepseek, (0u32, 0u32)),
+            (Character::Gpt, (1, 0)),
+            (Character::Claude, (0, 1)),
+            (Character::Gemini, (1, 1)),
+        ] {
+            assert_eq!(sprite_cell(ch), Some(expected_cell));
+            let mut out = Vec::new();
+            append_chibi_sprite(
+                &mut out,
+                ch,
+                vec3(0.0, floor_y, 0.0),
+                right,
+                facing,
+                0.08,
+                false,
+                [1.0; 4],
+                &idle_pose(),
+            );
+            assert_eq!(out.len() % NPC_STRIDE, 0);
+            assert_eq!(out.len() / NPC_STRIDE, 144); // 4x6 grid = 48 tris = 144 verts
+            assert!(out.iter().all(|v| v.is_finite()));
+
+            let u_min = expected_cell.0 as f32 * 0.5;
+            let u_max = u_min + 0.5;
+            let v_min = expected_cell.1 as f32 * 0.5;
+            let v_max = v_min + 0.5;
+            let mut min_y = f32::MAX;
+            let mut max_y = f32::MIN;
+            let mut min_z = f32::MAX;
+            let mut max_z = f32::MIN;
+            for v in out.chunks_exact(NPC_STRIDE) {
+                min_y = min_y.min(v[1]);
+                max_y = max_y.max(v[1]);
+                min_z = min_z.min(v[2]);
+                max_z = max_z.max(v[2]);
+                let nlen = vec3(v[4], v[5], v[6]).length();
+                assert!((nlen - 1.0).abs() < 0.01, "{ch:?} normal len={nlen}");
+                assert!(v[3] > u_min && v[3] < u_max, "{ch:?} u={} out of [{u_min}, {u_max}]", v[3]);
+                assert!(v[7] > v_min && v[7] < v_max, "{ch:?} v={} out of [{v_min}, {v_max}]", v[7]);
+            }
+            assert!((min_y - floor_y).abs() < 0.015, "{ch:?} min_y={min_y}");
+            assert!(max_y > floor_y + 1.00 && max_y < floor_y + 1.10, "{ch:?} max_y={max_y}");
+            assert!(max_z - min_z > 0.08, "{ch:?} relief depth={} too flat", max_z - min_z);
+        }
+        assert_eq!(sprite_cell(Character::Generic), None);
+        assert_eq!(sprite_cell(Character::Unknown), None);
+    }
+
+    #[test]
+    fn hd2d_shadow_caster_emits_grounded_sun_aligned_quad() {
+        let floor_y = 0.03;
+        let mut out = Vec::new();
+        append_chibi_shadow_caster(&mut out, Character::Claude, vec3(0.0, floor_y, 0.0), false, 0.0);
+        assert_eq!(out.len(), 6 * NPC_STRIDE);
+        assert!(out.iter().all(|v| v.is_finite()));
+        let mut min_y = f32::MAX;
+        let mut max_y = f32::MIN;
+        for v in out.chunks_exact(NPC_STRIDE) {
+            min_y = min_y.min(v[1]);
+            max_y = max_y.max(v[1]);
+            assert!(v[3] > 0.0 && v[3] < 0.5);
+            assert!(v[7] > 0.5 && v[7] < 1.0);
+        }
+        assert!((min_y - floor_y).abs() < 0.005);
+        assert!((max_y - (floor_y + 1.04)).abs() < 0.005);
+    }
+
+    #[test]
+    fn bundled_chibi_atlas_is_valid_clean_1024_rgba() {
+        let bytes = include_bytes!("sprites/chibi_atlas.png");
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .expect("decode chibi_atlas.png")
+            .into_rgba8();
+        assert_eq!(img.dimensions(), (1024, 1024));
+        for (col, row) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
+            let x0 = col * 512;
+            let y0 = row * 512;
+            let mut opaque = 0usize;
+            for y in y0..y0 + 512 {
+                for x in x0..x0 + 512 {
+                    let p = img.get_pixel(x, y);
+                    if p[3] > 200 {
+                        opaque += 1;
+                    }
+                }
+            }
+            assert!(opaque > 25_000, "cell ({col},{row}) had only {opaque} opaque pixels");
+            // Cell corners must be transparent and free of bright chroma-key green bleed.
+            for (cx, cy) in [(x0, y0), (x0 + 511, y0), (x0, y0 + 511), (x0 + 511, y0 + 511)] {
+                let p = img.get_pixel(cx, cy);
+                assert_eq!(p[3], 0, "corner ({cx},{cy}) should be transparent");
+                let g_excess = i16::from(p[1]) - i16::from(p[0].max(p[2]));
+                assert!(g_excess < 40, "corner ({cx},{cy}) has green bleed: {p:?}");
+            }
+        }
     }
 }

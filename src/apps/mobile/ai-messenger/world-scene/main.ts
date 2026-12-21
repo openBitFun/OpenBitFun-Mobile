@@ -1657,6 +1657,7 @@ function initDiorama() {
   ];
   const npcManager = createAgentNpcManager({
     scene,
+    camera,
     contactTex,
     anchorFor: id => id === "bifang" ? bifangGroup.position : undefined,
     onInteract: id => {

@@ -13,6 +13,7 @@ const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 const POINT: u64 = 48;
 pub(super) const GEOMETRY: &[u8] = include_bytes!("baked/scene.bin");
 const TEXTURES: &[&[u8]] = include!("baked/textures.rs");
+const CHIBI_ATLAS: &[u8] = include_bytes!("sprites/chibi_atlas.png");
 
 // Unified island floor slots arranged on clear sightlines away from Bifang
 // (0.62, -1.52), the tea table (-0.35, -0.25), and the cartridge console.
@@ -65,11 +66,18 @@ pub(crate) struct Renderer {
     thin: gpu::RenderPipeline,
     strands: gpu::RenderPipeline,
     caster: gpu::RenderPipeline,
+    caster_sprite: gpu::RenderPipeline,
     npc_geometry: gpu::Buffer,
     npc_solid_modes: gpu::Buffer,
+    npc_sprite_modes: gpu::Buffer,
     npc_overlay_modes: gpu::Buffer,
+    npc_sprite_material: gpu::BindGroup,
+    npc_shadow_material: gpu::BindGroup,
     npc_capacity: usize,
     npc_solid_count: u32,
+    npc_ground_end: u32,
+    npc_sprite_end: u32,
+    npc_top_end: u32,
     npc_total_count: u32,
     npc_centers: Vec<Vec3>,
     npc_ids: Vec<String>,
@@ -113,6 +121,86 @@ fn depth_pass(
         }),
         stencil_ops: None,
     }
+}
+
+fn srgb_to_linear_u8(v: u8) -> f32 {
+    let c = v as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_u8(v: f32) -> u8 {
+    let c = v.clamp(0.0, 1.0);
+    let s = if c <= 0.0031308 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+}
+
+/// Generate premultiplied-alpha-weighted mipmaps for cutout sprite atlases so
+/// transparent backgrounds never bleed dark/grey halos at any zoom distance.
+fn build_alpha_weighted_mips(src: &image::RgbaImage) -> (Vec<u8>, u32) {
+    let (mut w, mut h) = src.dimensions();
+    let mut prev: Vec<u8> = src.as_raw().clone();
+    let mut all = prev.clone();
+    let mut levels = 1u32;
+    while w > 1 || h > 1 {
+        let nw = (w / 2).max(1);
+        let nh = (h / 2).max(1);
+        let mut next = vec![0u8; (nw * nh * 4) as usize];
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut sum_r = 0.0_f32;
+                let mut sum_g = 0.0_f32;
+                let mut sum_b = 0.0_f32;
+                let mut sum_a = 0.0_f32;
+                let mut avg_r = 0.0_f32;
+                let mut avg_g = 0.0_f32;
+                let mut avg_b = 0.0_f32;
+                let mut cnt = 0.0_f32;
+                for dy in 0..2 {
+                    let sy = (y * 2 + dy).min(h - 1);
+                    for dx in 0..2 {
+                        let sx = (x * 2 + dx).min(w - 1);
+                        let i = ((sy * w + sx) * 4) as usize;
+                        let r = srgb_to_linear_u8(prev[i]);
+                        let g = srgb_to_linear_u8(prev[i + 1]);
+                        let b = srgb_to_linear_u8(prev[i + 2]);
+                        let a = prev[i + 3] as f32 / 255.0;
+                        sum_r += r * a;
+                        sum_g += g * a;
+                        sum_b += b * a;
+                        sum_a += a;
+                        avg_r += r;
+                        avg_g += g;
+                        avg_b += b;
+                        cnt += 1.0;
+                    }
+                }
+                let o = ((y * nw + x) * 4) as usize;
+                let (out_r, out_g, out_b) = if sum_a > 1e-4 {
+                    (sum_r / sum_a, sum_g / sum_a, sum_b / sum_a)
+                } else {
+                    (avg_r / cnt, avg_g / cnt, avg_b / cnt)
+                };
+                next[o] = linear_to_srgb_u8(out_r);
+                next[o + 1] = linear_to_srgb_u8(out_g);
+                next[o + 2] = linear_to_srgb_u8(out_b);
+                next[o + 3] = ((sum_a / cnt) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+            }
+        }
+        all.extend_from_slice(&next);
+        prev = next;
+        w = nw;
+        h = nh;
+        levels += 1;
+    }
+    (all, levels)
 }
 
 fn npc_hash(id: &str) -> f32 {
@@ -447,6 +535,129 @@ impl Renderer {
                 cache: None,
             })
         };
+        let clamp_sampler = device.create_sampler(&gpu::SamplerDescriptor {
+            address_mode_u: gpu::AddressMode::ClampToEdge,
+            address_mode_v: gpu::AddressMode::ClampToEdge,
+            mipmap_filter: gpu::MipmapFilterMode::Linear,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let chibi_img = image::load_from_memory_with_format(CHIBI_ATLAS, image::ImageFormat::Png)
+            .expect("chibi atlas PNG")
+            .into_rgba8();
+        let (atlas_w, atlas_h) = chibi_img.dimensions();
+        let (atlas_pixels, atlas_levels) = build_alpha_weighted_mips(&chibi_img);
+        let chibi_view = device
+            .create_texture_with_data(
+                frame.queue(),
+                &gpu::TextureDescriptor {
+                    label: Some("hd2d chibi atlas"),
+                    size: gpu::Extent3d {
+                        width: atlas_w,
+                        height: atlas_h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: atlas_levels,
+                    sample_count: 1,
+                    dimension: gpu::TextureDimension::D2,
+                    format: gpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: gpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                gpu::util::TextureDataOrder::LayerMajor,
+                &atlas_pixels,
+            )
+            .create_view(&Default::default());
+        let npc_sprite_material = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("hd2d chibi atlas material"),
+            layout: &material_layout,
+            entries: &[
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: gpu::BindingResource::TextureView(&chibi_view),
+                },
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gpu::BindingResource::Sampler(&clamp_sampler),
+                },
+                gpu::BindGroupEntry {
+                    binding: 2,
+                    resource: gpu::BindingResource::TextureView(&shadow),
+                },
+                gpu::BindGroupEntry {
+                    binding: 3,
+                    resource: gpu::BindingResource::Sampler(&soft),
+                },
+            ],
+        });
+        let shadow_sprite_layout = layout(&[
+            fragment(0, tex(TextureSampleType::Float { filterable: true })),
+            fragment(1, BindingType::Sampler(gpu::SamplerBindingType::Filtering)),
+        ]);
+        let npc_shadow_material = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("hd2d chibi shadow atlas"),
+            layout: &shadow_sprite_layout,
+            entries: &[
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: gpu::BindingResource::TextureView(&chibi_view),
+                },
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gpu::BindingResource::Sampler(&clamp_sampler),
+                },
+            ],
+        });
+        let caster_sprite = {
+            let cs_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+                label: Some("caster_sprite"),
+                bind_group_layouts: &[Some(&frame_layout), Some(&shadow_sprite_layout)],
+                immediate_size: 0,
+            });
+            let buffers = [
+                gpu::VertexBufferLayout {
+                    array_stride: POINT,
+                    step_mode: gpu::VertexStepMode::Vertex,
+                    attributes: &gpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4],
+                },
+                gpu::VertexBufferLayout {
+                    array_stride: 16,
+                    step_mode: gpu::VertexStepMode::Instance,
+                    attributes: &gpu::vertex_attr_array![3=>Float32x4],
+                },
+            ];
+            device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+                label: Some("caster_sprite"),
+                layout: Some(&cs_layout),
+                vertex: gpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("depth_sprite"),
+                    buffers: &buffers,
+                    compilation_options: Default::default(),
+                },
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: Some(gpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(gpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                fragment: Some(gpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("depth_cutout"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let npc_capacity = 65536usize;
         let npc_geometry = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("agent chibi geometry"),
@@ -457,6 +668,11 @@ impl Renderer {
         let npc_solid_modes = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("agent chibi solid mode"),
             contents: bytemuck::cast_slice(&[22f32, 1., 1., 1.]),
+            usage: gpu::BufferUsages::VERTEX,
+        });
+        let npc_sprite_modes = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("agent chibi sprite mode"),
+            contents: bytemuck::cast_slice(&[25f32, 1., 1., 1.]),
             usage: gpu::BufferUsages::VERTEX,
         });
         let npc_overlay_modes = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -483,11 +699,18 @@ impl Renderer {
             thin: pipeline("solid", true),
             strands: pipeline("strand", false),
             caster: pipeline("depth", false),
+            caster_sprite,
             npc_geometry,
             npc_solid_modes,
+            npc_sprite_modes,
             npc_overlay_modes,
+            npc_sprite_material,
+            npc_shadow_material,
             npc_capacity,
             npc_solid_count: 0,
+            npc_ground_end: 0,
+            npc_sprite_end: 0,
+            npc_top_end: 0,
             npc_total_count: 0,
             npc_centers: Vec::new(),
             npc_ids: Vec::new(),
@@ -557,8 +780,19 @@ impl Renderer {
         agents: &[AgentNpc],
         encounters: &[Encounter],
     ) {
-        let mut solid = Vec::<f32>::with_capacity(agents.len() * 6000 * NPC_STRIDE);
-        let mut overlay = Vec::<f32>::with_capacity(agents.len() * 600 * NPC_STRIDE);
+        let mut solid = Vec::<f32>::new();
+        let mut ground = Vec::<f32>::with_capacity(agents.len() * 240 * NPC_STRIDE);
+        let mut top = Vec::<f32>::with_capacity(agents.len() * 120 * NPC_STRIDE);
+        struct SpriteDraw {
+            depth_key: f32,
+            character: Character,
+            origin: Vec3,
+            yaw_offset: f32,
+            flip_x: bool,
+            tint: [f32; 4],
+            pose: NpcPose,
+        }
+        let mut sprite_draws = Vec::<SpriteDraw>::with_capacity(agents.len());
         let mut placed: Vec<(f32, f32)> = Vec::new();
         let mut centers = std::collections::HashMap::<&str, Vec3>::new();
         centers.insert("bifang", motion.travel.pet());
@@ -569,6 +803,7 @@ impl Renderer {
         let az = std::f32::consts::FRAC_PI_4 + motion.orbit[0];
         let camera_right = vec3(az.cos(), 0., -az.sin()).normalize();
         let camera_facing = vec3(az.sin(), 0., az.cos()).normalize();
+        let plaza_center = vec3(0.0, 0.0, 0.15);
 
         for agent in agents
             .iter()
@@ -592,9 +827,12 @@ impl Renderer {
                 Activity::Working | Activity::Delegating => 0.04,
                 _ => 0.0,
             };
-            let t = motion.time * if agent.activity == Activity::Walking { 1.1 } else { 0.7 } + phase;
+            let speed = if agent.activity == Activity::Walking { 1.1 } else { 0.7 };
+            let t = motion.time * speed + phase;
             let x = base_x + t.sin() * walk_amp;
             let z = base_z + t.cos() * walk_amp * 0.45;
+            let vx = t.cos() * walk_amp * speed;
+            let vz = -t.sin() * walk_amp * 0.45 * speed;
             let y = floor_y_at(x, z);
             let origin = vec3(x, y, z);
 
@@ -647,9 +885,54 @@ impl Renderer {
                 time: motion.time,
                 phase,
             };
-            npc_mesh::append_chibi_solid(&mut solid, character, origin, yaw, &pose);
-            npc_mesh::append_chibi_overlay(
-                &mut overlay,
+            if npc_mesh::sprite_cell(character).is_some() {
+                // Default sprites face slightly left (-camera_right).
+                let flip_x = if agent.focus.as_deref() == Some("lineup") {
+                    false
+                } else if agent.activity == Activity::Walking {
+                    let vel_right = vec3(vx, 0.0, vz).dot(camera_right);
+                    vel_right > 0.001
+                } else {
+                    (plaza_center - origin).dot(camera_right) > 0.25
+                };
+                let tint = match agent.activity {
+                    Activity::Sleeping => [0.84, 0.86, 0.94, 1.0],
+                    Activity::Offline => [0.68, 0.70, 0.76, 0.82],
+                    _ => [1.0, 1.0, 1.0, 1.0],
+                };
+                let yaw_offset = if agent.focus.as_deref() == Some("lineup") {
+                    ((0.52 - agent.position.x) * 0.42).clamp(-0.18, 0.18)
+                } else {
+                    let live_turn = (motion.time * 0.9 + phase).sin() * 0.05;
+                    let base_turn = if agent.activity == Activity::Walking {
+                        (vx * 0.35 + vz * 0.15).clamp(-0.22, 0.22)
+                    } else {
+                        ((plaza_center - origin).dot(camera_right) * 0.08).clamp(-0.18, 0.18)
+                    };
+                    (base_turn + live_turn).clamp(-0.26, 0.26)
+                };
+                sprite_draws.push(SpriteDraw {
+                    depth_key: origin.dot(-camera_facing),
+                    character,
+                    origin,
+                    yaw_offset,
+                    flip_x,
+                    tint,
+                    pose,
+                });
+            } else {
+                npc_mesh::append_chibi_solid(&mut solid, character, origin, yaw, &pose);
+            }
+            npc_mesh::append_chibi_ground_overlay(
+                &mut ground,
+                origin,
+                status,
+                agent.activity,
+                motion.time,
+                phase,
+            );
+            npc_mesh::append_chibi_top_overlay(
+                &mut top,
                 origin,
                 camera_right,
                 camera_facing,
@@ -658,6 +941,35 @@ impl Renderer {
                 agent.progress,
                 motion.time,
                 phase,
+            );
+        }
+
+        // Back-to-front sorting so closer HD-2D sprites cleanly occlude farther ones.
+        sprite_draws.sort_by(|a, b| {
+            b.depth_key
+                .partial_cmp(&a.depth_key)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let mut sprites = Vec::<f32>::with_capacity(sprite_draws.len() * 144 * NPC_STRIDE);
+        let mut casters = Vec::<f32>::with_capacity(sprite_draws.len() * 6 * NPC_STRIDE);
+        for item in sprite_draws {
+            npc_mesh::append_chibi_sprite(
+                &mut sprites,
+                item.character,
+                item.origin,
+                camera_right,
+                camera_facing,
+                item.yaw_offset,
+                item.flip_x,
+                item.tint,
+                &item.pose,
+            );
+            npc_mesh::append_chibi_shadow_caster(
+                &mut casters,
+                item.character,
+                item.origin,
+                item.flip_x,
+                item.pose.bob,
             );
         }
 
@@ -677,11 +989,17 @@ impl Renderer {
                 "delegation" => [0.46, 0.24, 0.95, 0.88],
                 _ => [0.06, 0.65, 0.58, 0.82],
             };
-            npc_mesh::append_encounter_arc(&mut overlay, from, to, color, motion.time);
+            npc_mesh::append_encounter_arc(&mut top, from, to, color, motion.time);
         }
 
         let solid_count = solid.len() / NPC_STRIDE;
-        solid.extend_from_slice(&overlay);
+        solid.extend_from_slice(&ground);
+        let ground_end = solid.len() / NPC_STRIDE;
+        solid.extend_from_slice(&sprites);
+        let sprite_end = solid.len() / NPC_STRIDE;
+        solid.extend_from_slice(&top);
+        let top_end = solid.len() / NPC_STRIDE;
+        solid.extend_from_slice(&casters);
         let total_count = solid.len() / NPC_STRIDE;
         if total_count > self.npc_capacity {
             let next_cap = total_count.next_power_of_two();
@@ -699,6 +1017,9 @@ impl Renderer {
                 .write_buffer(&self.npc_geometry, 0, bytemuck::cast_slice(&solid));
         }
         self.npc_solid_count = solid_count as u32;
+        self.npc_ground_end = ground_end as u32;
+        self.npc_sprite_end = sprite_end as u32;
+        self.npc_top_end = top_end as u32;
         self.npc_total_count = total_count as u32;
     }
 
@@ -849,6 +1170,14 @@ impl Renderer {
                 pass.set_vertex_buffer(1, self.npc_solid_modes.slice(..));
                 pass.draw(0..self.npc_solid_count, 0..1);
             }
+            if self.npc_total_count > self.npc_top_end {
+                pass.set_pipeline(&self.caster_sprite);
+                pass.set_bind_group(0, &self.uniforms, &[]);
+                pass.set_bind_group(1, &self.npc_shadow_material, &[]);
+                pass.set_vertex_buffer(0, self.npc_geometry.slice(..));
+                pass.set_vertex_buffer(1, self.npc_sprite_modes.slice(..));
+                pass.draw(self.npc_top_end..self.npc_total_count, 0..1);
+            }
         }
         let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
             label: Some("cabin"),
@@ -887,9 +1216,21 @@ impl Renderer {
         self.meshes(&mut pass, motion, Some(true), joint, paws);
         if self.npc_total_count > self.npc_solid_count {
             pass.set_vertex_buffer(0, self.npc_geometry.slice(..));
-            pass.set_vertex_buffer(1, self.npc_overlay_modes.slice(..));
-            pass.set_bind_group(1, &self.materials[0], &[]);
-            pass.draw(self.npc_solid_count..self.npc_total_count, 0..1);
+            if self.npc_ground_end > self.npc_solid_count {
+                pass.set_vertex_buffer(1, self.npc_overlay_modes.slice(..));
+                pass.set_bind_group(1, &self.materials[0], &[]);
+                pass.draw(self.npc_solid_count..self.npc_ground_end, 0..1);
+            }
+            if self.npc_sprite_end > self.npc_ground_end {
+                pass.set_vertex_buffer(1, self.npc_sprite_modes.slice(..));
+                pass.set_bind_group(1, &self.npc_sprite_material, &[]);
+                pass.draw(self.npc_ground_end..self.npc_sprite_end, 0..1);
+            }
+            if self.npc_top_end > self.npc_sprite_end {
+                pass.set_vertex_buffer(1, self.npc_overlay_modes.slice(..));
+                pass.set_bind_group(1, &self.materials[0], &[]);
+                pass.draw(self.npc_sprite_end..self.npc_top_end, 0..1);
+            }
         }
     }
 }

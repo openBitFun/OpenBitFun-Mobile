@@ -42,7 +42,7 @@ fn place(point: vec3f, mode: u32) -> vec3f {
     // Agent NPC vertices are emitted directly in room/world coordinates. They
     // intentionally bypass Bifang's facial/body pose matrix while sharing the
     // same camera, shadow map, depth buffer and material pipeline.
-    if mode == 22u || mode == 24u { return point; }
+    if mode == 22u || mode == 24u || mode == 25u { return point; }
     if mode < 4u || mode == 10u { return point; }
     if mode >= 17u && mode <= 20u { return (f.paws[mode-17u] * vec4f(point,1)).xyz; }
     if mode == 16u { return point + f.foot.xyz; }
@@ -71,6 +71,17 @@ fn place(point: vec3f, mode: u32) -> vec3f {
 
 @vertex fn depth(v: Point, @location(3) material: vec4f) -> @builtin(position) vec4f {
     return f.light * vec4f(place(v.p.xyz, u32(material.x)), 1);
+}
+struct ShadowUv {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+}
+@vertex fn depth_sprite(v: Point, @location(3) material: vec4f) -> ShadowUv {
+    let p = place(v.p.xyz, u32(material.x));
+    return ShadowUv(f.light * vec4f(p, 1.), vec2f(v.p.w, v.n.w));
+}
+@fragment fn depth_cutout(s: ShadowUv) {
+    if textureSample(albedo, tile, s.uv).a < 0.35 { discard; }
 }
 @vertex fn solid(v: Point, @location(3) material: vec4f) -> Surface {
     let mode = u32(material.x);
@@ -108,6 +119,10 @@ fn place(point: vec3f, mode: u32) -> vec3f {
     }
     if mode == 24u {
         // Translucent NPC contact shadows, status rings, pills and encounter arcs.
+        return Surface(f.camera*vec4f(p,1), p, v.n.xyz, v.color, uv, mode);
+    }
+    if mode == 25u {
+        // HD-2D chibi sprite billboards carry world-space positions and atlas UVs.
         return Surface(f.camera*vec4f(p,1), p, v.n.xyz, v.color, uv, mode);
     }
     if mode >= 11u {
@@ -261,6 +276,46 @@ struct SkyPoint {
     }
     if mode == 24u {
         return display(film(c.rgb), c.a);
+    }
+    if mode == 25u {
+        if c.a < 0.02 { discard; }
+        let p = s.world;
+        let n = normalize(s.normal);
+        let v = normalize(f.eye.xyz - p);
+        let night = f.eye.w;
+        let sun = normalize(vec3f(6.5, 8.2, -0.65));
+        let key = mix(mix(vec3f(1., .86, .68), vec3f(.38, .54, 1.), night), vec3f(1., .58, .38), saturate(f.stage.w));
+        let sky = mix(vec3f(.72, .72, .70), vec3f(.22, .26, .42), night);
+        let lamp1 = vec3f(-1.15, .74, -2.70) - p;
+        let r1 = dot(lamp1, lamp1);
+        let g1 = vec3f(1., .68, .38) * mix(.52, 2.75, night) * (1. - smoothstep(5., 16., r1));
+        let lamp2 = vec3f(2.70, 1.28, -2.25) - p;
+        let r2 = dot(lamp2, lamp2);
+        let g2 = vec3f(1., .70, .40) * mix(.46, 2.40, night) * (1. - smoothstep(5., 15., r2));
+        // Sample alpha neighborhood in non-uniform flow via explicit lod=0 to sculpt 2.5D silhouette rim
+        let eps = 1.8 / 1024.0;
+        let a_l = textureSampleLevel(albedo, tile, s.uv + vec2f(-eps, 0.), 0.).a;
+        let a_r = textureSampleLevel(albedo, tile, s.uv + vec2f(eps, 0.), 0.).a;
+        let a_u = textureSampleLevel(albedo, tile, s.uv + vec2f(0., -eps), 0.).a;
+        let a_d = textureSampleLevel(albedo, tile, s.uv + vec2f(0., eps), 0.).a;
+        let edge_grad = vec2f(a_l - a_r, a_d - a_u);
+        let contour = saturate(length(edge_grad) * 1.45) * smoothstep(0.18, 0.85, c.a);
+        let edge_dir = normalize(edge_grad + vec2f(1e-4, 1e-4));
+        let sun_edge = saturate(dot(edge_dir, normalize(vec2f(0.72, 0.69))));
+        let fresnel = pow(saturate(1. - dot(v, n)), 2.4);
+        let fill = mix(sky * .76 + vec3f(.10, .095, .09), sky * .84 + vec3f(.045, .065, .12), night);
+        let ndotl = smoothstep(-0.35, 0.95, dot(n, sun));
+        let vis = 0.72 + 0.28 * visibility(p);
+        let direct = key * mix(.42, .22, night) * ndotl * vis;
+        let warm = (g1 * (0.45 + 0.55 * max(dot(n, normalize(lamp1)), 0.)) / (1.5 + r1)
+            + g2 * (0.45 + 0.55 * max(dot(n, normalize(lamp2)), 0.)) / (1.5 + r2)) * 0.56;
+        let window_glow = key * panes(p) * .22 * (1. - night);
+        let floor_bounce = vec3f(0.18, 0.10, 0.04) * (1. - smoothstep(0.0, 0.45, p.y - 0.03)) * mix(0.65, 0.28, night);
+        let vert = mix(0.95, 1.04, saturate(p.y * 0.90));
+        let rim_sun = mix(c.rgb, key, 0.62) * (contour * (0.14 + 0.24 * sun_edge) + fresnel * 0.12) * mix(0.92, 0.55, night);
+        let rim_warm = (g1 / (2.0 + r1) + g2 / (2.0 + r2)) * (contour * 0.22 + fresnel * 0.16);
+        let rgb = c.rgb * (fill + direct + warm + window_glow + floor_bounce) * vert + rim_sun + rim_warm;
+        return display(film(rgb), c.a);
     }
     if mode == 22u {
         let n = normalize(s.normal);

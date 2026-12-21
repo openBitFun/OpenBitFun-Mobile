@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { RoomId } from "../domain/world.ts";
 import type { WorldAgentCharacter, WorldAgentEncounter } from "../domain/worldAgents.ts";
+import chibiAtlasUrl from "./assets/chibi_atlas.webp";
 
 export type AgentNpcActivity =
   | "idle"
@@ -31,6 +32,7 @@ export interface AgentNpcDefinition {
 
 export interface AgentNpcManagerOptions {
   scene: THREE.Scene;
+  camera?: THREE.Camera;
   contactTex: THREE.CanvasTexture;
   onInteract?: (id: string) => void;
   anchorFor?: (id: string) => THREE.Vector3 | undefined;
@@ -205,241 +207,176 @@ function hash(value: string): number {
   return result;
 }
 
-function buildChibiMesh(character: WorldAgentCharacter) {
-  const p = PALETTES[character];
+const SPRITE_CELLS: Partial<Record<WorldAgentCharacter, [number, number]>> = {
+  deepseek: [0, 0],
+  gpt: [1, 0],
+  claude: [0, 1],
+  gemini: [1, 1],
+};
+
+let sharedAtlasTex: THREE.Texture | null = null;
+function getChibiAtlasTexture(): THREE.Texture {
+  if (!sharedAtlasTex) {
+    const loader = new THREE.TextureLoader();
+    const tex = loader.load(chibiAtlasUrl);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = true;
+    tex.flipY = true;
+    sharedAtlasTex = tex;
+  }
+  return sharedAtlasTex;
+}
+
+type BuiltNpcVisual = {
+  group: THREE.Group;
+  isSprite: boolean;
+  spriteMat?: THREE.MeshStandardMaterial;
+  headGroup?: THREE.Group;
+  leftArm?: THREE.Group;
+  rightArm?: THREE.Group;
+  eyes: THREE.Group[];
+  hitBox: THREE.Mesh;
+};
+
+function buildChibiSprite(cell: [number, number]): BuiltNpcVisual {
+  const [col, row] = cell;
+  const group = new THREE.Group();
+  const geom = new THREE.PlaneGeometry(1.04, 1.04, 4, 6);
+  geom.translate(0, 0.52, 0);
+
+  const pos = geom.attributes.position as THREE.BufferAttribute;
+  const uv = geom.attributes.uv as THREE.BufferAttribute;
+  const uMin = (col * 512 + 8) / 1024;
+  const uMax = (col * 512 + 504) / 1024;
+  const vTop = 1 - (row * 512 + 4) / 1024;
+  const vBot = 1 - (row * 512 + 500) / 1024;
+  for (let i = 0; i < uv.count; i++) {
+    const fx = uv.getX(i);
+    const h = uv.getY(i);
+    const bulge = Math.sin(fx * Math.PI) * Math.sin(Math.pow(h, 0.75) * Math.PI * 0.92) * 0.115;
+    pos.setZ(i, bulge);
+    uv.setXY(i, uMin + fx * (uMax - uMin), vBot + h * (vTop - vBot));
+  }
+  pos.needsUpdate = true;
+  uv.needsUpdate = true;
+  geom.computeVertexNormals();
+
+  const atlasTex = getChibiAtlasTexture();
+  const spriteMat = new THREE.MeshStandardMaterial({
+    map: atlasTex,
+    emissiveMap: atlasTex,
+    emissive: 0xffffff,
+    emissiveIntensity: 0.24,
+    transparent: true,
+    alphaTest: 0.02,
+    roughness: 0.76,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  const mesh = new THREE.Mesh(geom, spriteMat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = false;
+  mesh.customDepthMaterial = new THREE.MeshDepthMaterial({
+    map: atlasTex,
+    alphaTest: 0.35,
+    depthPacking: THREE.RGBADepthPacking,
+  });
+  mesh.renderOrder = 2;
+  group.add(mesh);
+
+  const hitBox = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.32, 0.32, 1.02, 10),
+    new THREE.MeshBasicMaterial({ visible: false }),
+  );
+  hitBox.position.y = 0.51;
+  group.add(hitBox);
+
+  return { group, isSprite: true, spriteMat, eyes: [], hitBox };
+}
+
+function buildGenericFallbackMesh(): BuiltNpcVisual {
+  const p = PALETTES.generic;
   const group = new THREE.Group();
   const mat = (color: number, roughness = 0.78) =>
     new THREE.MeshStandardMaterial({ color, roughness, metalness: 0.04 });
 
   const skinMat = mat(p.skin, 0.76);
   const hairTopMat = mat(p.hairTop, 0.64);
-  const hairMidMat = mat(p.hairMid, 0.64);
-  const hairTipMat = mat(p.hairTip, 0.62);
   const dressMat = mat(p.dress, 0.80);
-  const dressLtMat = mat(p.dressLight, 0.82);
   const trimMat = mat(p.trim, 0.45);
-  const accentMat = mat(p.accent, 0.42);
   const shoeMat = mat(p.shoe, 0.68);
   const whiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const blushMat = new THREE.MeshBasicMaterial({ color: 0xff9eb0, transparent: true, opacity: 0.56 });
 
-  // Legs & plump shoes planted cleanly at y = 0
   for (const side of [-1, 1] as const) {
     const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.040, 0.08, 6, 12), skinMat);
     leg.position.set(side * 0.062, 0.095, 0);
     leg.castShadow = true;
-    group.add(leg);
-
-    const sockColor = character === "gpt" ? p.dressLight : character === "claude" ? p.dress : 0xfafcff;
-    const sock = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.048, character === "gemini" ? 0.085 : 0.055, 12), mat(sockColor, 0.85));
-    sock.position.set(side * 0.062, character === "gemini" ? 0.082 : 0.065, 0);
-    group.add(sock);
-
     const shoe = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), shoeMat);
     shoe.scale.set(0.95, 0.68, 1.28);
     shoe.position.set(side * 0.062, 0.036, 0.018);
     shoe.castShadow = true;
-    group.add(shoe);
-    if (character === "claude") {
-      const sole = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.022, 0.124), mat(0x6b3e2c, 0.8));
-      sole.position.set(side * 0.062, 0.014, 0.020);
-      group.add(sole);
-    }
+    group.add(leg, shoe);
   }
 
-  // A-line skirt & ruffled hem
-  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.200, character === "gemini" ? 0.19 : 0.22, 20), dressMat);
-  skirt.position.set(0, character === "gemini" ? 0.245 : 0.23, 0);
+  const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.200, 0.22, 18), dressMat);
+  skirt.position.set(0, 0.23, 0);
   skirt.castShadow = true;
   skirt.receiveShadow = true;
-  group.add(skirt);
-
-  const hem = new THREE.Mesh(new THREE.TorusGeometry(0.196, 0.014, 8, 24), character === "claude" ? accentMat : trimMat);
+  const hem = new THREE.Mesh(new THREE.TorusGeometry(0.196, 0.014, 8, 22), trimMat);
   hem.rotation.x = Math.PI / 2;
-  hem.position.set(0, character === "gemini" ? 0.155 : 0.128, 0);
-  group.add(hem);
-
-  const bodice = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.105, 0.14, 16), dressMat);
+  hem.position.set(0, 0.128, 0);
+  const bodice = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.105, 0.14, 14), dressMat);
   bodice.position.set(0, 0.37, 0);
   bodice.castShadow = true;
-  group.add(bodice);
+  group.add(skirt, hem, bodice);
 
-  // Character-specific bodice / apron / corset / ribbons
-  if (character === "deepseek") {
-    const bib = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), dressLtMat);
-    bib.scale.set(0.95, 0.82, 0.55);
-    bib.position.set(0, 0.39, 0.074);
-    const apron = new THREE.Mesh(new THREE.SphereGeometry(0.122, 12, 10), dressLtMat);
-    apron.scale.set(1, 0.92, 0.64);
-    apron.position.set(0, 0.228, 0.092);
-    const whale = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), mat(0x2862ba));
-    whale.scale.set(1, 0.62, 0.35);
-    whale.position.set(0, 0.215, 0.168);
-    group.add(bib, apron, whale);
-  } else if (character === "claude") {
-    const corset = new THREE.Mesh(new THREE.CylinderGeometry(0.104, 0.118, 0.065, 16), dressLtMat);
-    corset.position.set(0, 0.325, 0);
-    const sash = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.19, 0.032), trimMat);
-    sash.position.set(0.008, 0.235, 0.142);
-    const book = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.128, 0.032), mat(0x47281e));
-    book.position.set(-0.165, 0.30, 0.068);
-    book.rotation.z = 0.25;
-    group.add(corset, sash, book);
-  } else if (character === "gemini") {
-    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.030, 0), mat(0x8ae8ff));
-    gem.position.set(0, 0.345, 0.112);
-    group.add(gem);
-  }
-
-  // Articulated arms
   const leftArm = new THREE.Group();
   leftArm.position.set(-0.115, 0.405, 0);
   const rightArm = new THREE.Group();
   rightArm.position.set(0.115, 0.405, 0);
   for (const [arm, side] of [[leftArm, -1], [rightArm, 1]] as const) {
-    const sleeve = new THREE.Mesh(new THREE.SphereGeometry(0.046, 10, 8), character === "gemini" ? dressLtMat : dressMat);
-    sleeve.position.set(side * 0.015, -0.01, 0);
     const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.028, 0.09, 6, 10), dressMat);
     forearm.position.set(side * 0.032, -0.08, 0.01);
     forearm.rotation.z = side * 0.28;
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.030, 10, 8), skinMat);
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.030, 8, 8), skinMat);
     hand.position.set(side * 0.052, -0.14, 0.02);
-    arm.add(sleeve, forearm, hand);
+    arm.add(forearm, hand);
     group.add(arm);
   }
 
-  // Plump chibi head
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 0.62, 0);
-  group.add(headGroup);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.214, 22, 18), skinMat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.214, 18, 14), skinMat);
   head.scale.set(1.06, 0.94, 0.99);
   head.castShadow = true;
-  headGroup.add(head);
+  const hairCap = new THREE.Mesh(
+    new THREE.SphereGeometry(0.236, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    hairTopMat,
+  );
+  hairCap.scale.set(1.06, 0.96, 1.04);
+  hairCap.position.set(0, 0.024, -0.012);
+  headGroup.add(head, hairCap);
 
-  // Jewel-like heterochromia-capable eyes
   const eyes: THREE.Group[] = [];
   for (const side of [-1, 1] as const) {
     const eye = new THREE.Group();
     eye.position.set(side * 0.078, -0.020, 0.184);
     eye.rotation.y = side * 0.20;
-    const darkHex = side < 0 ? p.eyeLeftDark : p.eyeRightDark;
-    const glowHex = side < 0 ? p.eyeLeftGlow : p.eyeRightGlow;
-    const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.047, 10, 8), mat(0xfbfbff));
-    sclera.scale.set(1, 1.18, 0.25);
-    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.039, 10, 8), mat(darkHex, 0.25));
+    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.039, 10, 8), mat(p.eyeLeftDark, 0.25));
     iris.scale.set(1, 1.28, 0.30);
-    iris.position.set(0, 0.002, 0.008);
-    const glow = new THREE.Mesh(new THREE.SphereGeometry(0.030, 8, 8), mat(glowHex, 0.22));
-    glow.scale.set(1, 0.94, 0.30);
-    glow.position.set(0, -0.015, 0.015);
-    const shine = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 8), whiteMat);
-    shine.scale.set(1, 1, 0.4);
-    shine.position.set(-0.013, 0.020, 0.022);
-    eye.add(sclera, iris, glow, shine);
+    const shine = new THREE.Mesh(new THREE.SphereGeometry(0.013, 6, 6), whiteMat);
+    shine.position.set(-0.013, 0.020, 0.018);
+    eye.add(iris, shine);
     headGroup.add(eye);
     eyes.push(eye);
-
-    const blush = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8), blushMat);
-    blush.scale.set(1.25, 0.56, 0.25);
-    blush.position.set(side * 0.130, -0.074, 0.162);
-    headGroup.add(blush);
   }
-
-  // Hair cap, curled 2-tone back hair & swept bangs
-  const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.236, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.58), hairTopMat);
-  hairCap.scale.set(1.06, 0.96, 1.04);
-  hairCap.position.set(0, 0.024, -0.012);
-  hairCap.castShadow = true;
-  headGroup.add(hairCap);
-
-  const backHair = new THREE.Mesh(new THREE.SphereGeometry(0.24, 18, 14), hairMidMat);
-  backHair.scale.set(1.04, 1.24, 0.70);
-  backHair.position.set(0, -0.10, -0.115);
-  backHair.castShadow = true;
-  headGroup.add(backHair);
-
-  const backTips = new THREE.Mesh(new THREE.SphereGeometry(0.25, 16, 10), hairTipMat);
-  backTips.scale.set(1.16, 0.52, 0.62);
-  backTips.position.set(0, -0.26, -0.125);
-  headGroup.add(backTips);
-
-  for (const bx of [-0.13, -0.06, 0, 0.06, 0.13]) {
-    const bang = new THREE.Mesh(new THREE.CapsuleGeometry(0.038, 0.07, 6, 10), hairTopMat);
-    bang.position.set(bx, 0.095, 0.175 - Math.abs(bx) * 0.18);
-    bang.rotation.x = 0.28;
-    bang.rotation.z = -bx * 0.65;
-    headGroup.add(bang);
-  }
-  for (const side of [-1, 1] as const) {
-    const sideLock = new THREE.Mesh(new THREE.CapsuleGeometry(0.044, 0.18, 6, 10), hairMidMat);
-    sideLock.position.set(side * 0.195, -0.06, 0.06);
-    sideLock.rotation.z = side * -0.18;
-    headGroup.add(sideLock);
-  }
-
-  // Signature provider silhouette accessories
-  if (character === "deepseek") {
-    for (let i = 0; i < 7; i++) {
-      const a = ((i / 6) - 0.5) * 2.0;
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 6), dressLtMat);
-      puff.position.set(Math.sin(a) * 0.228, 0.115 + Math.cos(a) * 0.125, 0.042);
-      headGroup.add(puff);
-    }
-    for (const side of [-1, 1] as const) {
-      const fin = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.12, 10), hairTopMat);
-      fin.position.set(side * 0.23, 0.062, 0.018);
-      fin.rotation.z = side * -1.25;
-      headGroup.add(fin);
-    }
-    const tailStem = new THREE.Mesh(new THREE.CapsuleGeometry(0.036, 0.16, 6, 10), hairTopMat);
-    tailStem.position.set(0.06, 0.16, -0.22);
-    tailStem.rotation.x = -1.15;
-    const flukeL = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), hairTipMat);
-    flukeL.scale.set(1.2, 0.35, 0.8);
-    flukeL.position.set(0.02, 0.20, -0.35);
-    const flukeR = flukeL.clone();
-    flukeR.position.set(0.11, 0.20, -0.35);
-    group.add(tailStem, flukeL, flukeR);
-  } else if (character === "gpt") {
-    for (const side of [-1, 1] as const) {
-      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.16, 10), dressLtMat);
-      horn.position.set(side * 0.125, 0.22, 0.028);
-      horn.rotation.z = side * -0.26;
-      headGroup.add(horn);
-
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.022), dressLtMat);
-      wing.position.set(side * 0.19, 0.35, -0.11);
-      wing.rotation.y = side * -0.42;
-      wing.rotation.z = side * 0.26;
-      group.add(wing);
-    }
-    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.056, 0.30, 10), dressLtMat);
-    tail.position.set(0, 0.17, -0.24);
-    tail.rotation.x = -1.08;
-    group.add(tail);
-  } else if (character === "claude") {
-    const ornament = new THREE.Mesh(new THREE.OctahedronGeometry(0.044, 0), trimMat);
-    ornament.position.set(0.148, 0.168, 0.088);
-    headGroup.add(ornament);
-  } else if (character === "gemini") {
-    for (const side of [-1, 1] as const) {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.060, 0.12, 10), hairTopMat);
-      ear.position.set(side * 0.148, 0.21, 0.015);
-      ear.rotation.z = side * -0.28;
-      headGroup.add(ear);
-    }
-    const starA = new THREE.Mesh(new THREE.OctahedronGeometry(0.042, 0), mat(0x7ef2ff));
-    starA.position.set(-0.295, 0.165, 0.04);
-    const starB = new THREE.Mesh(new THREE.OctahedronGeometry(0.036, 0), mat(0xf0a6ff));
-    starB.position.set(0.285, 0.225, 0.02);
-    headGroup.add(starA, starB);
-    const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.032, 0.20, 6, 8), hairTipMat);
-    tail.position.set(0.08, 0.19, -0.22);
-    tail.rotation.set(-0.9, 0.2, 0.4);
-    group.add(tail);
-  }
+  group.add(headGroup);
 
   const hitBox = new THREE.Mesh(
     new THREE.CylinderGeometry(0.28, 0.28, 0.94, 10),
@@ -448,18 +385,27 @@ function buildChibiMesh(character: WorldAgentCharacter) {
   hitBox.position.y = 0.47;
   group.add(hitBox);
 
-  return { group, headGroup, leftArm, rightArm, eyes, hitBox };
+  return { group, isSprite: false, headGroup, leftArm, rightArm, eyes, hitBox };
+}
+
+function buildNpcVisual(character: WorldAgentCharacter): BuiltNpcVisual {
+  const cell = SPRITE_CELLS[character];
+  return cell ? buildChibiSprite(cell) : buildGenericFallbackMesh();
 }
 
 type NpcRecord = AgentNpcDefinition & {
   character: WorldAgentCharacter;
   root: THREE.Group;
   body: THREE.Group;
-  headGroup: THREE.Group;
-  leftArm: THREE.Group;
-  rightArm: THREE.Group;
+  isSprite: boolean;
+  spriteMat?: THREE.MeshStandardMaterial;
+  headGroup?: THREE.Group;
+  leftArm?: THREE.Group;
+  rightArm?: THREE.Group;
   eyes: THREE.Group[];
   hitBox: THREE.Mesh;
+  flipX: boolean;
+  flipBlend: number;
   label: THREE.Sprite;
   labelMaterial: THREE.SpriteMaterial;
   labelTex: THREE.CanvasTexture;
@@ -616,15 +562,15 @@ export class AgentNpcManager {
 
       const root = new THREE.Group();
       root.name = `agent-npc-${definition.id}`;
-      const mesh = buildChibiMesh(character);
+      const mesh = buildNpcVisual(character);
       root.add(mesh.group);
 
       const shadow = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.70, 0.70),
+        new THREE.PlaneGeometry(0.56, 0.56),
         new THREE.MeshBasicMaterial({
           map: this.options.contactTex,
           transparent: true,
-          opacity: 0.44,
+          opacity: 0.36,
           depthWrite: false,
         }),
       );
@@ -667,11 +613,15 @@ export class AgentNpcManager {
         character,
         root,
         body: mesh.group,
+        isSprite: mesh.isSprite,
+        spriteMat: mesh.spriteMat,
         headGroup: mesh.headGroup,
         leftArm: mesh.leftArm,
         rightArm: mesh.rightArm,
         eyes: mesh.eyes,
         hitBox: mesh.hitBox,
+        flipX: false,
+        flipBlend: 0,
         label,
         labelMaterial,
         labelTex,
@@ -769,6 +719,8 @@ export class AgentNpcManager {
       }
 
       const moving = record.activity === "walking" || record.activity === "working" || record.activity === "delegating";
+      let moveDirX = 0;
+      let moveDirZ = 0;
       if (record.activity === "walking" && record.waypoints && record.waypoints.length > 1) {
         const [wx, wz] = record.waypoints[record.waypointIndex % record.waypoints.length];
         const delta = new THREE.Vector3(wx - record.root.position.x, 0, wz - record.root.position.z);
@@ -781,22 +733,69 @@ export class AgentNpcManager {
           }
         } else {
           delta.normalize();
+          moveDirX = delta.x;
+          moveDirZ = delta.z;
           record.root.position.addScaledVector(delta, Math.min(dist, dt * 0.28));
           record.root.position.y = floorYAt(record.root.position.x, record.root.position.z);
-          record.body.rotation.y = Math.atan2(delta.x, delta.z);
+          if (!record.isSprite) {
+            record.body.rotation.y = Math.atan2(delta.x, delta.z);
+          }
         }
-      } else {
+      } else if (!record.isSprite) {
         record.body.rotation.y = Math.PI * 0.24 + Math.sin(t * 0.8 + phase) * 0.14;
       }
 
       const bob = moving ? Math.abs(Math.sin(t * 6.0 + phase)) * 0.025 : Math.sin(t * 2.1 + phase) * 0.008;
       record.body.position.y = bob;
-      record.leftArm.rotation.x = moving ? Math.sin(t * 6.0 + phase) * 0.42 : Math.sin(t * 1.8 + phase) * 0.08;
-      record.rightArm.rotation.x = moving ? -Math.sin(t * 6.0 + phase) * 0.42 : -Math.sin(t * 1.8 + phase) * 0.08;
-      record.headGroup.rotation.z = Math.sin(t * 1.5 + phase) * (record.activity === "talking" ? 0.08 : 0.03);
-
-      const blink = Math.sin(t * 1.7 + phase) > 0.96 || record.activity === "sleeping";
-      for (const eye of record.eyes) eye.scale.y = blink ? 0.18 : 1.0;
+      if (record.isSprite) {
+        const cam = this.options.camera;
+        const yawOffset = Math.max(-0.18, Math.min(0.18, -record.root.position.x * 0.08 + Math.sin(t * 0.9 + phase) * 0.04));
+        if (cam) {
+          const dx = cam.position.x - record.root.position.x;
+          const dz = cam.position.z - record.root.position.z;
+          const yaw = Math.atan2(dx, dz);
+          record.body.rotation.order = "YXZ";
+          record.body.rotation.y = yaw + yawOffset;
+          record.body.rotation.x = -0.12;
+          if (Math.hypot(moveDirX, moveDirZ) > 0.01) {
+            // Project movement onto camera-right axis (cos yaw, 0, -sin yaw).
+            const rightDot = moveDirX * Math.cos(yaw) - moveDirZ * Math.sin(yaw);
+            if (Math.abs(rightDot) > 0.05) record.flipX = rightDot > 0;
+          }
+        } else {
+          record.body.rotation.order = "YXZ";
+          record.body.rotation.y = Math.PI * 0.25 + yawOffset;
+          record.body.rotation.x = -0.12;
+        }
+        const targetFlip = record.flipX ? 1 : 0;
+        record.flipBlend += (targetFlip - record.flipBlend) * Math.min(1, dt * 8.0);
+        const breath = Math.sin(t * 2.15 + phase) * (record.activity === "sleeping" ? 0.012 : 0.020);
+        const hopStretch = Math.min(0.055, Math.max(0, bob * 2.2));
+        const sy = 1 + breath + hopStretch;
+        const sx = 1 / Math.sqrt(sy);
+        const flipScale = 1 - 2 * record.flipBlend;
+        record.body.scale.set(flipScale * sx, sy, 1);
+        record.body.rotation.z = moving
+          ? Math.sin(t * 6.0 + phase) * 0.055
+          : Math.sin(t * 1.4 + phase) * (record.activity === "talking" ? 0.032 : 0.014);
+        if (record.spriteMat) {
+          const dim = record.activity === "offline" ? 0.68 : record.activity === "sleeping" ? 0.84 : 1.0;
+          record.spriteMat.color.setRGB(dim, dim, record.activity === "sleeping" ? dim * 1.08 : dim);
+          record.spriteMat.opacity = record.activity === "offline" ? 0.82 : 1.0;
+        }
+      } else {
+        if (record.leftArm) {
+          record.leftArm.rotation.x = moving ? Math.sin(t * 6.0 + phase) * 0.42 : Math.sin(t * 1.8 + phase) * 0.08;
+        }
+        if (record.rightArm) {
+          record.rightArm.rotation.x = moving ? -Math.sin(t * 6.0 + phase) * 0.42 : -Math.sin(t * 1.8 + phase) * 0.08;
+        }
+        if (record.headGroup) {
+          record.headGroup.rotation.z = Math.sin(t * 1.5 + phase) * (record.activity === "talking" ? 0.08 : 0.03);
+        }
+        const blink = Math.sin(t * 1.7 + phase) > 0.96 || record.activity === "sleeping";
+        for (const eye of record.eyes) eye.scale.y = blink ? 0.18 : 1.0;
+      }
 
       const pulse = 1 + Math.sin(t * 2.4 + phase) * (record.activity === "awaiting" ? 0.10 : 0.035);
       record.halo.scale.setScalar(pulse);
@@ -816,12 +815,12 @@ export class AgentNpcManager {
         encounter.bubble.visible = false;
         continue;
       }
-      const start = fromAnchor.clone().add(new THREE.Vector3(0, 0.56, 0));
-      const finish = toAnchor ? toAnchor.clone().add(new THREE.Vector3(0, 0.56, 0)) : new THREE.Vector3(0, 0.65, 1.5);
+      const start = fromAnchor.clone().add(new THREE.Vector3(0, 1.04, 0));
+      const finish = toAnchor ? toAnchor.clone().add(new THREE.Vector3(0, 1.04, 0)) : new THREE.Vector3(0, 1.08, 1.5);
       encounter.lineGeometry.setFromPoints([start, finish]);
       encounter.line.visible = true;
       encounter.bubble.position.copy(start).lerp(finish, 0.5);
-      encounter.bubble.position.y += 0.58;
+      encounter.bubble.position.y += 0.28;
       encounter.bubble.visible = true;
     }
   }
