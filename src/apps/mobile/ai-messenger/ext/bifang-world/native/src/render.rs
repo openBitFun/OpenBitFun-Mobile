@@ -777,19 +777,56 @@ impl Renderer {
             }
             npc_uv_sphere(
                 &mut vertices,
-                body_center,
-                vec3(0.17, 0.20, 0.145),
+                body_center + vec3(0., -0.025, 0.),
+                vec3(0.13, 0.16, 0.105),
                 body,
                 8,
                 14,
             );
             npc_uv_sphere(
                 &mut vertices,
-                body_center + vec3(0., 0.205, 0.006),
-                vec3(0.125, 0.12, 0.12),
+                body_center + vec3(0., 0.125, 0.),
+                vec3(0.065, 0.055, 0.06),
+                body,
+                6,
+                10,
+            );
+            npc_uv_sphere(
+                &mut vertices,
+                body_center + vec3(0., 0.275, 0.006),
+                vec3(0.14, 0.14, 0.13),
                 head,
                 7,
                 14,
+            );
+            let hair = match character {
+                Character::Deepseek => [0.04, 0.22, 0.34, 1.],
+                Character::Gpt => [0.36, 0.07, 0.10, 1.],
+                Character::Claude => [0.12, 0.08, 0.22, 1.],
+                Character::Gemini => [0.08, 0.18, 0.50, 1.],
+                Character::Generic | Character::Unknown => [0.12, 0.22, 0.24, 1.],
+            };
+            npc_uv_sphere(
+                &mut vertices,
+                body_center + vec3(0., 0.365, 0.025),
+                vec3(0.135, 0.055, 0.115),
+                hair,
+                6,
+                12,
+            );
+            npc_triangle(
+                &mut vertices,
+                body_center + vec3(-0.12, 0.35, 0.145),
+                body_center + vec3(-0.015, 0.36, 0.145),
+                body_center + vec3(-0.075, 0.275, 0.145),
+                hair,
+            );
+            npc_triangle(
+                &mut vertices,
+                body_center + vec3(0.12, 0.35, 0.145),
+                body_center + vec3(0.015, 0.36, 0.145),
+                body_center + vec3(0.075, 0.275, 0.145),
+                hair,
             );
             // Provider accents stay procedural so the native path can render
             // them with the same wgpu buffers and animation clock as Bifang.
@@ -835,16 +872,16 @@ impl Renderer {
                     let horn = [0.96, 0.68, 0.25, 1.];
                     npc_triangle(
                         &mut vertices,
-                        body_center + vec3(-0.10, 0.31, 0.01),
-                        body_center + vec3(-0.02, 0.32, 0.01),
-                        body_center + vec3(-0.08, 0.49, 0.01),
+                        body_center + vec3(-0.10, 0.31, 0.155),
+                        body_center + vec3(-0.02, 0.32, 0.155),
+                        body_center + vec3(-0.08, 0.49, 0.155),
                         horn,
                     );
                     npc_triangle(
                         &mut vertices,
-                        body_center + vec3(0.10, 0.31, 0.01),
-                        body_center + vec3(0.02, 0.32, 0.01),
-                        body_center + vec3(0.08, 0.49, 0.01),
+                        body_center + vec3(0.10, 0.31, 0.155),
+                        body_center + vec3(0.02, 0.32, 0.155),
+                        body_center + vec3(0.08, 0.49, 0.155),
                         horn,
                     );
                     let wing = [0.94, 0.34, 0.30, 0.88];
@@ -883,7 +920,7 @@ impl Renderer {
                     );
                     npc_uv_sphere(
                         &mut vertices,
-                        body_center + vec3(0., 0.14, 0.145),
+                        body_center + vec3(0., 0.14, 0.155),
                         vec3(0.09, 0.022, 0.018),
                         [0.93, 0.78, 0.98, 1.],
                         4,
@@ -897,24 +934,24 @@ impl Renderer {
                     for side in [-1., 1.] {
                         npc_triangle(
                             &mut vertices,
-                            body_center + vec3(side * 0.125, 0.28, 0.01),
-                            body_center + vec3(side * 0.22, 0.32, 0.01),
-                            body_center + vec3(side * 0.15, 0.39, 0.01),
+                            body_center + vec3(side * 0.125, 0.28, 0.155),
+                            body_center + vec3(side * 0.22, 0.32, 0.155),
+                            body_center + vec3(side * 0.15, 0.39, 0.155),
                             star,
                         );
                         npc_triangle(
                             &mut vertices,
-                            body_center + vec3(side * 0.15, 0.31, 0.01),
-                            body_center + vec3(side * 0.13, 0.42, 0.01),
-                            body_center + vec3(side * 0.06, 0.34, 0.01),
+                            body_center + vec3(side * 0.15, 0.31, 0.155),
+                            body_center + vec3(side * 0.13, 0.42, 0.155),
+                            body_center + vec3(side * 0.06, 0.34, 0.155),
                             star,
                         );
                     }
                     npc_triangle(
                         &mut vertices,
-                        body_center + vec3(-0.045, 0.31, 0.01),
-                        body_center + vec3(0.045, 0.31, 0.01),
-                        body_center + vec3(0., 0.47, 0.01),
+                        body_center + vec3(-0.045, 0.31, 0.155),
+                        body_center + vec3(0.045, 0.31, 0.155),
+                        body_center + vec3(0., 0.47, 0.155),
                         [0.86, 0.90, 1., 0.92],
                     );
                 }
@@ -944,7 +981,7 @@ impl Renderer {
             for side in [-1., 1.] {
                 npc_uv_sphere(
                     &mut vertices,
-                    body_center + vec3(side * 0.052, 0.22, 0.112),
+                    body_center + vec3(side * 0.058, 0.295, 0.122),
                     vec3(0.032, 0.038 * eye_scale, 0.018),
                     eye,
                     5,
@@ -953,7 +990,7 @@ impl Renderer {
                 if eye_scale > 0.3 {
                     npc_uv_sphere(
                         &mut vertices,
-                        body_center + vec3(side * 0.052 + look, 0.22, 0.128),
+                        body_center + vec3(side * 0.058 + look, 0.295, 0.138),
                         vec3(0.012, 0.016, 0.006),
                         pupil,
                         4,
@@ -965,7 +1002,7 @@ impl Renderer {
             for side in [-1., 1.] {
                 npc_uv_sphere(
                     &mut vertices,
-                    body_center + vec3(side * 0.079, 0.183, 0.119),
+                    body_center + vec3(side * 0.082, 0.252, 0.128),
                     vec3(0.021, 0.013, 0.006),
                     cheek,
                     4,
@@ -974,7 +1011,7 @@ impl Renderer {
             }
             npc_uv_sphere(
                 &mut vertices,
-                body_center + vec3(0., 0.181, 0.126),
+                body_center + vec3(0., 0.25, 0.135),
                 vec3(0.010, 0.008, 0.005),
                 pupil,
                 4,
@@ -982,7 +1019,7 @@ impl Renderer {
             );
             npc_rect(
                 &mut vertices,
-                body_center + vec3(0., 0.166, 0.129),
+                body_center + vec3(0., 0.235, 0.138),
                 0.028,
                 0.006,
                 pupil,
@@ -998,8 +1035,8 @@ impl Renderer {
             ];
             npc_uv_sphere(
                 &mut vertices,
-                body_center + vec3(0., -0.005, 0.132),
-                vec3(0.095, 0.105, 0.018),
+                body_center + vec3(0., -0.035, 0.102),
+                vec3(0.075, 0.10, 0.018),
                 patch,
                 5,
                 10,
@@ -1018,16 +1055,24 @@ impl Renderer {
                 };
                 npc_uv_sphere(
                     &mut vertices,
-                    body_center + vec3(side * 0.172, 0.012 + swing, 0.008),
-                    vec3(0.043, 0.083, 0.050),
+                    body_center + vec3(side * 0.145, -0.015 + swing, 0.008),
+                    vec3(0.035, 0.095, 0.040),
                     body,
                     5,
                     8,
                 );
                 npc_uv_sphere(
                     &mut vertices,
-                    body_center + vec3(side * 0.072, -0.183, 0.035),
-                    vec3(0.064, 0.035, 0.062),
+                    body_center + vec3(side * 0.058, -0.225, 0.035),
+                    vec3(0.043, 0.09, 0.043),
+                    body,
+                    5,
+                    8,
+                );
+                npc_uv_sphere(
+                    &mut vertices,
+                    body_center + vec3(side * 0.058, -0.315, 0.052),
+                    vec3(0.065, 0.035, 0.075),
                     head,
                     5,
                     8,
