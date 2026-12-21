@@ -27,19 +27,22 @@ export function github(env, review, send = request, accounts) {
     if (!pr && event !== 'issues') return;
     const payload = JSON.parse(raw.toString());
     const item = pr ? payload.pull_request : payload.issue;
+    const merged = pr && payload.action === 'closed' && item?.merged === true;
     const actions = pr ? ['opened', 'reopened', 'synchronize', 'ready_for_review', 'edited'] : ['opened', 'reopened', 'edited'];
     if ((installation && String(payload.installation?.id) !== installation) || payload.repository?.full_name !== repo ||
-        !actions.includes(payload.action) || item?.state !== 'open' || item.draft || item.pull_request ||
+        (!merged && !actions.includes(payload.action)) || (!merged && item?.state !== 'open') || item.draft || item.pull_request ||
         !Number.isSafeInteger(item.number) || (pr && !item.head?.sha)) return;
-    return task(item, pr);
+    return task(item, pr, merged ? 'merge' : undefined);
   }
 
-  function task(item, pr) {
-    const kind = pr ? 'pr' : 'issue';
+  function task(item, pr, kindOverride) {
+    const kind = kindOverride || (pr ? 'pr' : 'issue');
     const url = `https://github.com/${repo}/${pr ? 'pull' : 'issues'}/${item.number}`;
     const revision = version(item);
     return {
-      key: [url, revision], kind, url, number: item.number, revision, title: item.title,
+      key: [url, revision, kind], kind, url, number: item.number, revision, title: item.title,
+      summary: item.body?.slice(0, 800), mergedAt: item.merged_at || undefined,
+      changedFiles: item.changed_files, additions: item.additions, deletions: item.deletions,
       target: `${repo} #${item.number}${pr ? ' · ' + item.head.sha.slice(0, 8) : ''}`
     };
   }
@@ -87,16 +90,22 @@ export function github(env, review, send = request, accounts) {
   }
 
   async function current(input, token) {
-    const type = input.kind === 'pr' ? 'pulls' : 'issues';
+    const type = ['pr', 'merge'].includes(input.kind) ? 'pulls' : 'issues';
     const path = `/repos/${repo}/${type}/${input.number}`;
     const item = await call(token, path);
-    if (!input.url.startsWith('https://github.com/' + repo + '/') || item.state !== 'open' || item.draft || version(item) !== input.revision) throw stale();
+    const validState = input.kind === 'merge'
+      ? item.state === 'closed' && (item.merged === true || !!item.merged_at)
+      : item.state === 'open';
+    if (!input.url.startsWith('https://github.com/' + repo + '/') || !validState || item.draft || version(item) !== input.revision) throw stale();
     return { item, path };
   }
 
   async function prepare(input) {
     const { token } = await auth();
     const { item, path } = await current(input, token);
+    if (input.kind === 'merge') {
+      return { body: `已合入于 ${item.merged_at || '未知时间'}\n${item.title}${item.body ? '\n\n' + item.body.slice(0, 4000) : ''}` };
+    }
     const data = { title: item.title, body: item.body?.slice(0, 12000) };
     let partial = item.body?.length > 12000;
     if (input.kind === 'pr') {
@@ -139,6 +148,14 @@ export function github(env, review, send = request, accounts) {
         }
         if (list.length < 100 || list.at(-1).updated_at < since) break;
       }
+    }
+    for (let page = 1; ; page++) {
+      const list = await call(token, `/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`);
+      for (const item of list) {
+        if (item.updated_at < since || !item.merged_at || item.draft || !item.head?.sha) continue;
+        enqueue(task(item, true, 'merge'));
+      }
+      if (list.length < 100 || list.at(-1)?.updated_at < since) break;
     }
     return { since: next.slice(0, 19) + 'Z' };
   }

@@ -34,6 +34,18 @@ test('GitHub webhooks verify signatures and reject events outside the configured
     'x-github-event': 'pull_request' }, other), undefined);
 });
 
+test('GitHub merged pull requests become monitoring items', () => {
+  const plugin = github(githubEnv(), async () => 'review');
+  const merged = { ...fixture, action: 'closed', pull_request: {
+    ...fixture.pull_request, state: 'closed', merged: true, merged_at: '2026-12-18T08:00:00Z'
+  }};
+  const raw = Buffer.from(JSON.stringify(merged));
+  const signature = 'sha256=' + createHmac('sha256', 'secret').update(raw).digest('hex');
+  const input = plugin.webhook({ 'x-hub-signature-256': signature, 'x-github-event': 'pull_request' }, raw);
+  assert.equal(input.kind, 'merge');
+  assert.equal(input.mergedAt, '2026-12-18T08:00:00Z');
+});
+
 test('queued work survives login and draft publishing permission requests', async () => {
   const path = join(mkdtempSync(join(tmpdir(), 'automation-')), 'jobs.sqlite');
   let connected = false, writable = false;
@@ -81,6 +93,21 @@ test('host protects remote job reads with a bearer credential', async () => {
   assert.equal(accepted.status, 200);
   assert.deepEqual((await accepted.json()).jobs, []);
   await new Promise(resolve => app.server.close(resolve));
+  app.jobs.close();
+});
+
+test('host creates a persisted daily digest from mail and merged PR items', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'automation-digest-'));
+  const app = host({ AUTOMATION_ADMIN_TOKEN: 'digest-token-' + 'x'.repeat(32), AUTOMATION_DIR: dir,
+    AUTOMATION_DAILY_DIGEST_HOUR: '0', AUTOMATION_TIMEZONE: 'UTC' });
+  app.jobs.enqueue('gmail', { key: ['mail', '1'], kind: 'mail', title: 'Build finished', target: 'ci@example.test', url: 'https://mail.google.com' });
+  app.jobs.enqueue('github', { key: ['merge', '1'], kind: 'merge', title: 'Improve parser', target: 'openBitFun/demo #4', url: 'https://github.com/openBitFun/demo/pull/4' });
+  const digest = await app.generateDailyDigest(new Date());
+  assert.equal(digest.mailCount, 1);
+  assert.equal(digest.githubCount, 1);
+  assert.match(digest.body, /Build finished/);
+  assert.match(digest.body, /Improve parser/);
+  assert.equal(app.jobs.latestDigest().day, digest.day);
   app.jobs.close();
 });
 

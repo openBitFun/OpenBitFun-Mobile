@@ -11,6 +11,10 @@ export function queue(path, plugins) {
       error TEXT, updated INTEGER
     );
     CREATE TABLE IF NOT EXISTS cursors (id TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS digests (
+      day TEXT PRIMARY KEY, body TEXT NOT NULL, mail_count INTEGER NOT NULL,
+      github_count INTEGER NOT NULL, created INTEGER NOT NULL
+    );
     UPDATE jobs SET status='queued' WHERE status='running';
     UPDATE jobs SET status='uncertain', error='发布时服务中断，请在原帖核对' WHERE status='sending';
   `);
@@ -104,6 +108,28 @@ export function queue(path, plugins) {
     return { jobs, plugins: Object.values(plugins).map(plugin => plugin.describe()) };
   }
 
+  function itemsSince(since, until = Date.now()) {
+    return db.prepare(`SELECT plugin, input, draft, status, updated FROM jobs
+      WHERE updated >= ? AND updated < ? ORDER BY updated ASC`).all(since, until).map(row => ({
+      plugin: row.plugin, input: JSON.parse(row.input), draft: row.draft ? JSON.parse(row.draft) : undefined,
+      status: row.status, updated: row.updated
+    }));
+  }
+
+  function digestFor(day) {
+    return db.prepare('SELECT day, body, mail_count AS mailCount, github_count AS githubCount, created FROM digests WHERE day=?').get(day) || null;
+  }
+
+  function latestDigest() {
+    return db.prepare('SELECT day, body, mail_count AS mailCount, github_count AS githubCount, created FROM digests ORDER BY day DESC LIMIT 1').get() || null;
+  }
+
+  function saveDigest(day, body, mailCount, githubCount) {
+    db.prepare('INSERT OR IGNORE INTO digests VALUES (?, ?, ?, ?, ?)')
+      .run(day, body, mailCount, githubCount, Date.now());
+    return digestFor(day);
+  }
+
   function resume(name) {
     db.prepare(`UPDATE jobs SET status=CASE WHEN draft IS NULL THEN 'queued' ELSE 'draft' END,
       updated=?, error=NULL WHERE status='needs_permission' AND plugin=? AND
@@ -111,5 +137,5 @@ export function queue(path, plugins) {
       .run(Date.now(), name === 'bitfun' ? 'github' : name, name);
   }
 
-  return { resume, enqueue, act, runNext, poll, snapshot, close: () => db.close() };
+  return { resume, enqueue, act, runNext, poll, snapshot, itemsSince, digestFor, latestDigest, saveDigest, close: () => db.close() };
 }

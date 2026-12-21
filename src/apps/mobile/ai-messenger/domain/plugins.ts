@@ -15,12 +15,16 @@ export type Provider = keyof typeof access;
 export type PluginIntent = "github" | "gmail";
 export type Job = {
   id: string; revision: string; title: string; target: string; url: string;
-  status: keyof typeof labels; kind: "pr" | "issue" | "mail"; updated: number;
+  status: keyof typeof labels; kind: "pr" | "issue" | "merge" | "mail"; updated: number;
   body?: string; author?: string; error?: string; connect?: Provider;
+};
+export type DailyDigest = {
+  day: string; body: string; mailCount: number; githubCount: number; created: number;
 };
 export type Snapshot = {
   jobs: Job[];
   plugins: { name: string; scope: string; detail: string; connect?: Provider; error?: string; checked?: number }[];
+  digest?: DailyDigest | null;
 };
 
 /**

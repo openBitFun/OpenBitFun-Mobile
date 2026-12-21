@@ -36,6 +36,12 @@ node --env-file=.env src/apps/automation/server.mjs
 
 The service listens on loopback by default. Before setting `AUTOMATION_HOST=0.0.0.0` so a phone can reach it, put it behind TLS, network access controls, and a reverse proxy. Apply request size limits to the webhook path and keep its secret separate from the admin token.
 
+## Daily digest
+
+The host checks for a daily digest after `AUTOMATION_DAILY_DIGEST_HOUR` in `AUTOMATION_TIMEZONE`, using the previous `AUTOMATION_DIGEST_WINDOW_HOURS` hours of Gmail arrivals and GitHub pull requests merged into the configured repository. The digest is persisted in SQLite and returned by `GET /api/jobs` and `GET /api/digest`. The mobile plugin page refreshes it while open.
+
+Set `AUTOMATION_NOTIFY_URL` to an HTTPS push bridge when the phone should receive a notification while the app is closed. The host sends a JSON `daily_digest` event with the digest body and counts. The bearer value is optional and is sent only to that configured endpoint.
+
 The runtime uses Node.js 22.15+ built-in SQLite.
 
 ## Review policy
@@ -57,6 +63,7 @@ Initially the host checks up to 50 inbox messages and keeps arrivals from the la
 - `POST /api/connect/:provider` starts `gmail`, `search`, `bitfun`, or `github` OAuth / App installation.
 - `GET /api/jobs?offset=0` returns plugin status and revision-tagged jobs.
 - `POST /webhooks/github` verifies `X-Hub-Signature-256` and receives GitHub events.
+- `GET /api/digest` returns the latest persisted daily digest.
 - `POST /api/jobs/:id/publish|retry|dismiss` accepts a body containing `{ revision }`.
 - OAuth callbacks use `/oauth/gmail` and `/oauth/github`. State and PKCE verifier expire after ten minutes and are held in process memory.
 

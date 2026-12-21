@@ -76,6 +76,14 @@ export function PluginsScreen() {
     }
   });
 
+  effect(() => {
+    if (!data() || lifecycle() !== "active") return;
+    const timer = setInterval(() => {
+      if (!busy()) void run(() => refresh(offset()));
+    }, 60000);
+    return () => clearInterval(timer);
+  });
+
   function act(job: Job, action: string) {
     void run(async () => {
       await api("jobs/" + job.id + "/" + action, { revision: job.revision });
@@ -140,6 +148,14 @@ export function PluginsScreen() {
           {plugin.error ? <Feedback tone="warning" message={plugin.error}/> : null}
           {plugin.connect ? <Action title={access[plugin.connect]} disabled={busy()} onPress={() => connect(plugin.connect!)}/> : null}
         </View>)}
+        {data()?.digest ? <View class="rounded-2xl border border-border bg-card p-4 gap-2">
+          <View class="flex-row items-center justify-between gap-2">
+            <Copy bold size={16}>每日晨报</Copy>
+            <Copy size={12} muted>{data()!.digest!.day}</Copy>
+          </View>
+          <Copy size={14}>{data()!.digest!.body}</Copy>
+          <Copy size={12} muted>自动化主机生成。进入本页时刷新，连接通知 webhook 后可转发到你的推送服务。</Copy>
+        </View> : null}
         <Copy bold size={17}>任务记录</Copy>
         {!data()?.jobs.length ? <Copy muted size={14}>暂无任务</Copy> : null}
         {data()?.jobs.map(job => <View class="gap-2 rounded-2xl p-4 bg-card border border-border">
