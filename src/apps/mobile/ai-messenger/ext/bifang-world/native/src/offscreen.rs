@@ -36,6 +36,9 @@ fn draw_cabin() {
         ("close-letter", true, false, false),
         ("close-rub", true, false, true),
         ("npc", false, false, false),
+        ("npc-close", false, false, false),
+        ("npc-lineup", false, false, false),
+        ("npc-night", false, true, false),
     ] {
         let card = match name {
             "online" => "board",
@@ -44,7 +47,12 @@ fn draw_cabin() {
             _ => "",
         };
         let station = !card.is_empty();
-        let scale = if near || station { 2 } else { 1 };
+        let is_npc = name.starts_with("npc");
+        let scale = if near || station || name == "npc-close" || name == "npc-lineup" || name == "npc" {
+            2
+        } else {
+            1
+        };
         let width = 448 * scale;
         let height = 960 * scale;
         let settings = if station {
@@ -53,7 +61,96 @@ fn draw_cabin() {
             serde_json::json!({})
         };
         cabin.set_prop("room", Some(&settings));
-        if name == "npc" {
+        if name == "npc-lineup" {
+            // Side-by-side close-up lineup on the open front meadow terrace
+            // with Bifang resting back at its window spot so all 4 girls shine.
+            cabin.set_prop(
+                "agents",
+                Some(&serde_json::json!([
+                    {
+                        "id": "deepseek",
+                        "agentId": "deepseek",
+                        "source": "agent",
+                        "name": "DeepSeek 鲸鱼娘",
+                        "role": "推理代理",
+                        "avatar": "plush",
+                        "character": "deepseek",
+                        "room": "garden",
+                        "position": { "x": 0.22, "y": 0.90 },
+                        "activity": "idle",
+                        "statusLabel": "待命",
+                        "focus": "lineup",
+                        "speech": null,
+                        "progress": null,
+                        "targetAgentId": null,
+                        "deviceId": null,
+                        "sessionId": null,
+                        "updatedAt": 1_u64,
+                    },
+                    {
+                        "id": "gpt",
+                        "agentId": "gpt",
+                        "source": "agent",
+                        "name": "GPT 龙娘",
+                        "role": "构建代理",
+                        "avatar": "plush",
+                        "character": "gpt",
+                        "room": "garden",
+                        "position": { "x": 0.42, "y": 0.90 },
+                        "activity": "idle",
+                        "statusLabel": "待命",
+                        "focus": "lineup",
+                        "speech": null,
+                        "progress": null,
+                        "targetAgentId": null,
+                        "deviceId": null,
+                        "sessionId": null,
+                        "updatedAt": 1_u64,
+                    },
+                    {
+                        "id": "claude",
+                        "agentId": "claude",
+                        "source": "agent",
+                        "name": "Claude 大小姐",
+                        "role": "研究代理",
+                        "avatar": "plush",
+                        "character": "claude",
+                        "room": "garden",
+                        "position": { "x": 0.62, "y": 0.90 },
+                        "activity": "idle",
+                        "statusLabel": "待命",
+                        "focus": "lineup",
+                        "speech": null,
+                        "progress": null,
+                        "targetAgentId": null,
+                        "deviceId": null,
+                        "sessionId": null,
+                        "updatedAt": 1_u64,
+                    },
+                    {
+                        "id": "gemini",
+                        "agentId": "gemini",
+                        "source": "agent",
+                        "name": "Gemini 星娘",
+                        "role": "视觉代理",
+                        "avatar": "plush",
+                        "character": "gemini",
+                        "room": "garden",
+                        "position": { "x": 0.82, "y": 0.90 },
+                        "activity": "idle",
+                        "statusLabel": "待命",
+                        "focus": "lineup",
+                        "speech": null,
+                        "progress": null,
+                        "targetAgentId": null,
+                        "deviceId": null,
+                        "sessionId": null,
+                        "updatedAt": 1_u64,
+                    }
+                ])),
+            );
+            cabin.set_prop("encounters", Some(&serde_json::json!([])));
+        } else if is_npc {
             cabin.set_prop(
                 "agents",
                 Some(&serde_json::json!([
@@ -65,13 +162,13 @@ fn draw_cabin() {
                         "role": "构建代理",
                         "avatar": "plush",
                         "character": "gpt",
-                        "room": "cabin",
-                        "position": { "x": 0.45, "y": 0.62 },
+                        "room": "studio",
+                        "position": { "x": 0.65, "y": 0.42 },
                         "activity": "working",
                         "statusLabel": "正在工作",
                         "focus": "native draw",
                         "speech": null,
-                        "progress": 0.5,
+                        "progress": 0.58,
                         "targetAgentId": null,
                         "deviceId": null,
                         "sessionId": null,
@@ -86,7 +183,7 @@ fn draw_cabin() {
                         "avatar": "plush",
                         "character": "claude",
                         "room": "cabin",
-                        "position": { "x": 0.20, "y": 0.48 },
+                        "position": { "x": 0.25, "y": 0.52 },
                         "activity": "talking",
                         "statusLabel": "讨论中",
                         "focus": "native draw",
@@ -101,12 +198,12 @@ fn draw_cabin() {
                         "id": "gemini",
                         "agentId": "gemini",
                         "source": "agent",
-                        "name": "Gemini 娘",
+                        "name": "Gemini 星娘",
                         "role": "视觉代理",
                         "avatar": "plush",
                         "character": "gemini",
-                        "room": "cabin",
-                        "position": { "x": 0.74, "y": 0.48 },
+                        "room": "garden",
+                        "position": { "x": 0.55, "y": 0.72 },
                         "activity": "walking",
                         "statusLabel": "移动中",
                         "focus": "native draw",
@@ -126,12 +223,12 @@ fn draw_cabin() {
                         "avatar": "plush",
                         "character": "deepseek",
                         "room": "cabin",
-                        "position": { "x": 0.50, "y": 0.38 },
+                        "position": { "x": 0.62, "y": 0.52 },
                         "activity": "working",
                         "statusLabel": "推理中",
                         "focus": "native draw",
                         "speech": null,
-                        "progress": 0.66,
+                        "progress": 0.74,
                         "targetAgentId": null,
                         "deviceId": null,
                         "sessionId": null,
@@ -139,7 +236,21 @@ fn draw_cabin() {
                     }
                 ])),
             );
-            cabin.set_prop("encounters", Some(&serde_json::json!([])));
+            cabin.set_prop(
+                "encounters",
+                Some(&serde_json::json!([
+                    {
+                        "id": "enc-1",
+                        "kind": "conversation",
+                        "fromAgentId": "claude",
+                        "toAgentId": "deepseek",
+                        "text": "审阅完成",
+                        "room": "cabin",
+                        "startedAt": 1_u64,
+                        "expiresAt": 0_u64,
+                    }
+                ])),
+            );
         } else {
             cabin.set_prop("agents", Some(&serde_json::json!([])));
             cabin.set_prop("encounters", Some(&serde_json::json!([])));
@@ -213,6 +324,17 @@ fn draw_cabin() {
         };
         for _ in 0..(time * 60.) as usize {
             cabin.motion.advance(1. / 60.);
+        }
+        if name == "npc-lineup" {
+            cabin.motion.zoom = 0.36;
+            cabin.motion.orbit = [-0.78, -0.22];
+            cabin.motion.travel.go(travel::Place::Cabin, glam::vec3(0.62, 0.735, -1.52), true);
+        }
+        if name == "npc-close" {
+            // Pull closer onto the unified plaza & front garden to inspect all
+            // four blind-box chibis, open bookcase, daisies and soft shadows.
+            cabin.motion.zoom = 0.42;
+            cabin.motion.orbit = [-0.04, -0.04];
         }
         if name.starts_with("close-") {
             cabin.motion.zoom = 1.;

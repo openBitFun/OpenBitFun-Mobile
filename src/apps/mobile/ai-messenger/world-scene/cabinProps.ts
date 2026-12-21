@@ -55,8 +55,8 @@ export function createCabinProps(scene: THREE.Scene) {
   // A narrow leather spine remains between the row of books and the photo.
   const filed = new THREE.Group();
   scene.add(filed);
-  box(filed, 0x95492d, -1.486, 1.615, -2.138, 0.084, 0.335, 0.22);
-  for (const y of [1.5, 1.73]) box(filed, brass, -1.486, y, -2.025, 0.084, 0.024, 0.009);
+  box(filed, 0x95492d, -2.286, 1.645, -2.938, 0.084, 0.335, 0.22);
+  for (const y of [1.53, 1.76]) box(filed, brass, -2.286, y, -2.825, 0.084, 0.024, 0.009);
   const paper = box(note, 0xffffff, 0, 0, 0, 0.453, 0.452, 0.018);
   box(note, 0x115c48, -0.086, -0.044, 0.015, 0.151, 0.042, 0.014, -0.78);
   box(note, 0x115c48, 0.058, 0.011, 0.015, 0.277, 0.042, 0.014, 0.87);

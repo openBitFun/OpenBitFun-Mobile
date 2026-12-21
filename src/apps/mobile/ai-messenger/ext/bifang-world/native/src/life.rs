@@ -156,7 +156,7 @@ impl Life {
                 p[12] += p[17] * (self.slot % 4) as f32 * 0.24;
             }
         } else {
-            p[0..3].copy_from_slice(&[1.56, 0.705, -0.66]);
+            p[0..3].copy_from_slice(&[0.62, 0.735, -1.52]);
         }
         let prop = Mat4::from_translation(vec3(p[10], p[11], p[12]))
             * Mat4::from_rotation_y(p[13])
@@ -205,7 +205,7 @@ mod tests {
         play(&mut life, Mood::Done, 2.9);
         assert_eq!(life.action, Some(Action::File));
         let book = life.pose().prop.transform_point3(Vec3::ZERO);
-        assert!(book.distance(vec3(-1.486, 1.615, -2.122)) < 0.02);
+        assert!(book.distance(vec3(-2.286, 1.645, -2.922)) < 0.02);
         life.cue(&result);
         play(&mut life, Mood::Done, 4.);
         assert!(life.action.is_none());
@@ -237,7 +237,7 @@ mod tests {
         play(&mut life, Mood::Working, 2.);
         assert_eq!(life.action, Some(Action::Check));
         let note = life.pose().prop.transform_point3(Vec3::ZERO);
-        assert!(note.distance(vec3(-2.23, 1.28, 0.46)) < 0.01);
+        assert!(note.distance(vec3(-3.03, 1.31, -0.34)) < 0.01);
         assert_eq!(life.color, "teal");
         play(&mut life, Mood::Working, 6.);
         assert_eq!(life.action, Some(Action::Read));

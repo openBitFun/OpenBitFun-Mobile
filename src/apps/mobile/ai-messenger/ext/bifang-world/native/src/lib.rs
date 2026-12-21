@@ -4,7 +4,7 @@ mod groom;
 mod hit;
 mod life;
 mod motion;
-mod npc_models;
+mod npc_mesh;
 mod render;
 mod room;
 mod travel;
@@ -165,27 +165,23 @@ impl GpuRenderer for Cabin {
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |duration| duration.as_millis() as u64);
-        let agents_in_motion = self
-            .agents
-            .iter()
-            .filter(|agent| agent.room == self.motion.travel.place)
-            .any(|agent| {
-                matches!(
-                    agent.activity,
-                    agents::Activity::Walking
-                        | agents::Activity::Working
-                        | agents::Activity::Talking
-                        | agents::Activity::Delegating
-                        | agents::Activity::Celebrating
-                )
-            });
+        let agents_in_motion = self.agents.iter().any(|agent| {
+            matches!(
+                agent.activity,
+                agents::Activity::Walking
+                    | agents::Activity::Working
+                    | agents::Activity::Talking
+                    | agents::Activity::Delegating
+                    | agents::Activity::Celebrating
+            )
+        });
         !self.paused
             && (self.motion.in_motion()
                 || agents_in_motion
-                || self.encounters.iter().any(|encounter| {
-                    encounter.room == self.motion.travel.place
-                        && (encounter.expires_at == 0 || encounter.expires_at > now_ms)
-                })
+                || self
+                    .encounters
+                    .iter()
+                    .any(|encounter| encounter.expires_at == 0 || encounter.expires_at > now_ms)
                 || self.wake.is_none())
     }
 

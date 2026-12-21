@@ -5,7 +5,7 @@ import * as THREE from "three";
 export const windowLight = /* glsl */ `
   uniform vec3 paneLight;
   float panes(vec3 p) {
-    vec2 uv = p.xy + (p.z + 2.28) * vec2(0.33,0.53) - vec2(1.05,1.42);
+    vec2 uv = p.xy + (p.z + 3.11) * vec2(0.33,0.53) - vec2(0.25,1.45);
     vec2 edge = vec2(0.87,0.61) - abs(uv);
     float pane = smoothstep(-0.085,0.105,min(edge.x,edge.y));
     float frame = min(abs(uv.x),abs(uv.y-0.14));
@@ -20,24 +20,24 @@ const shadeCabin = /* glsl */ `
   }
 
   vec3 shadeRoom(vec3 p, vec3 light) {
-    if (abs(p.x)>2.53 || p.y<0.0) return light;
+    if (p.x > 3.25 || p.x < -3.25 || p.z > 1.25 || p.y < 0.0) return light;
     // Soft falloff in corners, along the skirting and under large furnishings.
-    vec2 edge = smoothstep(vec2(0.0),vec2(0.52),p.xz+2.32);
+    vec2 edge = smoothstep(vec2(0.0),vec2(0.56),p.xz+3.14);
     float wall = min(edge.x,edge.y);
     float corner = 1.0 - (1.0-edge.x)*(1.0-edge.y);
-    float ao = (0.72 + 0.28*corner) * (0.64 + 0.36*max(wall,smoothstep(0.0,0.36,p.y)));
-    if (p.y < 0.035) {
-      ao *= 1.0 - 0.60*occlusion(p.xz,vec2(-1.32,-1.32),vec2(0.59,0.89),0.29);
-      ao *= 1.0 - 0.52*occlusion(p.xz,vec2(-0.35,-1.98),vec2(0.2),0.18);
-      if (p.y < 0.004) ao *= 1.0 - 0.38*occlusion(p.xz,vec2(0.35,0.55),vec2(1.17,0.97),0.08);
+    float ao = (0.72 + 0.28*corner) * (0.64 + 0.36*max(wall,smoothstep(0.0,0.38,p.y)));
+    if (p.y < 0.065) {
+      ao *= 1.0 - 0.56*occlusion(p.xz,vec2(-2.12,-2.12),vec2(0.59,0.89),0.29);
+      ao *= 1.0 - 0.48*occlusion(p.xz,vec2(-1.15,-2.78),vec2(0.2),0.18);
+      if (p.y < 0.036) ao *= 1.0 - 0.32*occlusion(p.xz,vec2(-0.45,-0.25),vec2(1.12,0.92),0.08);
     }
-    if (p.z < -2.27) {
-      ao *= 1.0 - 0.39*occlusion(p.xy,vec2(-1.34,1.35),vec2(0.76,0.06),0.19);
-      ao *= 1.0 - 0.34*occlusion(p.xy,vec2(1.05,1.42),vec2(0.94,0.67),0.15);
+    if (p.z < -3.08) {
+      ao *= 1.0 - 0.36*occlusion(p.xy,vec2(-2.14,1.38),vec2(0.76,0.06),0.19);
+      ao *= 1.0 - 0.32*occlusion(p.xy,vec2(0.25,1.45),vec2(0.94,0.67),0.15);
     }
-    if (p.x < -2.30) ao *= 1.0 - 0.32*occlusion(p.yz,vec2(1.38,0.35),vec2(0.39,0.55),0.16);
+    if (p.x < -3.08) ao *= 1.0 - 0.30*occlusion(p.yz,vec2(1.45,-0.45),vec2(0.39,0.55),0.16);
     vec3 bounce = mix(vec3(0.98,0.87,0.79),vec3(1.0),smoothstep(0.0,1.75,p.y));
-    float falloff = smoothstep(-2.19,-1.74,p.z);
+    float falloff = smoothstep(-2.98,-2.48,p.z);
     return light * bounce * ao * (vec3(1.0) + paneLight * panes(p) * falloff);
   }
 `;

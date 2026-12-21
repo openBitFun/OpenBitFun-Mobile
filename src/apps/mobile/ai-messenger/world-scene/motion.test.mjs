@@ -70,7 +70,7 @@ test("night sleep yields to a request, the letter appears and a checked note lif
   life.pending = "check";
   const paper = run(2.5, "letter");
   assert.equal(life.action, "check");
-  assert.deepEqual(paper.prop, [-2.23, 1.28, 0.22]);
+  assert.deepEqual(paper.prop, [-3.03, 1.31, -0.58]);
   run(7, "letter");
   assert.equal(life.action, "letter");
 });

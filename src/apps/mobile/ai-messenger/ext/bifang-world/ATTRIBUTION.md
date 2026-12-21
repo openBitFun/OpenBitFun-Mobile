@@ -1,14 +1,9 @@
-# Bifang World character assets
+# Bifang World assets
 
-The four provider NPC meshes and the native billboard atlas in
-`native/src/baked/npc/` are mobile derivatives of the models from
-[ai-girls-3d](https://github.com/ningfangtianwai-pixel/ai-girls-3d).
-The source project publishes these character assets under the Creative Commons
-Attribution 4.0 International license.
+All characters, furnishings, and environment geometry in `bifang-world` are
+original procedural assets authored in Rust (`native/src/npc_mesh.rs`,
+`native/src/room.rs`, `native/src/groom.rs`), TypeScript/Three.js
+(`world-scene/`), and WGSL (`native/src/cabin.wgsl`).
 
-These files were reduced and exported as position, normal, and vertex-colour
-streams for the native Rust + wgpu renderer. The runtime does not load the
-source GLB files, textures, or a glTF parser. Provider identity and activity
-state remain product data and are rendered by the native scene.
-
-When redistributing the app, retain this attribution and the CC BY 4.0 notice.
+No external 3D models, character sheets, or texture atlases are bundled in the
+native renderer.

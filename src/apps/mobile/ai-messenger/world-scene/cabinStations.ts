@@ -6,10 +6,11 @@ import type { WorldSnapshot } from "../domain/world.ts";
 type Point = [number, number, number];
 type Signal = Pick<WorldSnapshot["workstation"], "radio" | "cartridge">;
 
-// Place the two machines on the open edges of the floor, facing the viewer.
+// Place the two interactive devices flanking the front edge of the living zone,
+// keeping the central rug and garden veranda open for Bifang and the agents.
 export const stations = {
-  radio: { center: [0.02, 0.36, 1.95], size: [0.93, 0.83, 0.73] },
-  cartridge: { center: [1.94, 0.38, 0.66], size: [0.76, 0.89, 0.94] },
+  radio: { center: [-1.10, 0.39, 0.94], size: [0.93, 0.83, 0.73] },
+  cartridge: { center: [0.92, 0.39, 0.94], size: [0.76, 0.89, 0.94] },
 } as const;
 
 export function furnishStations(root: THREE.Group) {
@@ -19,7 +20,7 @@ export function furnishStations(root: THREE.Group) {
   let origin = new THREE.Matrix4();
   function machine(name: keyof Signal, yaw: number) {
     const [x, , z] = stations[name].center;
-    origin = new THREE.Matrix4().makeRotationY(yaw).setPosition(x, 0, z);
+    origin = new THREE.Matrix4().makeRotationY(yaw).setPosition(x, 0.03, z);
   }
   function add(geometry: THREE.BufferGeometry, c: number, at: Point, rotation: Point = [0, 0, 0]) {
     const g = geometry.index ? geometry.toNonIndexed() : geometry;
@@ -53,7 +54,7 @@ export function furnishStations(root: THREE.Group) {
     root.add(mesh);
   }
 
-  machine("radio", 1.04);
+  machine("radio", 0.72);
   // Bakelite radio with a leather grip, brass dial and telescopic aerial.
   for (const x of [-0.26, 0.26]) {
     block([x, .062, 0], [.13, .10, .32], wood, .028);
@@ -85,7 +86,7 @@ export function furnishStations(root: THREE.Group) {
     batch("radio", state);
   }
 
-  machine("cartridge", .5);
+  machine("cartridge", 0.35);
   // Enamel tabletop console. The inserted cartridge and its pixel art
   // share a draw call so changing the cartridge never rebuilds the room.
   block([0, .082, 0], [.68, .122, .395], wood, .055);

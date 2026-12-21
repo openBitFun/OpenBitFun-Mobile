@@ -41,8 +41,8 @@ fn place(point: vec3f, mode: u32) -> vec3f {
     if mode == 30u { return point; }
     // Agent NPC vertices are emitted directly in room/world coordinates. They
     // intentionally bypass Bifang's facial/body pose matrix while sharing the
-    // same camera, depth buffer and material pipeline.
-    if mode == 22u { return point; }
+    // same camera, shadow map, depth buffer and material pipeline.
+    if mode == 22u || mode == 24u { return point; }
     if mode < 4u || mode == 10u { return point; }
     if mode >= 17u && mode <= 20u { return (f.paws[mode-17u] * vec4f(point,1)).xyz; }
     if mode == 16u { return point + f.foot.xyz; }
@@ -103,14 +103,11 @@ fn place(point: vec3f, mode: u32) -> vec3f {
             vec4f(f.tint.rgb,1), uv, 21u);
     }
     if mode == 22u {
-        // Native NPC vertices already carry world-space normals and colors.
-        // Keep them independent of Bifang's body transform and coat tint.
+        // Native 3D chibi vertices carry world-space normals and linear colors.
         return Surface(f.camera*vec4f(p,1), p, v.n.xyz, v.color, uv, mode);
     }
-    if mode == 23u {
-        // Front-view provider art is rendered as a camera-facing native quad.
-        // The source images already contain their shading, so avoid applying
-        // the room light a second time and preserve transparent pixels.
+    if mode == 24u {
+        // Translucent NPC contact shadows, status rings, pills and encounter arcs.
         return Surface(f.camera*vec4f(p,1), p, v.n.xyz, v.color, uv, mode);
     }
     if mode >= 11u {
@@ -193,10 +190,10 @@ fn visibility(p: vec3f) -> f32 {
 }
 
 fn panes(p: vec3f) -> f32 {
-    let uv = p.xy+(p.z+2.28)*vec2f(.33,.53)-vec2f(1.05,1.42);
+    let uv = p.xy+(p.z+3.11)*vec2f(.33,.53)-vec2f(0.25,1.45);
     let edge = vec2f(.87,.61)-abs(uv);
     return smoothstep(-.085,.105,min(edge.x,edge.y))*
-        mix(.22,1.0,smoothstep(.0,.085,min(abs(uv.x),abs(uv.y-.14))))*smoothstep(-2.19,-1.74,p.z);
+        mix(.22,1.0,smoothstep(.0,.085,min(abs(uv.x),abs(uv.y-.14))))*smoothstep(-2.98,-2.48,p.z);
 }
 
 fn display(rgb: vec3f, alpha: f32) -> vec4f {
@@ -241,66 +238,76 @@ struct SkyPoint {
     if mode == 30u {
         let p = s.world.xz;
         let t = f.tide.w;
-        let x = (p.x-p.y)*.707107;
-        let y = (p.x+p.y)*.707107;
         let night = f.eye.w;
         let warm = saturate(f.stage.w);
-        let a = sin(x*3.1+t*.52+sin(y*7.-t*.72));
-        let b = sin(y*12.4+t*.8+sin(x*2.4-t*.65)+a*.45);
-        let c1 = sin(x*6.5+y*18.7-t*.72);
+        let a = sin((p.x-p.y)*2.1+t*.52+sin((p.x+p.y)*3.8-t*.68));
+        let b = sin((p.x+p.y)*5.2+t*.75+sin((p.x-p.y)*1.7-t*.55)+a*.45);
+        let c1 = sin(p.x*4.5+p.y*9.2-t*.62);
         let ripple = .42*a+.38*b+.2*c1;
-        let distanceToShore = abs(x-clamp(round(x/7.778),-1.,1.)*7.778)+abs(y);
-        let foam = distanceToShore + .075*ripple;
-        let seam = abs(abs(x+.12*ripple)-3.889);
-        let beam = exp(-seam*seam*2.)*.45 + exp(-seam*seam*56.)*.52;
-        let fade = (1.-smoothstep(2.6,6.3,abs(y+.14*ripple)))*
-            (1.-smoothstep(10.,14.,abs(x)));
-        let shore = 1.-smoothstep(3.45,4.48,foam);
-        let glint = smoothstep(.54,.89,ripple);
-        let ring = (1.-smoothstep(.01,.075,abs(foam-3.7-.1*sin(t*1.2))))*shore;
+        let box_d = abs(p) - vec2f(3.38);
+        let island = length(max(box_d, vec2f(0.))) + min(max(box_d.x, box_d.y), 0.);
+        let foam = island + .08*ripple;
+        let fade = 1. - smoothstep(4.2, 13.5, length(p));
+        let shore = 1. - smoothstep(0.0, 0.92, foam);
+        let glint = smoothstep(.56,.90,ripple);
+        let ring = (1. - smoothstep(.01,.075,abs(foam - 0.36 - .08*sin(t*1.2)))) * shore;
         var water = mix(vec3f(.28,.65,.68),vec3f(.028,.14,.19),night);
         water = mix(water,vec3f(.44,.38,.46),warm);
-        water *= 1.+.09*ripple-.44*shore;
+        water *= 1.+.09*ripple-.36*shore;
         let ray = mix(vec3f(1.,.86,.52),vec3f(.24,.67,.77),night);
-        water += ray*beam*(.24+.32*f.tide.y+.22*ripple);
-        water += vec3f(.7,.94,.93)*(glint*.38+.23*ring)*(.96-.55*night);
-        // A soft, lagging reflection breaks into rings underneath the pet.
-        let trail = p - f.foot.xz + vec2f(.16,-.16)*f.tide.z;
-        let radius = length(trail);
-        let wake = smoothstep(.76,.99,cos(15.*radius-4.*t+.55*ripple))*
-            smoothstep(.29,.5,radius)*(1.-smoothstep(.55,1.27,radius));
-        water = mix(water,vec3f(.035,.26,.23),.68*f.tide.y*exp(-3.9*dot(trail,trail)));
-        water += vec3f(.7,.94,.93)*wake*f.tide.y*.57;
-        return display(water,fade*(.59+.25*shore+.12*beam));
+        water += ray * shore * (.10 + .08*ripple);
+        water += vec3f(.7,.94,.93)*(glint*.34+.22*ring)*(.96-.55*night);
+        return display(water, fade*(.62 + .24*shore));
+    }
+    if mode == 24u {
+        return display(film(c.rgb), c.a);
     }
     if mode == 22u {
         let n = normalize(s.normal);
-        let v = normalize(f.eye.xyz - s.world);
-        let key = mix(vec3f(1., .82, .66), vec3f(.44, .62, 1.), f.eye.w);
-        let light = .64 + .30 * max(dot(n, normalize(vec3f(4., 6., 2.))), 0.)
-            + .14 * pow(saturate(1. - abs(dot(v, n))), 1.8);
-        return display(c.rgb * (key * light + vec3f(.08, .10, .12)), c.a);
+        let p = s.world;
+        let v = normalize(f.eye.xyz - p);
+        let night = f.eye.w;
+        let sun = normalize(vec3f(6.5, 8.2, -0.65));
+        let key = mix(mix(vec3f(1., .84, .65), vec3f(.35, .51, 1.), night), vec3f(1., .56, .36), saturate(f.stage.w));
+        let sky = mix(vec3f(.72, .72, .70), vec3f(.22, .26, .40), night);
+        let lamp1 = vec3f(-1.15, .74, -2.70) - p;
+        let r1 = dot(lamp1, lamp1);
+        let g1 = vec3f(1., .66, .36) * mix(.65, 3.2, night) * (1. - smoothstep(6., 18., r1));
+        let lamp2 = vec3f(2.70, 1.28, -2.25) - p;
+        let r2 = dot(lamp2, lamp2);
+        let g2 = vec3f(1., .68, .38) * mix(.55, 2.8, night) * (1. - smoothstep(6., 16., r2));
+        let rim = pow(saturate(1. - dot(v, n)), 2.5);
+        let direct = key * mix(.76, .28, night) * smoothstep(-.25, 1., dot(n, sun)) * (.35 + .65 * visibility(p));
+        let fill = sky * (.74 + .26 * n.y) + vec3f(.24, .12, .05) * (.5 - .5 * n.y) * mix(1., .42, night);
+        let warm = g1 * (.28 + .85 * max(dot(n, normalize(lamp1)), 0.)) / (0.9 + r1)
+            + g2 * (.28 + .85 * max(dot(n, normalize(lamp2)), 0.)) / (0.9 + r2);
+        let window_glow = key * panes(p) * .55 * (1. - night);
+        let rgb = c.rgb * (fill + direct + warm + window_glow) + mix(c.rgb, vec3f(1.), .45) * rim * mix(.18, .26, night);
+        return display(film(rgb), c.a);
     }
-    if mode == 23u { return display(c.rgb, c.a); }
     if mode==2u || mode==7u { return display(c.rgb,c.a); }
     if mode==1u { return display(film(c.rgb),c.a); }
     let n = normalize(s.normal);
     let p = s.world;
     let v = normalize(f.eye.xyz-p);
     let night = f.eye.w;
-    let sun = normalize(vec3f(6.5,6.7,-.65));
+    let sun = normalize(vec3f(6.5,8.2,-.65));
     let key = mix(mix(vec3f(1,.83,.63),vec3f(.33,.49,1),night),vec3f(1,.54,.34),saturate(f.stage.w));
     let sky = mix(vec3f(.69,.68,.66),vec3f(.19,.23,.36),night);
-    let lamp = vec3f(-.35,.71,-1.90)-p;
+    let lamp = vec3f(-1.15,.74,-2.70)-p;
     let r2 = dot(lamp,lamp);
     let gold = vec3f(1,.645,.338)*mix(.66,3.41,night)*(1-smoothstep(6.0,17.64,r2));
+    let studio_lamp = vec3f(2.70,1.28,-2.25)-p;
+    let sr2 = dot(studio_lamp,studio_lamp);
+    let studio_gold = vec3f(1,.66,.36)*mix(.50,2.95,night)*(1-smoothstep(6.0,16.5,sr2));
     let nl = dot(n,normalize(lamp));
+    let snl = dot(n,normalize(studio_lamp));
     let rim = pow(saturate(1-dot(v,n)),2.4);
     let window_light = key*panes(p)*.74*(1-night);
     var rgb: vec3f;
     if mode==4u || mode==9u || mode==21u {
         let wrap = smoothstep(-.58,1.0,nl);
-        let warm = gold/(1.1+r2);
+        let warm = gold/(1.1+r2) + studio_gold/(1.2+sr2);
         let floor_bounce = vec3f(.35,.16,.060)*(.68-.65*n.y)*mix(1.,.40,night);
         let fill = sky*(.75+.36*n.y)+floor_bounce;
         let light = fill+key*mix(1.07,.39,night)*smoothstep(-.7,1.,dot(n,sun))
@@ -316,11 +323,12 @@ struct SkyPoint {
         rgb *= .47+.53*smoothstep(.03,.65,p.y);
     } else {
         let direct = key*mix(.71,.26,night)*max(dot(sun,n),0.0)*visibility(p);
-        let local = gold*(.105+.30*max(0.,nl))/(.08+r2);
+        let local = gold*(.105+.30*max(0.,nl))/(.08+r2)
+            + studio_gold*(.095+.28*max(0.,snl))/(.12+sr2);
         let fill = sky*(.69+.22*n.y);
-        let edge = smoothstep(vec2f(0),vec2f(.55),p.xz+2.32);
-        let ao = (.72+.28*max(edge.x,edge.y))*(.64+.36*max(min(edge.x,edge.y),smoothstep(.0,.36,p.y)));
-        rgb = c.rgb*(fill+direct+local)*(1+window_light)*ao;
+        let edge = smoothstep(vec2f(0),vec2f(.58),p.xz+3.14);
+        let indoor = select(1., (.72+.28*max(edge.x,edge.y))*(.64+.36*max(min(edge.x,edge.y),smoothstep(.0,.36,p.y))), p.z < 1.24);
+        rgb = c.rgb*(fill+direct+local)*(1+window_light)*indoor;
         if mode==3u { rgb += vec3f(1,.47,.13)*mix(.68,1.87,night); }
         if mode>=5u {
             let spec = pow(max(dot(n,normalize(v+vec3f(.4,1,.7))),0.),85.);

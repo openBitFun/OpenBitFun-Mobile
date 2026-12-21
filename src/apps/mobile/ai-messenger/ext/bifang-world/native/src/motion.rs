@@ -182,22 +182,30 @@ impl Motion {
         let z = self.zoom * self.zoom * (3. - 2. * self.zoom);
         let ratio = self.ratio.unwrap_or(0.92);
         let az = std::f32::consts::FRAC_PI_4 + self.orbit[0];
-        let el = 0.49 + self.orbit[1];
-        // Portrait phones otherwise leave a large empty field around the
-        // room. Bring the shared diorama closer while keeping the full floor
-        // and both exits readable above the composer.
-        let wide = 15.2_f32.max(8.3 / aspect) * (1. + 0.16 * (0.62 - ratio).max(0.));
+        let el = 0.50 + self.orbit[1];
+        // Frame the unified 6.60 × 6.60 island cleanly on portrait phones with
+        // generous margin on left and right edges above the dialogue composer.
+        let wide = 18.4_f32.max(11.6 / aspect) * (1. + 0.14 * (0.62 - ratio).max(0.));
+        let zone_zoom = if travel.place == crate::travel::Place::Cabin {
+            1.0
+        } else {
+            0.80
+        };
+        let wide = wide * zone_zoom;
         let close = 4.65_f32.max(2.68 / aspect);
         // Interpolate logarithmic distance for an even change in apparent size.
-        let dist = (1. + 0.075 * travel.strength()) * wide * (close / wide).powf(z);
-        // Widen the close shot toward the prop as the paws extend. Keep
-        // both page corners in frame without changing the idle portrait.
+        let dist = (1. + 0.045 * travel.strength()) * wide * (close / wide).powf(z);
         let hold = if self.life.action == Some(crate::life::Action::Bed) {
             0.
         } else {
             path.grips[0][3].max(path.grips[1][3])
         };
-        let at = (travel.camera() + vec3(0., 0.78, 0.))
+        let focus_y = if travel.place == crate::travel::Place::Garden {
+            0.52
+        } else {
+            0.72
+        };
+        let at = (travel.camera() + vec3(0., focus_y, 0.))
             .lerp(vec3(pos.x, path.position.y + 0.34 - hold * 0.2, pos.z), z);
         let portrait = vec3(0.15, 0.23, 1.).lerp(vec3(0.68, 0.38, 0.74), hold);
         let dir = vec3(az.sin() * el.cos(), el.sin(), az.cos() * el.cos()).lerp(portrait, z);
@@ -263,8 +271,7 @@ impl Motion {
         let mut data = [[0.; 4]; FRAME_VECTORS];
         data[..4].copy_from_slice(&camera.to_cols_array_2d());
         data[4..8].copy_from_slice(
-            &(correction * Mat4::from_cols_array(light) * Mat4::from_translation(-travel.camera()))
-                .to_cols_array_2d(),
+            &(correction * Mat4::from_cols_array(light)).to_cols_array_2d(),
         );
         data[8..12].copy_from_slice(&body.to_cols_array_2d());
         data[12] = eye.extend(self.night as u8 as f32).to_array();

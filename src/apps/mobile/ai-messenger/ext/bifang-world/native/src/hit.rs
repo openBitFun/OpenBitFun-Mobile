@@ -26,21 +26,21 @@ pub struct Pins {
 impl Pins {
     pub fn positions(&self, camera: Mat4, place: Place) -> serde_json::Value {
         let project = |center: [f32; 3]| {
-            let p = camera.project_point3(place.origin() + Vec3::from(center));
+            let p = camera.project_point3(Vec3::from(center));
             serde_json::json!({"x":(1.+p.x)*0.5,"y":(1.-p.y)*0.5})
         };
         serde_json::json!({"room":place.name(),"positions":{
             "corkboard":project(self.corkboard.center),
             "workbench":project(self.workbench.center),
             "bookshelf":project(self.bookshelf.center),
-            // Attachment points on the two open sides of the plinth.
-            "leftExit":project([-1.12, -0.12, 2.48]),
-            "rightExit":project([2.48, -0.12, -1.12]),
+            // Attachment points on the two open edges of the unified plinth.
+            "leftExit":project([-1.85, -0.10, 3.42]),
+            "rightExit":project([3.42, -0.10, -0.95]),
         }})
     }
 }
 
-pub fn pick(pins: &Pins, camera: Mat4, body: Vec3, [x, y]: [f32; 2], place: Place) -> &'static str {
+pub fn pick(pins: &Pins, camera: Mat4, body: Vec3, [x, y]: [f32; 2], _place: Place) -> &'static str {
     let inv = camera.inverse();
     let at = |depth| inv.project_point3(vec3(2. * x - 1., 1. - 2. * y, depth));
     let start = at(0.);
@@ -49,36 +49,31 @@ pub fn pick(pins: &Pins, camera: Mat4, body: Vec3, [x, y]: [f32; 2], place: Plac
     if (offset - ray * offset.dot(ray)).length() < 0.65 {
         return "bifang";
     }
-    // Match the invisible pick volumes in world-scene/main.ts.
-    let cabin = [
-        ("mirror", vec3(-1.27, 0.85, 1.85), vec3(0.60, 1.65, 0.78)),
-        ("calendar", vec3(-2.25, 1.46, 1.38), vec3(0.28, 0.70, 0.59)),
+    // Every interactive zone is reachable directly on the unified island.
+    let objects = [
+        ("mirror", vec3(-2.22, 0.88, 0.90), vec3(0.60, 1.65, 0.78)),
+        ("calendar", vec3(-3.05, 1.49, 0.58), vec3(0.28, 0.70, 0.59)),
         pins.radio.volume("radio"),
         pins.cartridge.volume("cartridge"),
         pins.corkboard.volume("corkboard"),
         pins.bookshelf.volume("bookshelf"),
         pins.workbench.volume("workbench"),
-        ("window", vec3(1.05, 1.42, -2.26), vec3(1.85, 1.35, 0.25)),
+        ("window", vec3(0.25, 1.45, -3.06), vec3(1.85, 1.35, 0.25)),
+        ("workbench", vec3(2.18, 1.0, -2.25), vec3(1.90, 1.35, 1.15)),
+        ("bookshelf", vec3(2.96, 0.56, -0.10), vec3(0.42, 1.10, 1.18)),
+        ("plant", vec3(2.12, 0.45, 2.08), vec3(0.76, 0.90, 0.76)),
     ];
-    let studio = [
-        ("workbench", vec3(0.25, 1., -1.25), vec3(2.2, 1.35, 1.35)),
-        ("bookshelf", vec3(-2.02, 0.86, 0.85), vec3(0.42, 1.72, 1.18)),
-    ];
-    let garden = [("plant", vec3(0.65, 0.75, -0.35), vec3(1.1, 1.45, 1.1))];
-    let objects = match place {
-        Place::Cabin => &cabin[..],
-        Place::Studio => &studio[..],
-        Place::Garden => &garden[..],
-    };
-    let start = start - place.origin();
-    for &(name, center, extent) in objects {
+    let mut nearest: Option<(&'static str, f32)> = None;
+    for &(name, center, extent) in &objects {
         let a = (center - extent * 0.5 - start) / ray;
         let b = (center + extent * 0.5 - start) / ray;
-        if a.min(b).max_element().max(0.) <= a.max(b).min_element() {
-            return name;
+        let t_near = a.min(b).max_element().max(0.);
+        let t_far = a.max(b).min_element();
+        if t_near <= t_far && nearest.is_none_or(|(_, best)| t_near < best) {
+            nearest = Some((name, t_near));
         }
     }
-    "background"
+    nearest.map_or("background", |(name, _)| name)
 }
 
 #[cfg(test)]
@@ -103,12 +98,13 @@ mod tests {
                     ("bifang", body),
                     ("radio", scene.pins.radio.center.into()),
                     ("cartridge", scene.pins.cartridge.center.into()),
-                    ("bookshelf", vec3(-1.34, 1.58, -2.12)),
-                    ("workbench", vec3(0.45, 0.35, 0.55)),
-                    ("calendar", vec3(-2.25, 1.46, 1.38)),
-                    ("window", vec3(1.05, 1.42, -2.26)),
-                    ("mirror", vec3(-1.27, 0.85, 1.85)),
-                    ("corkboard", vec3(-2.25, 1.42, 0.35)),
+                    ("bookshelf", vec3(-2.14, 1.61, -2.92)),
+                    ("workbench", vec3(-0.35, 0.38, -0.25)),
+                    ("calendar", vec3(-3.05, 1.49, 0.58)),
+                    ("window", vec3(0.25, 1.45, -3.06)),
+                    ("mirror", vec3(-2.22, 0.88, 0.90)),
+                    ("corkboard", vec3(-3.05, 1.45, -0.45)),
+                    ("plant", vec3(2.12, 0.45, 2.08)),
                 ] {
                     let p = cam.project_point3(pos);
                     assert_eq!(
