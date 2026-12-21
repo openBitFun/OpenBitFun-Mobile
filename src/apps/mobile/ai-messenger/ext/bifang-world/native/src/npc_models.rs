@@ -10,29 +10,36 @@ use crate::agents::Character;
 pub(crate) struct Model {
     pub bytes: &'static [u8],
     pub vertices: usize,
+    pub source_height: f32,
 }
 
-/// The current source release has inconsistent vertex colours across its
-/// disconnected material islands. Keep the native procedural silhouette as
-/// the shipping path until the meshes are re-exported with mobile materials.
-/// The baked files and loader stay in place for that follow-up pass.
-pub(crate) const USE_BAKED_MODELS: bool = false;
+/// The source GLBs are sampled from their packed base-colour textures during
+/// export. Runtime rendering stays on the native wgpu path with no glTF parser.
+pub(crate) const USE_BAKED_MODELS: bool = true;
+/// The source release also ships clean front views. Keep these as a native
+/// wgpu fallback for the phone camera, where a readable character is more
+/// valuable than a noisy low-resolution mesh.
+pub(crate) const USE_BAKED_BILLBOARDS: bool = true;
 
 const DEEPSEEK: Model = Model {
     bytes: include_bytes!("baked/npc/deepseek.bin"),
-    vertices: 15_126,
+    vertices: 26_994,
+    source_height: 1.0,
 };
 const GPT: Model = Model {
     bytes: include_bytes!("baked/npc/gpt.bin"),
-    vertices: 27_939,
+    vertices: 76_764,
+    source_height: 1.051,
 };
 const CLAUDE: Model = Model {
     bytes: include_bytes!("baked/npc/claude.bin"),
-    vertices: 26_001,
+    vertices: 78_360,
+    source_height: 1.05,
 };
 const GEMINI: Model = Model {
     bytes: include_bytes!("baked/npc/gemini.bin"),
-    vertices: 24_981,
+    vertices: 80_013,
+    source_height: 1.55,
 };
 
 pub(crate) fn for_character(character: Character) -> Option<&'static Model> {

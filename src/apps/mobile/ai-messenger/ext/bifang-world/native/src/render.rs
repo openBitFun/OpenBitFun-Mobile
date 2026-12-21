@@ -12,6 +12,7 @@ const POINT: u64 = 48;
 const NPC_POINT: usize = 12;
 pub(super) const GEOMETRY: &[u8] = include_bytes!("baked/scene.bin");
 const TEXTURES: &[&[u8]] = include!("baked/textures.rs");
+const NPC_ATLAS: &[u8] = include_bytes!("baked/npc/atlas.png");
 
 pub(crate) struct Renderer {
     scene: Scene,
@@ -34,8 +35,11 @@ pub(crate) struct Renderer {
     caster: gpu::RenderPipeline,
     npc_geometry: gpu::Buffer,
     npc_modes: gpu::Buffer,
+    npc_billboard_modes: gpu::Buffer,
     npc_capacity: usize,
     npc_vertex_count: u32,
+    npc_billboard_vertex_count: u32,
+    npc_atlas_material: usize,
     npc_centers: Vec<Vec3>,
     npc_ids: Vec<String>,
     last_agent_markers: Option<String>,
@@ -85,6 +89,68 @@ fn npc_point(out: &mut Vec<f32>, position: Vec3, normal: Vec3, color: [f32; 4]) 
         position.x, position.y, position.z, 0., normal.x, normal.y, normal.z, 0., color[0],
         color[1], color[2], color[3],
     ]);
+}
+
+fn npc_uv_point(out: &mut Vec<f32>, position: Vec3, normal: Vec3, uv: [f32; 2], color: [f32; 4]) {
+    out.extend_from_slice(&[
+        position.x, position.y, position.z, uv[0], normal.x, normal.y, normal.z, uv[1], color[0],
+        color[1], color[2], color[3],
+    ]);
+}
+
+fn append_billboard_model(
+    out: &mut Vec<f32>,
+    character: Character,
+    center: Vec3,
+    yaw: f32,
+    time: f32,
+    moving: bool,
+) {
+    // The atlas is a 2x2 sheet. Store the selected tile's full atlas UVs in
+    // the quad so one material bind group can draw every provider.
+    let tile = match character {
+        Character::Gpt => [0., 0.],
+        Character::Claude => [0.5, 0.],
+        Character::Gemini => [0., 0.5],
+        Character::Deepseek => [0.5, 0.5],
+        Character::Generic | Character::Unknown => return,
+    };
+    let phase = npc_hash(match character {
+        Character::Gpt => "gpt",
+        Character::Claude => "claude",
+        Character::Gemini => "gemini",
+        Character::Deepseek => "deepseek",
+        Character::Generic | Character::Unknown => return,
+    }) * std::f32::consts::TAU;
+    let bob = if moving {
+        (time * 7.0 + phase).sin() * 0.012
+    } else {
+        (time * 2.2 + phase).sin() * 0.004
+    };
+    let height = 0.86;
+    let width = 0.69;
+    let bottom = center.y - 0.20 + bob;
+    let top = bottom + height;
+    let half = width * 0.5;
+    let right = vec3(yaw.cos(), 0., -yaw.sin());
+    let facing = vec3(yaw.sin(), 0., yaw.cos());
+    let left_bottom = center + right * -half + vec3(0., bottom - center.y, 0.);
+    let right_bottom = center + right * half + vec3(0., bottom - center.y, 0.);
+    let left_top = center + right * -half + vec3(0., top - center.y, 0.);
+    let right_top = center + right * half + vec3(0., top - center.y, 0.);
+    let white = [1., 1., 1., 1.];
+    npc_uv_point(out, left_bottom, facing, [tile[0], tile[1] + 0.5], white);
+    npc_uv_point(
+        out,
+        right_bottom,
+        facing,
+        [tile[0] + 0.5, tile[1] + 0.5],
+        white,
+    );
+    npc_uv_point(out, right_top, facing, [tile[0] + 0.5, tile[1]], white);
+    npc_uv_point(out, left_bottom, facing, [tile[0], tile[1] + 0.5], white);
+    npc_uv_point(out, right_top, facing, [tile[0] + 0.5, tile[1]], white);
+    npc_uv_point(out, left_top, facing, [tile[0], tile[1]], white);
 }
 
 fn npc_triangle(out: &mut Vec<f32>, a: Vec3, b: Vec3, c: Vec3, color: [f32; 4]) {
@@ -229,29 +295,50 @@ fn append_baked_model(
     phase: f32,
     time: f32,
     moving: bool,
-    color: [f32; 4],
+    yaw: f32,
 ) {
     out.reserve(model.vertices * 12);
-    // The source GLBs are authored at a larger tabletop scale. Keep the
-    // mobile NPCs readable beside Bifang and leave room for several agents in
-    // the portrait cabin composition.
-    let scale = 0.42;
+    // The source GLBs are Z-up. Normalize their authored height for the
+    // portrait cabin and rotate their front from -Y into native +Z.
+    let scale = 0.62 / model.source_height;
     let breath = 1. + (time * 2.1 + phase).sin() * 0.018;
     let bob = if moving {
         (time * 3.0 + phase).sin() * 0.014
     } else {
         0.
     };
+    let (sin_yaw, cos_yaw) = yaw.sin_cos();
     for chunk in model.bytes.chunks_exact(48) {
         let f = |offset: usize| f32::from_le_bytes(chunk[offset..offset + 4].try_into().unwrap());
         let local = vec3(f(0), f(4), f(8));
         let normal = vec3(f(16), f(20), f(24));
-        // glTF assets use -Z as the face direction. The native NPC pass uses
-        // +Z for its face plane, so turn the baked mesh once at import time.
-        let p = vec3(-local.x, local.y * 1.75 + bob, -local.z) * (scale * breath) + origin;
-        let n = vec3(-normal.x, normal.y, -normal.z).normalize_or_zero();
+        let source_z = local.y;
+        let p = vec3(
+            local.x * cos_yaw + source_z * sin_yaw,
+            local.z + bob,
+            -local.x * sin_yaw + source_z * cos_yaw,
+        ) * (scale * breath)
+            + origin;
+        let source_nz = normal.y;
+        let n = vec3(
+            normal.x * cos_yaw + source_nz * sin_yaw,
+            normal.z,
+            -normal.x * sin_yaw + source_nz * cos_yaw,
+        )
+        .normalize_or_zero();
         out.extend_from_slice(&[
-            p.x, p.y, p.z, 0., n.x, n.y, n.z, 0., color[0], color[1], color[2], 1.,
+            p.x,
+            p.y,
+            p.z,
+            0.,
+            n.x,
+            n.y,
+            n.z,
+            0.,
+            f(32),
+            f(36),
+            f(40),
+            1.,
         ]);
     }
 }
@@ -359,8 +446,9 @@ impl Renderer {
             ..Default::default()
         });
         // Slot zero is solid white, then the exported textures and the night sky.
-        let materials = std::iter::once(None)
+        let materials: Vec<gpu::BindGroup> = std::iter::once(None)
             .chain(TEXTURES.iter().copied().map(Some))
+            .chain(std::iter::once(Some(NPC_ATLAS)))
             .map(|png| {
                 let rgba = match png {
                     Some(bytes) => {
@@ -520,6 +608,12 @@ impl Renderer {
             contents: bytemuck::cast_slice(&[22f32, 1., 1., 1.]),
             usage: gpu::BufferUsages::VERTEX,
         });
+        let npc_atlas_material = materials.len() - 1;
+        let npc_billboard_modes = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("agent npc billboard material"),
+            contents: bytemuck::cast_slice(&[23f32, 0., 0., 1.]),
+            usage: gpu::BufferUsages::VERTEX,
+        });
         Self {
             scene,
             last_camera: None,
@@ -541,8 +635,11 @@ impl Renderer {
             caster: pipeline("depth", false),
             npc_geometry,
             npc_modes,
+            npc_billboard_modes,
             npc_capacity,
             npc_vertex_count: 0,
+            npc_billboard_vertex_count: 0,
+            npc_atlas_material,
             npc_centers: Vec::new(),
             npc_ids: Vec::new(),
             last_agent_markers: None,
@@ -699,6 +796,7 @@ impl Renderer {
             visible.push((agent, center));
         }
 
+        let mut billboards = Vec::<f32>::with_capacity(visible.len() * 6 * NPC_POINT);
         let mut vertices = Vec::<f32>::with_capacity(visible.len() * 1800 + encounters.len() * 36);
         self.npc_centers.clear();
         self.npc_ids.clear();
@@ -732,19 +830,15 @@ impl Renderer {
                 agent.activity,
                 Activity::Walking | Activity::Working | Activity::Delegating | Activity::Talking
             );
-            if crate::npc_models::USE_BAKED_MODELS {
-                if let Some(model) = crate::npc_models::for_character(character) {
-                    // The baked mobile LOD keeps the original contour and
-                    // vertex-colour artwork. Live state remains native geometry
-                    // on the same wgpu stream as the status ring and progress.
-                    append_baked_model(
-                        &mut vertices,
-                        model,
-                        *center + vec3(0., -0.20 + bob, 0.),
-                        phase,
+            if crate::npc_models::USE_BAKED_BILLBOARDS {
+                if crate::npc_models::for_character(character).is_some() {
+                    append_billboard_model(
+                        &mut billboards,
+                        character,
+                        *center,
+                        std::f32::consts::FRAC_PI_4 + motion.orbit[0] + std::f32::consts::PI,
                         motion.time,
                         moving,
-                        body,
                     );
                     npc_rect(
                         &mut vertices,
@@ -772,6 +866,22 @@ impl Renderer {
                             status,
                         );
                     }
+                    continue;
+                }
+            }
+            if crate::npc_models::USE_BAKED_MODELS {
+                if let Some(model) = crate::npc_models::for_character(character) {
+                    // The native mesh remains available as a fallback when
+                    // the billboard LOD is disabled for a device profile.
+                    append_baked_model(
+                        &mut vertices,
+                        model,
+                        *center + vec3(0., -0.20 + bob, 0.),
+                        phase,
+                        motion.time,
+                        moving,
+                        std::f32::consts::FRAC_PI_4 + motion.orbit[0] + std::f32::consts::PI,
+                    );
                     continue;
                 }
             }
@@ -1186,6 +1296,9 @@ impl Renderer {
                 color,
             );
         }
+        let billboard_count = billboards.len() / NPC_POINT;
+        billboards.extend_from_slice(&vertices);
+        let vertices = billboards;
         let count = vertices.len() / NPC_POINT;
         if count > self.npc_capacity {
             self.npc_geometry = frame.device().create_buffer(&gpu::BufferDescriptor {
@@ -1202,6 +1315,7 @@ impl Renderer {
                 .write_buffer(&self.npc_geometry, 0, bytemuck::cast_slice(&vertices));
         }
         self.npc_vertex_count = count as u32;
+        self.npc_billboard_vertex_count = billboard_count as u32;
     }
 
     fn pick_npc(&self, camera: glam::Mat4, point: [f32; 2]) -> Option<&str> {
@@ -1368,11 +1482,19 @@ impl Renderer {
         pass.set_bind_group(0, &self.uniforms, &[]);
         pass.set_pipeline(&self.solid);
         self.meshes(&mut pass, motion, Some(false), joint, paws);
-        if self.npc_vertex_count > 0 {
+        if self.npc_vertex_count > self.npc_billboard_vertex_count {
             pass.set_vertex_buffer(0, self.npc_geometry.slice(..));
             pass.set_vertex_buffer(1, self.npc_modes.slice(..));
             pass.set_bind_group(1, &self.materials[0], &[]);
-            pass.draw(0..self.npc_vertex_count, 0..1);
+            pass.draw(self.npc_billboard_vertex_count..self.npc_vertex_count, 0..1);
+        }
+        if self.npc_billboard_vertex_count > 0 {
+            pass.set_pipeline(&self.thin);
+            pass.set_vertex_buffer(0, self.npc_geometry.slice(..));
+            pass.set_vertex_buffer(1, self.npc_billboard_modes.slice(..));
+            pass.set_bind_group(1, &self.materials[self.npc_atlas_material], &[]);
+            pass.draw(0..self.npc_billboard_vertex_count, 0..1);
+            pass.set_pipeline(&self.solid);
         }
         if !motion.smooth {
             pass.set_pipeline(&self.strands);

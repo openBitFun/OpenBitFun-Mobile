@@ -107,6 +107,12 @@ fn place(point: vec3f, mode: u32) -> vec3f {
         // Keep them independent of Bifang's body transform and coat tint.
         return Surface(f.camera*vec4f(p,1), p, v.n.xyz, v.color, uv, mode);
     }
+    if mode == 23u {
+        // Front-view provider art is rendered as a camera-facing native quad.
+        // The source images already contain their shading, so avoid applying
+        // the room light a second time and preserve transparent pixels.
+        return Surface(f.camera*vec4f(p,1), p, v.n.xyz, v.color, uv, mode);
+    }
     if mode >= 11u {
         var n = (f.prop * vec4f(v.n.xyz,0)).xyz;
         if mode == 12u { n = (f.leaf * vec4f(v.n.xyz,0)).xyz; }
@@ -275,6 +281,7 @@ struct SkyPoint {
             + .14 * pow(saturate(1. - abs(dot(v, n))), 1.8);
         return display(c.rgb * (key * light + vec3f(.08, .10, .12)), c.a);
     }
+    if mode == 23u { return display(c.rgb, c.a); }
     if mode==2u || mode==7u { return display(c.rgb,c.a); }
     if mode==1u { return display(film(c.rgb),c.a); }
     let n = normalize(s.normal);

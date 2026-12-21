@@ -1,7 +1,8 @@
 # Bifang World character assets
 
-The four provider NPC meshes in `native/src/baked/npc/` are mobile LOD
-derivatives of the models from [ai-girls-3d](https://github.com/ningfangtianwai-pixel/ai-girls-3d).
+The four provider NPC meshes and the native billboard atlas in
+`native/src/baked/npc/` are mobile derivatives of the models from
+[ai-girls-3d](https://github.com/ningfangtianwai-pixel/ai-girls-3d).
 The source project publishes these character assets under the Creative Commons
 Attribution 4.0 International license.
 
