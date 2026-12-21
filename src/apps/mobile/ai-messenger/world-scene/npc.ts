@@ -1,8 +1,7 @@
 import * as THREE from "three";
 import type { RoomId } from "../domain/world.ts";
 import type { WorldAgentEncounter } from "../domain/worldAgents.ts";
-import bitblobSprite from "../world/assets/agent-companions/bitblob.webp";
-import openbitfunGirlSprite from "../world/assets/agent-companions/openbitfun-girl.webp";
+import { bifangAgentSprite } from "./providerCharacterAssets.ts";
 
 /** The small set of activities the world can express visually. */
 export type AgentNpcActivity =
@@ -47,10 +46,7 @@ export interface AgentNpcManagerContext {
 }
 
 const ROOM_X: Record<RoomId, number> = { cabin: 0, studio: -5.5, garden: 5.5 };
-const ASSETS = [
-  bitblobSprite,
-  openbitfunGirlSprite,
-] as const;
+type CharacterAsset = { url: string; sheet: boolean };
 
 const ACTIVITY_LABEL: Record<AgentNpcActivity, string> = {
   idle: "待命",
@@ -123,6 +119,7 @@ type NpcRecord = AgentNpcDefinition & {
   previousActivity: AgentNpcActivity | null;
   restoreAt: number;
   assetUrl: string;
+  assetSheet: boolean;
 };
 
 type EncounterRecord = WorldAgentEncounter & {
@@ -140,13 +137,11 @@ function hash(value: string): number {
   return result;
 }
 
-function assetFor(definition: AgentNpcDefinition) {
-  if (definition.assetUrl) return definition.assetUrl;
-  const key = definition.id.toLowerCase();
-  if (key.includes("bitblob") || key === "aki") return ASSETS[0];
-  if (key.includes("openbitfun") || key.includes("girl") || key === "mori")
-    return ASSETS[1];
-  return ASSETS[hash(definition.id) % ASSETS.length];
+function assetFor(definition: AgentNpcDefinition): CharacterAsset {
+  if (definition.assetUrl) return { url: definition.assetUrl, sheet: true };
+  // Until the provider-specific characters are approved, every Agent uses
+  // the same authored Bifang companion silhouette as the primary NPC.
+  return { url: bifangAgentSprite, sheet: false };
 }
 
 function worldPoint(
@@ -259,6 +254,11 @@ function setLabel(record: NpcRecord) {
 }
 
 function setSpriteFrame(record: NpcRecord) {
+  if (!record.assetSheet) {
+    record.texture.repeat.set(1, 1);
+    record.texture.offset.set(0, 0);
+    return;
+  }
   const row = SPRITE_ROW[record.activity];
   record.texture.offset.x = record.frame / 8;
   record.texture.offset.y = 10 / 11 - row / 11;
@@ -279,7 +279,7 @@ export class AgentNpcManager {
     options.scene.add(this.root);
   }
 
-  private textureFor(url: string) {
+  private textureFor(url: string, sheet: boolean) {
     const cached = this.textureCache.get(url);
     // Each sprite owns its UV offset. Reusing a single Texture object would
     // make two NPCs sharing a sheet overwrite one another's animation frame.
@@ -288,19 +288,20 @@ export class AgentNpcManager {
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.wrapS = THREE.ClampToEdgeWrapping;
     texture.wrapT = THREE.ClampToEdgeWrapping;
-    texture.repeat.set(1 / 8, 1 / 11);
-    texture.offset.set(0, 10 / 11);
+    texture.repeat.set(sheet ? 1 / 8 : 1, sheet ? 1 / 11 : 1);
+    texture.offset.set(0, sheet ? 10 / 11 : 0);
     texture.minFilter = THREE.LinearFilter;
     texture.magFilter = THREE.LinearFilter;
     this.textureCache.set(url, texture);
     return texture.clone();
   }
 
-  private setAsset(record: NpcRecord, url: string) {
-    if (record.assetUrl === url) return;
-    record.assetUrl = url;
+  private setAsset(record: NpcRecord, asset: CharacterAsset) {
+    if (record.assetUrl === asset.url && record.assetSheet === asset.sheet) return;
+    record.assetUrl = asset.url;
+    record.assetSheet = asset.sheet;
     record.texture.dispose();
-    record.texture = this.textureFor(url);
+    record.texture = this.textureFor(asset.url, asset.sheet);
     record.spriteMaterial.map = record.texture;
     record.spriteMaterial.needsUpdate = true;
     record.frame = 0;
@@ -320,13 +321,13 @@ export class AgentNpcManager {
     }
 
     for (const definition of definitions) {
-      const url = assetFor(definition);
+      const asset = assetFor(definition);
       const existing = this.records.get(definition.id);
       if (existing) {
         const oldRoom = existing.room;
         const oldLocalPosition = existing.localPosition;
         Object.assign(existing, definition);
-        this.setAsset(existing, url);
+        this.setAsset(existing, asset);
         setLabel(existing);
         if (oldRoom !== existing.room || oldLocalPosition[0] !== existing.localPosition[0] || oldLocalPosition[1] !== existing.localPosition[1]) {
           const next = worldPoint(existing.room, existing.localPosition);
@@ -341,7 +342,7 @@ export class AgentNpcManager {
 
       const root = new THREE.Group();
       root.name = `agent-npc-${definition.id}`;
-      const texture = this.textureFor(url);
+      const texture = this.textureFor(asset.url, asset.sheet);
       const spriteMaterial = new THREE.SpriteMaterial({
         map: texture,
         transparent: true,
@@ -395,7 +396,8 @@ export class AgentNpcManager {
 
       const record = {
         ...definition,
-        assetUrl: url,
+        assetUrl: asset.url,
+        assetSheet: asset.sheet,
         root,
         sprite,
         spriteMaterial,

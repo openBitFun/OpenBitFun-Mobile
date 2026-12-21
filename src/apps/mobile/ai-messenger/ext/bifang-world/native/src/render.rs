@@ -174,17 +174,10 @@ fn npc_hash(id: &str) -> f32 {
 }
 
 fn npc_colors(agent: &AgentNpc) -> ([f32; 4], [f32; 4]) {
-    let body = if agent.avatar == "bifang" {
-        [0.18, 0.55, 0.52, 1.]
-    } else {
-        let hue = npc_hash(&agent.id);
-        [
-            0.30 + hue * 0.28,
-            0.42 + (1. - hue) * 0.22,
-            0.72 + hue * 0.14,
-            1.,
-        ]
-    };
+    // Agent placeholders deliberately share Bifang's project silhouette until
+    // provider-specific characters are approved. Activity remains encoded by
+    // the status color and motion, never by a different species.
+    let body = [0.18, 0.55, 0.52, 1.];
     let status = match agent.activity {
         Activity::Working => [0.16, 0.56, 1., 0.9],
         Activity::AwaitingApproval => [1., 0.58, 0.12, 0.96],
@@ -686,34 +679,9 @@ impl Renderer {
                 7,
                 14,
             );
-            // Give every companion a small, readable plush silhouette. The
-            // features stay deliberately low-poly so the native path keeps
-            // the same soft diorama language as the baked room assets.
-            let ear = [
-                (head[0] * 0.82 + 0.16).min(1.),
-                (head[1] * 0.82 + 0.16).min(1.),
-                (head[2] * 0.82 + 0.16).min(1.),
-                1.,
-            ];
-            let ear_inner = [0.94, 0.56, 0.58, 0.92];
-            for side in [-1., 1.] {
-                npc_uv_sphere(
-                    &mut vertices,
-                    body_center + vec3(side * 0.108, 0.312, 0.004),
-                    vec3(0.050, 0.066, 0.028),
-                    ear,
-                    5,
-                    8,
-                );
-                npc_uv_sphere(
-                    &mut vertices,
-                    body_center + vec3(side * 0.108, 0.314, 0.029),
-                    vec3(0.024, 0.037, 0.009),
-                    ear_inner,
-                    4,
-                    7,
-                );
-            }
+            // Agent placeholders use Bifang's rounded silhouette. The primary
+            // companion and every temporary Agent NPC therefore share the same
+            // face language, while activity still drives status color and motion.
             // White eyes keep the native NPCs in the same visual family as
             // Bifang. A tiny pupil and cheek tint make the direction of the
             // gaze legible at phone scale. Sleeping characters narrow their
