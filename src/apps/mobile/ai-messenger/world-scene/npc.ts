@@ -208,12 +208,52 @@ function hash(value: string): number {
   return result;
 }
 
-const SPRITE_CELLS: Partial<Record<WorldAgentCharacter, [number, number]>> = {
-  deepseek: [0, 0],
-  gpt: [1, 0],
-  claude: [0, 1],
-  gemini: [1, 1],
+type SpriteFrame = 0 | 1 | 2 | 3; // 0=idle, 1=blink, 2=walk, 3=work
+
+const SPRITE_ROWS: Partial<Record<WorldAgentCharacter, number>> = {
+  deepseek: 0,
+  gpt: 1,
+  claude: 2,
+  gemini: 3,
 };
+
+const BIFANG_FRAME_CELLS: Record<SpriteFrame, [number, number]> = {
+  0: [0, 0],
+  1: [1, 0],
+  2: [0, 1],
+  3: [1, 1],
+};
+
+function applySpriteUv(geom: THREE.PlaneGeometry, col: number, row: number, cols: number, rows: number) {
+  const uv = geom.attributes.uv as THREE.BufferAttribute;
+  const insetX = 8 / 512;
+  const insetTop = 4 / 512;
+  const insetBot = 12 / 512;
+  const uMin = (col + insetX) / cols;
+  const uMax = (col + 1 - insetX) / cols;
+  const vTop = 1 - (row + insetTop) / rows;
+  const vBot = 1 - (row + 1 - insetBot) / rows;
+  const segW = 4;
+  const segH = 6;
+  let idx = 0;
+  for (let iy = 0; iy <= segH; iy++) {
+    const h = 1 - iy / segH;
+    for (let ix = 0; ix <= segW; ix++) {
+      const fx = ix / segW;
+      uv.setXY(idx++, uMin + fx * (uMax - uMin), vBot + h * (vTop - vBot));
+    }
+  }
+  uv.needsUpdate = true;
+}
+
+function selectAgentFrame(activity: AgentNpcActivity, nowSec: number, phase: number): SpriteFrame {
+  if (activity === "sleeping") return 1;
+  if (activity === "working" || activity === "delegating") return 3;
+  if (activity === "walking") return ((nowSec * 4.2 + phase) % 1) < 0.52 ? 2 : 0;
+  if (activity === "celebrating") return Math.abs(Math.sin(nowSec * 5.8 + phase)) > 0.55 ? 1 : 0;
+  const cycle = (nowSec + phase * 1.7) % 4.6;
+  return cycle > 4.44 ? 1 : 0;
+}
 
 let sharedAtlasTex: THREE.Texture | null = null;
 function getChibiAtlasTexture(): THREE.Texture {
@@ -235,6 +275,8 @@ function getChibiAtlasTexture(): THREE.Texture {
 type BuiltNpcVisual = {
   group: THREE.Group;
   isSprite: boolean;
+  spriteGeom?: THREE.PlaneGeometry;
+  spriteRow?: number;
   spriteMat?: THREE.MeshStandardMaterial;
   headGroup?: THREE.Group;
   leftArm?: THREE.Group;
@@ -243,27 +285,21 @@ type BuiltNpcVisual = {
   hitBox: THREE.Mesh;
 };
 
-function buildChibiSprite(cell: [number, number]): BuiltNpcVisual {
-  const [col, row] = cell;
+function buildChibiSprite(row: number): BuiltNpcVisual {
   const group = new THREE.Group();
   const geom = new THREE.PlaneGeometry(1.04, 1.04, 4, 6);
   geom.translate(0, 0.52, 0);
 
   const pos = geom.attributes.position as THREE.BufferAttribute;
   const uv = geom.attributes.uv as THREE.BufferAttribute;
-  const uMin = (col * 512 + 8) / 1024;
-  const uMax = (col * 512 + 504) / 1024;
-  const vTop = 1 - (row * 512 + 4) / 1024;
-  const vBot = 1 - (row * 512 + 500) / 1024;
   for (let i = 0; i < uv.count; i++) {
     const fx = uv.getX(i);
     const h = uv.getY(i);
     const bulge = Math.sin(fx * Math.PI) * Math.sin(Math.pow(h, 0.75) * Math.PI * 0.92) * 0.115;
     pos.setZ(i, bulge);
-    uv.setXY(i, uMin + fx * (uMax - uMin), vBot + h * (vTop - vBot));
   }
   pos.needsUpdate = true;
-  uv.needsUpdate = true;
+  applySpriteUv(geom, 0, row, 4, 4);
   geom.computeVertexNormals();
 
   const atlasTex = getChibiAtlasTexture();
@@ -298,7 +334,7 @@ function buildChibiSprite(cell: [number, number]): BuiltNpcVisual {
   hitBox.position.y = 0.51;
   group.add(hitBox);
 
-  return { group, isSprite: true, spriteMat, eyes: [], hitBox };
+  return { group, isSprite: true, spriteGeom: geom, spriteRow: row, spriteMat, eyes: [], hitBox };
 }
 
 function buildGenericFallbackMesh(): BuiltNpcVisual {
@@ -390,8 +426,8 @@ function buildGenericFallbackMesh(): BuiltNpcVisual {
 }
 
 function buildNpcVisual(character: WorldAgentCharacter): BuiltNpcVisual {
-  const cell = SPRITE_CELLS[character];
-  return cell ? buildChibiSprite(cell) : buildGenericFallbackMesh();
+  const row = SPRITE_ROWS[character];
+  return row !== undefined ? buildChibiSprite(row) : buildGenericFallbackMesh();
 }
 
 type NpcRecord = AgentNpcDefinition & {
@@ -399,6 +435,9 @@ type NpcRecord = AgentNpcDefinition & {
   root: THREE.Group;
   body: THREE.Group;
   isSprite: boolean;
+  spriteGeom?: THREE.PlaneGeometry;
+  spriteRow?: number;
+  currentFrame: SpriteFrame;
   spriteMat?: THREE.MeshStandardMaterial;
   headGroup?: THREE.Group;
   leftArm?: THREE.Group;
@@ -615,6 +654,9 @@ export class AgentNpcManager {
         root,
         body: mesh.group,
         isSprite: mesh.isSprite,
+        spriteGeom: mesh.spriteGeom,
+        spriteRow: mesh.spriteRow,
+        currentFrame: 0,
         spriteMat: mesh.spriteMat,
         headGroup: mesh.headGroup,
         leftArm: mesh.leftArm,
@@ -779,6 +821,13 @@ export class AgentNpcManager {
         record.body.rotation.z = moving
           ? Math.sin(t * 6.0 + phase) * 0.055
           : Math.sin(t * 1.4 + phase) * (record.activity === "talking" ? 0.032 : 0.014);
+        if (record.spriteGeom && record.spriteRow !== undefined) {
+          const nextFrame = selectAgentFrame(record.activity, t, phase);
+          if (nextFrame !== record.currentFrame) {
+            applySpriteUv(record.spriteGeom, nextFrame, record.spriteRow, 4, 4);
+            record.currentFrame = nextFrame;
+          }
+        }
         if (record.spriteMat) {
           const dim = record.activity === "offline" ? 0.68 : record.activity === "sleeping" ? 0.84 : 1.0;
           record.spriteMat.color.setRGB(dim, dim, record.activity === "sleeping" ? dim * 1.08 : dim);
@@ -850,7 +899,7 @@ export interface BifangChibiVisual {
     pos: THREE.Vector3,
     floorY: number,
     nowSec: number,
-    opts: { sleeping: boolean; petting: boolean; jumpLift: number; moving: boolean },
+    opts: { sleeping: boolean; petting: boolean; jumpLift: number; moving: boolean; working: boolean },
   ) => void;
 }
 
@@ -866,20 +915,16 @@ export function createBifangChibiVisual(camera: THREE.Camera): BifangChibiVisual
 
   const posAttr = geom.attributes.position as THREE.BufferAttribute;
   const uv = geom.attributes.uv as THREE.BufferAttribute;
-  const uMin = 8 / 512;
-  const uMax = 504 / 512;
-  const vTop = 1 - 4 / 512;
-  const vBot = 1 - 500 / 512;
   for (let i = 0; i < uv.count; i++) {
     const fx = uv.getX(i);
     const h = uv.getY(i);
     const bulge = Math.sin(fx * Math.PI) * Math.sin(Math.pow(h, 0.75) * Math.PI * 0.92) * 0.115;
     posAttr.setZ(i, bulge);
-    uv.setXY(i, uMin + fx * (uMax - uMin), vBot + h * (vTop - vBot));
   }
   posAttr.needsUpdate = true;
-  uv.needsUpdate = true;
+  applySpriteUv(geom, 0, 0, 2, 2);
   geom.computeVertexNormals();
+  let currentFrame: SpriteFrame = 0;
 
   const loader = new THREE.TextureLoader();
   const tex = loader.load(bifangChibiUrl);
@@ -924,6 +969,24 @@ export function createBifangChibiVisual(camera: THREE.Camera): BifangChibiVisual
   root.add(hitBox);
 
   const update: BifangChibiVisual["update"] = (_dt, pos, floorY, nowSec, opts) => {
+    const nextFrame: SpriteFrame =
+      opts.sleeping || opts.petting
+        ? 1
+        : opts.moving
+          ? ((nowSec * 4.2) % 1) < 0.52
+            ? 2
+            : 0
+          : opts.working
+            ? 3
+            : (nowSec % 4.3) > 4.14
+              ? 1
+              : 0;
+    if (nextFrame !== currentFrame) {
+      const [col, row] = BIFANG_FRAME_CELLS[nextFrame];
+      applySpriteUv(geom, col, row, 2, 2);
+      currentFrame = nextFrame;
+    }
+
     root.position.set(pos.x, floorY, pos.z);
     const yaw = Math.atan2(camera.position.x - pos.x, camera.position.z - pos.z);
     const yawOffset = Math.max(-0.14, Math.min(0.14, -pos.x * 0.06)) + Math.sin(nowSec * 0.75) * 0.04;

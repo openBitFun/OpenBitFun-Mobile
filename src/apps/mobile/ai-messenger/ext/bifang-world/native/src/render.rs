@@ -1,5 +1,5 @@
 use crate::agents::{Activity, AgentNpc, Character, Encounter};
-use crate::npc_mesh::{self, NPC_STRIDE, NpcPose};
+use crate::npc_mesh::{self, NPC_STRIDE, NpcPose, SpriteFrame};
 use crate::room::{Room, Scene};
 use crate::travel::Place;
 use crate::{groom, motion::Motion};
@@ -206,6 +206,57 @@ fn build_alpha_weighted_mips(src: &image::RgbaImage) -> (Vec<u8>, u32) {
         levels += 1;
     }
     (all, levels)
+}
+
+fn select_agent_frame(activity: Activity, time: f32, phase: f32, blink: f32) -> SpriteFrame {
+    match activity {
+        Activity::Sleeping => SpriteFrame::Blink,
+        Activity::Working | Activity::Delegating => SpriteFrame::Work,
+        Activity::Walking => {
+            if (time * 4.2 + phase).fract() < 0.52 {
+                SpriteFrame::Walk
+            } else {
+                SpriteFrame::Idle
+            }
+        }
+        Activity::Celebrating => {
+            if (time * 5.8 + phase).sin().abs() > 0.55 {
+                SpriteFrame::Blink
+            } else {
+                SpriteFrame::Idle
+            }
+        }
+        _ => {
+            if blink > 0.35 {
+                SpriteFrame::Blink
+            } else {
+                SpriteFrame::Idle
+            }
+        }
+    }
+}
+
+fn select_bifang_frame(motion: &Motion) -> SpriteFrame {
+    use crate::life::Action;
+    if motion.rest > 0.45 || motion.sleeping || motion.stroking || motion.pet > 0.45 {
+        SpriteFrame::Blink
+    } else if motion.travel.from.is_some()
+        || matches!(motion.life.action, Some(Action::Deliver | Action::File | Action::Check))
+    {
+        if (motion.time * 4.2).fract() < 0.52 {
+            SpriteFrame::Walk
+        } else {
+            SpriteFrame::Idle
+        }
+    } else if motion.mood == crate::motion::Mood::Working
+        || matches!(motion.life.action, Some(Action::Read | Action::Letter))
+    {
+        SpriteFrame::Work
+    } else if (motion.time % 4.3) > 4.14 {
+        SpriteFrame::Blink
+    } else {
+        SpriteFrame::Idle
+    }
 }
 
 fn npc_hash(id: &str) -> f32 {
@@ -866,6 +917,7 @@ impl Renderer {
             depth_key: f32,
             is_bifang: bool,
             character: Character,
+            frame: SpriteFrame,
             origin: Vec3,
             yaw_offset: f32,
             flip_x: bool,
@@ -931,10 +983,12 @@ impl Renderer {
             motion.time,
             0.35,
         );
+        let bf_frame = select_bifang_frame(motion);
         sprite_draws.push(SpriteDraw {
             depth_key: bifang_origin.dot(-camera_facing),
             is_bifang: true,
             character: Character::Generic,
+            frame: bf_frame,
             origin: bifang_origin,
             yaw_offset: bf_yaw,
             flip_x: false,
@@ -1022,7 +1076,7 @@ impl Renderer {
                 time: motion.time,
                 phase,
             };
-            if npc_mesh::sprite_cell(character).is_some() {
+            if npc_mesh::sprite_row(character).is_some() {
                 // Default sprites face slightly left (-camera_right).
                 let flip_x = if agent.focus.as_deref() == Some("lineup") {
                     false
@@ -1048,10 +1102,12 @@ impl Renderer {
                     };
                     (base_turn + live_turn).clamp(-0.26, 0.26)
                 };
+                let frame = select_agent_frame(agent.activity, motion.time, phase, blink);
                 sprite_draws.push(SpriteDraw {
                     depth_key: origin.dot(-camera_facing),
                     is_bifang: false,
                     character,
+                    frame,
                     origin,
                     yaw_offset,
                     flip_x,
@@ -1098,6 +1154,7 @@ impl Renderer {
             if item.is_bifang {
                 npc_mesh::append_bifang_sprite(
                     &mut sprites,
+                    item.frame,
                     item.origin,
                     camera_right,
                     camera_facing,
@@ -1108,6 +1165,7 @@ impl Renderer {
                 );
                 npc_mesh::append_bifang_shadow_caster(
                     &mut bf_casters,
+                    item.frame,
                     item.origin,
                     item.flip_x,
                     item.pose.bob,
@@ -1116,6 +1174,7 @@ impl Renderer {
                 npc_mesh::append_chibi_sprite(
                     &mut sprites,
                     item.character,
+                    item.frame,
                     item.origin,
                     camera_right,
                     camera_facing,
@@ -1127,6 +1186,7 @@ impl Renderer {
                 npc_mesh::append_chibi_shadow_caster(
                     &mut npc_casters,
                     item.character,
+                    item.frame,
                     item.origin,
                     item.flip_x,
                     item.pose.bob,

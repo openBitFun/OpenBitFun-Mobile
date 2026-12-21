@@ -208,13 +208,22 @@ fn push_uv(out: &mut Vec<f32>, p: Vec3, n: Vec3, uv: [f32; 2], c: [f32; 4]) {
     out.extend_from_slice(&[p.x, p.y, p.z, uv[0], n.x, n.y, n.z, uv[1], c[0], c[1], c[2], c[3]]);
 }
 
-/// 2x2 atlas cell for HD-2D chibi sprites (`None` uses the procedural 3D fallback).
-pub(crate) fn sprite_cell(character: Character) -> Option<(u32, u32)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpriteFrame {
+    Idle = 0,
+    Blink = 1,
+    Walk = 2,
+    Work = 3,
+}
+
+/// Row index in the 4x4 animated provider sprite sheet (`None` uses 3D fallback).
+/// Row 0=DeepSeek, 1=GPT, 2=Claude, 3=Gemini; Col 0=Idle, 1=Blink, 2=Walk, 3=Work.
+pub(crate) fn sprite_row(character: Character) -> Option<u32> {
     match character {
-        Character::Deepseek => Some((0, 0)),
-        Character::Gpt => Some((1, 0)),
-        Character::Claude => Some((0, 1)),
-        Character::Gemini => Some((1, 1)),
+        Character::Deepseek => Some(0),
+        Character::Gpt => Some(1),
+        Character::Claude => Some(2),
+        Character::Gemini => Some(3),
         Character::Generic | Character::Unknown => None,
     }
 }
@@ -331,22 +340,35 @@ fn append_textured_shadow_caster(
     push_uv(out, tl, sun_facing, [u0, v_top], white);
 }
 
-fn atlas_cell_uv(col: u32, row: u32) -> [f32; 4] {
+fn atlas_cell_uv(row: u32, frame: SpriteFrame) -> [f32; 4] {
+    const ATLAS: f32 = 2048.0;
+    const CELL: f32 = 512.0;
+    let cx = frame as u32 as f32 * CELL;
+    let cy = row as f32 * CELL;
+    [(cx + 8.0) / ATLAS, (cx + 504.0) / ATLAS, (cy + 4.0) / ATLAS, (cy + 500.0) / ATLAS]
+}
+
+fn bifang_cell_uv(frame: SpriteFrame) -> [f32; 4] {
     const ATLAS: f32 = 1024.0;
     const CELL: f32 = 512.0;
+    let (col, row) = match frame {
+        SpriteFrame::Idle => (0u32, 0u32),
+        SpriteFrame::Blink => (1, 0),
+        SpriteFrame::Walk => (0, 1),
+        SpriteFrame::Work => (1, 1),
+    };
     let cx = col as f32 * CELL;
     let cy = row as f32 * CELL;
     [(cx + 8.0) / ATLAS, (cx + 504.0) / ATLAS, (cy + 4.0) / ATLAS, (cy + 500.0) / ATLAS]
 }
 
-const BIFANG_UV: [f32; 4] = [8.0 / 512.0, 504.0 / 512.0, 4.0 / 512.0, 500.0 / 512.0];
-
 /// Emit a 4-column x 6-row (48-triangle, 144-vertex) curved 2.5D sculptural
-/// relief sprite for one of the 4 provider chibis from the 2x2 atlas.
+/// relief sprite for one of the 4 provider chibis from the 4x4 animated sheet.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn append_chibi_sprite(
     out: &mut Vec<f32>,
     character: Character,
+    frame: SpriteFrame,
     origin: Vec3,
     camera_right: Vec3,
     camera_facing: Vec3,
@@ -355,12 +377,12 @@ pub(crate) fn append_chibi_sprite(
     tint: [f32; 4],
     pose: &NpcPose,
 ) {
-    let Some((col, row)) = sprite_cell(character) else {
+    let Some(row) = sprite_row(character) else {
         return;
     };
     append_textured_chibi_sprite(
         out,
-        atlas_cell_uv(col, row),
+        atlas_cell_uv(row, frame),
         1.04,
         origin,
         camera_right,
@@ -376,14 +398,15 @@ pub(crate) fn append_chibi_sprite(
 pub(crate) fn append_chibi_shadow_caster(
     out: &mut Vec<f32>,
     character: Character,
+    frame: SpriteFrame,
     origin: Vec3,
     flip_x: bool,
     bob: f32,
 ) {
-    let Some((col, row)) = sprite_cell(character) else {
+    let Some(row) = sprite_row(character) else {
         return;
     };
-    append_textured_shadow_caster(out, atlas_cell_uv(col, row), 1.04, origin, flip_x, bob);
+    append_textured_shadow_caster(out, atlas_cell_uv(row, frame), 1.04, origin, flip_x, bob);
 }
 
 /// Emit the 2.5D sculptural chibi steward sprite for Bifang (slightly taller
@@ -391,6 +414,7 @@ pub(crate) fn append_chibi_shadow_caster(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn append_bifang_sprite(
     out: &mut Vec<f32>,
+    frame: SpriteFrame,
     origin: Vec3,
     camera_right: Vec3,
     camera_facing: Vec3,
@@ -401,7 +425,7 @@ pub(crate) fn append_bifang_sprite(
 ) {
     append_textured_chibi_sprite(
         out,
-        BIFANG_UV,
+        bifang_cell_uv(frame),
         1.12,
         origin,
         camera_right,
@@ -416,11 +440,12 @@ pub(crate) fn append_bifang_sprite(
 /// Emit the sun-aligned alpha-cutout shadow-caster quad for Bifang.
 pub(crate) fn append_bifang_shadow_caster(
     out: &mut Vec<f32>,
+    frame: SpriteFrame,
     origin: Vec3,
     flip_x: bool,
     bob: f32,
 ) {
-    append_textured_shadow_caster(out, BIFANG_UV, 1.12, origin, flip_x, bob);
+    append_textured_shadow_caster(out, bifang_cell_uv(frame), 1.12, origin, flip_x, bob);
 }
 
 fn push_tri(out: &mut Vec<f32>, a: (Vec3, Vec3), b: (Vec3, Vec3), c: (Vec3, Vec3), color: [f32; 4]) {
@@ -1835,60 +1860,63 @@ mod tests {
         let floor_y = 0.03;
         let right = vec3(1.0, 0.0, 0.0);
         let facing = vec3(0.0, 0.0, 1.0);
-        for (ch, expected_cell) in [
-            (Character::Deepseek, (0u32, 0u32)),
-            (Character::Gpt, (1, 0)),
-            (Character::Claude, (0, 1)),
-            (Character::Gemini, (1, 1)),
+        for (ch, expected_row) in [
+            (Character::Deepseek, 0u32),
+            (Character::Gpt, 1),
+            (Character::Claude, 2),
+            (Character::Gemini, 3),
         ] {
-            assert_eq!(sprite_cell(ch), Some(expected_cell));
-            let mut out = Vec::new();
-            append_chibi_sprite(
-                &mut out,
-                ch,
-                vec3(0.0, floor_y, 0.0),
-                right,
-                facing,
-                0.08,
-                false,
-                [1.0; 4],
-                &idle_pose(),
-            );
-            assert_eq!(out.len() % NPC_STRIDE, 0);
-            assert_eq!(out.len() / NPC_STRIDE, 144); // 4x6 grid = 48 tris = 144 verts
-            assert!(out.iter().all(|v| v.is_finite()));
+            assert_eq!(sprite_row(ch), Some(expected_row));
+            for frame in [SpriteFrame::Idle, SpriteFrame::Blink, SpriteFrame::Walk, SpriteFrame::Work] {
+                let mut out = Vec::new();
+                append_chibi_sprite(
+                    &mut out,
+                    ch,
+                    frame,
+                    vec3(0.0, floor_y, 0.0),
+                    right,
+                    facing,
+                    0.08,
+                    false,
+                    [1.0; 4],
+                    &idle_pose(),
+                );
+                assert_eq!(out.len() % NPC_STRIDE, 0);
+                assert_eq!(out.len() / NPC_STRIDE, 144);
+                assert!(out.iter().all(|v| v.is_finite()));
 
-            let u_min = expected_cell.0 as f32 * 0.5;
-            let u_max = u_min + 0.5;
-            let v_min = expected_cell.1 as f32 * 0.5;
-            let v_max = v_min + 0.5;
-            let mut min_y = f32::MAX;
-            let mut max_y = f32::MIN;
-            let mut min_z = f32::MAX;
-            let mut max_z = f32::MIN;
-            for v in out.chunks_exact(NPC_STRIDE) {
-                min_y = min_y.min(v[1]);
-                max_y = max_y.max(v[1]);
-                min_z = min_z.min(v[2]);
-                max_z = max_z.max(v[2]);
-                let nlen = vec3(v[4], v[5], v[6]).length();
-                assert!((nlen - 1.0).abs() < 0.01, "{ch:?} normal len={nlen}");
-                assert!(v[3] > u_min && v[3] < u_max, "{ch:?} u={} out of [{u_min}, {u_max}]", v[3]);
-                assert!(v[7] > v_min && v[7] < v_max, "{ch:?} v={} out of [{v_min}, {v_max}]", v[7]);
+                let u_min = frame as u32 as f32 * 0.25;
+                let u_max = u_min + 0.25;
+                let v_min = expected_row as f32 * 0.25;
+                let v_max = v_min + 0.25;
+                let mut min_y = f32::MAX;
+                let mut max_y = f32::MIN;
+                let mut min_z = f32::MAX;
+                let mut max_z = f32::MIN;
+                for v in out.chunks_exact(NPC_STRIDE) {
+                    min_y = min_y.min(v[1]);
+                    max_y = max_y.max(v[1]);
+                    min_z = min_z.min(v[2]);
+                    max_z = max_z.max(v[2]);
+                    let nlen = vec3(v[4], v[5], v[6]).length();
+                    assert!((nlen - 1.0).abs() < 0.01, "{ch:?} {frame:?} normal len={nlen}");
+                    assert!(v[3] > u_min && v[3] < u_max, "{ch:?} {frame:?} u={} out of [{u_min}, {u_max}]", v[3]);
+                    assert!(v[7] > v_min && v[7] < v_max, "{ch:?} {frame:?} v={} out of [{v_min}, {v_max}]", v[7]);
+                }
+                assert!((min_y - floor_y).abs() < 0.015, "{ch:?} {frame:?} min_y={min_y}");
+                assert!(max_y > floor_y + 1.00 && max_y < floor_y + 1.10, "{ch:?} {frame:?} max_y={max_y}");
+                assert!(max_z - min_z > 0.08, "{ch:?} {frame:?} relief depth={} too flat", max_z - min_z);
             }
-            assert!((min_y - floor_y).abs() < 0.015, "{ch:?} min_y={min_y}");
-            assert!(max_y > floor_y + 1.00 && max_y < floor_y + 1.10, "{ch:?} max_y={max_y}");
-            assert!(max_z - min_z > 0.08, "{ch:?} relief depth={} too flat", max_z - min_z);
         }
-        assert_eq!(sprite_cell(Character::Generic), None);
-        assert_eq!(sprite_cell(Character::Unknown), None);
+        assert_eq!(sprite_row(Character::Generic), None);
+        assert_eq!(sprite_row(Character::Unknown), None);
     }
 
     #[test]
     fn hd2d_shadow_caster_emits_grounded_sun_aligned_quad() {
         let floor_y = 0.03;
         let mut out = Vec::new();
-        append_chibi_shadow_caster(&mut out, Character::Claude, vec3(0.0, floor_y, 0.0), false, 0.0);
+        append_chibi_shadow_caster(&mut out, Character::Claude, SpriteFrame::Walk, vec3(0.0, floor_y, 0.0), false, 0.0);
         assert_eq!(out.len(), 6 * NPC_STRIDE);
         assert!(out.iter().all(|v| v.is_finite()));
         let mut min_y = f32::MAX;
@@ -1896,86 +1924,96 @@ mod tests {
         for v in out.chunks_exact(NPC_STRIDE) {
             min_y = min_y.min(v[1]);
             max_y = max_y.max(v[1]);
-            assert!(v[3] > 0.0 && v[3] < 0.5);
-            assert!(v[7] > 0.5 && v[7] < 1.0);
+            assert!(v[3] > 0.5 && v[3] < 0.75);
+            assert!(v[7] > 0.5 && v[7] < 0.75);
         }
         assert!((min_y - floor_y).abs() < 0.005);
         assert!((max_y - (floor_y + 1.04)).abs() < 0.005);
     }
 
     #[test]
-    fn bundled_chibi_atlas_is_valid_clean_1024_rgba() {
+    fn bundled_chibi_atlas_is_valid_clean_2048_rgba() {
         let bytes = include_bytes!("sprites/chibi_atlas.png");
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
             .expect("decode chibi_atlas.png")
             .into_rgba8();
-        assert_eq!(img.dimensions(), (1024, 1024));
-        for (col, row) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
-            let x0 = col * 512;
-            let y0 = row * 512;
-            let mut opaque = 0usize;
-            for y in y0..y0 + 512 {
-                for x in x0..x0 + 512 {
-                    let p = img.get_pixel(x, y);
-                    if p[3] > 200 {
-                        opaque += 1;
+        assert_eq!(img.dimensions(), (2048, 2048));
+        for row in 0u32..4 {
+            for col in 0u32..4 {
+                let x0 = col * 512;
+                let y0 = row * 512;
+                let mut opaque = 0usize;
+                for y in y0..y0 + 512 {
+                    for x in x0..x0 + 512 {
+                        if img.get_pixel(x, y)[3] > 200 {
+                            opaque += 1;
+                        }
                     }
                 }
-            }
-            assert!(opaque > 25_000, "cell ({col},{row}) had only {opaque} opaque pixels");
-            // Cell corners must be transparent and free of bright chroma-key green bleed.
-            for (cx, cy) in [(x0, y0), (x0 + 511, y0), (x0, y0 + 511), (x0 + 511, y0 + 511)] {
-                let p = img.get_pixel(cx, cy);
-                assert_eq!(p[3], 0, "corner ({cx},{cy}) should be transparent");
-                let g_excess = i16::from(p[1]) - i16::from(p[0].max(p[2]));
-                assert!(g_excess < 40, "corner ({cx},{cy}) has green bleed: {p:?}");
+                assert!(opaque > 25_000, "cell ({col},{row}) had only {opaque} opaque pixels");
+                for (cx, cy) in [(x0, y0), (x0 + 511, y0), (x0, y0 + 511), (x0 + 511, y0 + 511)] {
+                    let p = img.get_pixel(cx, cy);
+                    assert_eq!(p[3], 0, "corner ({cx},{cy}) should be transparent");
+                    let g_excess = i16::from(p[1]) - i16::from(p[0].max(p[2]));
+                    assert!(g_excess < 40, "corner ({cx},{cy}) has green bleed: {p:?}");
+                }
             }
         }
     }
 
     #[test]
-    fn bundled_bifang_sprite_is_valid_clean_512_teal_rgba() {
+    fn bundled_bifang_sprite_is_valid_clean_1024_teal_rgba() {
         let bytes = include_bytes!("sprites/bifang_chibi.png");
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
             .expect("decode bifang_chibi.png")
             .into_rgba8();
-        assert_eq!(img.dimensions(), (512, 512));
-        let mut teal = 0usize;
-        for p in img.pixels() {
-            if p[3] > 200 && p[1] > p[0].saturating_add(18) && p[2] > p[0] {
-                teal += 1;
+        assert_eq!(img.dimensions(), (1024, 1024));
+        for (col, row) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
+            let x0 = col * 512;
+            let y0 = row * 512;
+            let mut teal = 0usize;
+            for y in y0..y0 + 512 {
+                for x in x0..x0 + 512 {
+                    let p = img.get_pixel(x, y);
+                    if p[3] > 200 && p[1] > p[0].saturating_add(18) && p[2] > p[0] {
+                        teal += 1;
+                    }
+                }
+            }
+            assert!(teal > 10_000, "bifang cell ({col},{row}) had only {teal} teal pixels");
+            for (cx, cy) in [(x0, y0), (x0 + 511, y0), (x0, y0 + 511), (x0 + 511, y0 + 511)] {
+                let p = img.get_pixel(cx, cy);
+                assert_eq!(p[3], 0, "corner ({cx},{cy}) should be transparent");
+                let m_excess = i16::from(p[0].min(p[2])) - i16::from(p[1]);
+                assert!(m_excess < 40, "corner ({cx},{cy}) has magenta bleed: {p:?}");
             }
         }
-        assert!(teal > 10_000, "expected >10000 teal pixels in bifang_chibi.png, got {teal}");
-        for (cx, cy) in [(0u32, 0u32), (511, 0), (0, 511), (511, 511)] {
-            let p = img.get_pixel(cx, cy);
-            assert_eq!(p[3], 0, "corner ({cx},{cy}) should be transparent");
-            let m_excess = i16::from(p[0].min(p[2])) - i16::from(p[1]);
-            assert!(m_excess < 40, "corner ({cx},{cy}) has magenta bleed: {p:?}");
-        }
         let floor_y = 0.032;
-        let mut out = Vec::new();
-        append_bifang_sprite(
-            &mut out,
-            vec3(0.0, floor_y, 0.0),
-            vec3(1.0, 0.0, 0.0),
-            vec3(0.0, 0.0, 1.0),
-            0.0,
-            false,
-            [1.0; 4],
-            &idle_pose(),
-        );
-        assert_eq!(out.len(), 144 * NPC_STRIDE);
-        assert!(out.iter().all(|v| v.is_finite()));
-        let mut min_y = f32::MAX;
-        let mut max_z = f32::MIN;
-        let mut min_z = f32::MAX;
-        for v in out.chunks_exact(NPC_STRIDE) {
-            min_y = min_y.min(v[1]);
-            min_z = min_z.min(v[2]);
-            max_z = max_z.max(v[2]);
+        for frame in [SpriteFrame::Idle, SpriteFrame::Blink, SpriteFrame::Walk, SpriteFrame::Work] {
+            let mut out = Vec::new();
+            append_bifang_sprite(
+                &mut out,
+                frame,
+                vec3(0.0, floor_y, 0.0),
+                vec3(1.0, 0.0, 0.0),
+                vec3(0.0, 0.0, 1.0),
+                0.0,
+                false,
+                [1.0; 4],
+                &idle_pose(),
+            );
+            assert_eq!(out.len(), 144 * NPC_STRIDE);
+            assert!(out.iter().all(|v| v.is_finite()));
+            let mut min_y = f32::MAX;
+            let mut max_z = f32::MIN;
+            let mut min_z = f32::MAX;
+            for v in out.chunks_exact(NPC_STRIDE) {
+                min_y = min_y.min(v[1]);
+                min_z = min_z.min(v[2]);
+                max_z = max_z.max(v[2]);
+            }
+            assert!((min_y - floor_y).abs() < 0.015);
+            assert!(max_z - min_z > 0.08);
         }
-        assert!((min_y - floor_y).abs() < 0.015);
-        assert!(max_z - min_z > 0.08);
     }
 }

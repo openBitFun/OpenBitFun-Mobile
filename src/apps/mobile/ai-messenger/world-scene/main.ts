@@ -2520,6 +2520,7 @@ function initDiorama() {
         petting: stroking || bifangCtrl.hopTimer > 0,
         jumpLift: Math.max(0, bifangGroup.position.y - (bfFloorY + 0.703)),
         moving: bifangCtrl.speed > 0.05 || !!crossing,
+        working: snapshot.bifang.mood === "running" || life.action === "read" || life.action === "letter",
       });
     }
 

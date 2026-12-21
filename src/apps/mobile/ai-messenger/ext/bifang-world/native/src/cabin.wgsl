@@ -293,11 +293,11 @@ struct SkyPoint {
         let r2 = dot(lamp2, lamp2);
         let g2 = vec3f(1., .70, .40) * mix(.46, 2.40, night) * (1. - smoothstep(5., 15., r2));
         // Sample alpha neighborhood in non-uniform flow via explicit lod=0 to sculpt 2.5D silhouette rim
-        let eps = 1.8 / 1024.0;
-        let a_l = textureSampleLevel(albedo, tile, s.uv + vec2f(-eps, 0.), 0.).a;
-        let a_r = textureSampleLevel(albedo, tile, s.uv + vec2f(eps, 0.), 0.).a;
-        let a_u = textureSampleLevel(albedo, tile, s.uv + vec2f(0., -eps), 0.).a;
-        let a_d = textureSampleLevel(albedo, tile, s.uv + vec2f(0., eps), 0.).a;
+        let eps = vec2f(1.8) / vec2f(textureDimensions(albedo, 0));
+        let a_l = textureSampleLevel(albedo, tile, s.uv + vec2f(-eps.x, 0.), 0.).a;
+        let a_r = textureSampleLevel(albedo, tile, s.uv + vec2f(eps.x, 0.), 0.).a;
+        let a_u = textureSampleLevel(albedo, tile, s.uv + vec2f(0., -eps.y), 0.).a;
+        let a_d = textureSampleLevel(albedo, tile, s.uv + vec2f(0., eps.y), 0.).a;
         let edge_grad = vec2f(a_l - a_r, a_d - a_u);
         let contour = saturate(length(edge_grad) * 1.45) * smoothstep(0.18, 0.85, c.a);
         let edge_dir = normalize(edge_grad + vec2f(1e-4, 1e-4));

@@ -9,7 +9,7 @@ The four named provider NPC companions (`DeepSeek`, `GPT`, `Claude`, `Gemini`)
 and the unified `Bifang` chibi steward are bundled as original HD-2D / 2.5D
 chibi sprites:
 
-- Provider atlas (native wgpu): `native/src/sprites/chibi_atlas.png` (1024×1024 RGBA)
-- Provider atlas (WebGL scene): `world-scene/assets/chibi_atlas.webp` (1024×1024 RGBA)
-- Bifang steward (native wgpu): `native/src/sprites/bifang_chibi.png` (512×512 RGBA)
-- Bifang steward (WebGL scene): `world-scene/assets/bifang_chibi.webp` (512×512 RGBA)
+- Provider 4×4 animated sheet (native wgpu): `native/src/sprites/chibi_atlas.png` (2048×2048 RGBA)
+- Provider 4×4 animated sheet (WebGL scene): `world-scene/assets/chibi_atlas.webp` (1024×1024 RGBA)
+- Bifang 2×2 animated sheet (native wgpu): `native/src/sprites/bifang_chibi.png` (1024×1024 RGBA)
+- Bifang 2×2 animated sheet (WebGL scene): `world-scene/assets/bifang_chibi.webp` (768×768 RGBA)
