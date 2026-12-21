@@ -22,6 +22,7 @@ export type WorldAgentActivity =
 
 export type WorldAgentRoom = "cabin" | "studio" | "garden";
 export type WorldAgentSource = "agent" | "remote_session";
+export type WorldAgentCharacter = "deepseek" | "gpt" | "claude" | "gemini" | "generic";
 
 export interface WorldAgentNpc {
   id: string;
@@ -31,6 +32,8 @@ export interface WorldAgentNpc {
   name: string;
   role: string;
   avatar: "bifang" | "plush";
+  /** Stable provider identity used by the native wgpu silhouette renderer. */
+  character?: WorldAgentCharacter;
   room: WorldAgentRoom;
   position: { x: number; y: number };
   activity: WorldAgentActivity;
@@ -92,6 +95,15 @@ function hash(value: string): number {
   let result = 0;
   for (let index = 0; index < value.length; index++) result = (result * 31 + value.charCodeAt(index)) >>> 0;
   return result;
+}
+
+function characterFor(id: string, name: string, role: string): WorldAgentCharacter {
+  const key = `${id} ${name} ${role}`.toLowerCase();
+  if (/(deepseek|鲸|小鲸)/.test(key)) return "deepseek";
+  if (/(claude|克劳德|大小姐)/.test(key)) return "claude";
+  if (/(gemini|双子|星娘)/.test(key)) return "gemini";
+  if (/(chatgpt|openai|\bgpt\b|龙娘)/.test(key)) return "gpt";
+  return "generic";
 }
 
 function taskSignals(state: State, agentId: string, now: number): AgentSignals {
@@ -202,6 +214,7 @@ function npcForAgent(state: State, agent: Agent, now: number, index: number): Wo
     name: agent.name,
     role: agent.role,
     avatar: agent.isPrimary ? "bifang" : "plush",
+    character: characterFor(agent.id, agent.name, agent.role),
     room,
     position: positionFor(agent.id, room),
     activity,
@@ -229,6 +242,7 @@ function npcForSession(state: State, session: RemoteSession, now: number, index:
     name: session.title,
     role: `${session.workspaceName} · ${session.headline}`,
     avatar: "plush",
+    character: characterFor(session.id, session.title, session.headline),
     room,
     position: positionFor(`session:${session.id}`, room),
     activity,

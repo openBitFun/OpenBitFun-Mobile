@@ -1,3 +1,5 @@
 .nsh/
 native/target/
-native/src/baked/
+native/src/baked/*
+!native/src/baked/npc/
+!native/src/baked/npc/*.bin

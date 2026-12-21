@@ -4,6 +4,7 @@ mod groom;
 mod hit;
 mod life;
 mod motion;
+mod npc_models;
 mod render;
 mod room;
 mod travel;

@@ -9,6 +9,21 @@
 use crate::travel::Place;
 use serde::Deserialize;
 
+/// Provider identity is kept on the wire when available. Older snapshots can
+/// omit it and the renderer will infer it from the agent's stable id/name.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Character {
+    Deepseek,
+    Gpt,
+    Claude,
+    Gemini,
+    #[default]
+    Generic,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Activity {
@@ -89,6 +104,7 @@ pub(crate) struct AgentNpc {
     pub name: String,
     pub role: String,
     pub avatar: String,
+    pub character: Option<Character>,
     #[serde(deserialize_with = "place_or_default")]
     pub room: Place,
     pub position: NormalizedPosition,
@@ -139,6 +155,7 @@ mod tests {
             "name": "移动端构建",
             "role": "OpenBitFun · 编译中",
             "avatar": "plush",
+            "character": "claude",
             "room": "studio",
             "position": { "x": 0.5, "y": 0.62 },
             "activity": "working",
@@ -156,6 +173,7 @@ mod tests {
         assert_eq!(agent.activity, Activity::Working);
         assert_eq!(agent.position, NormalizedPosition { x: 0.5, y: 0.62 });
         assert_eq!(agent.session_id.as_deref(), Some("mac-build"));
+        assert_eq!(agent.character, Some(Character::Claude));
 
         let encounter: Encounter = serde_json::from_value(serde_json::json!({
             "id": "delegation:proposal-1",

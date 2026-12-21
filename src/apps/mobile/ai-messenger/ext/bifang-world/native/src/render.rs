@@ -1,4 +1,4 @@
-use crate::agents::{Activity, AgentNpc, Encounter};
+use crate::agents::{Activity, AgentNpc, Character, Encounter};
 use crate::room::{Room, Scene};
 use crate::{groom, motion::Motion};
 use glam::{Vec3, vec3};
@@ -173,11 +173,41 @@ fn npc_hash(id: &str) -> f32 {
     (hash as f32 / u32::MAX as f32).fract()
 }
 
+fn npc_character(agent: &AgentNpc) -> Character {
+    if let Some(character) = agent.character {
+        if !matches!(character, Character::Unknown) {
+            return character;
+        }
+    }
+    let key = format!("{} {} {}", agent.id, agent.name, agent.role).to_lowercase();
+    if key.contains("deepseek") || key.contains("鲸") || key.contains("小鲸") {
+        Character::Deepseek
+    } else if key.contains("claude") || key.contains("大小姐") || key.contains("克劳德") {
+        Character::Claude
+    } else if key.contains("gemini") || key.contains("星娘") || key.contains("双子") {
+        Character::Gemini
+    } else if key.contains("gpt")
+        || key.contains("chatgpt")
+        || key.contains("openai")
+        || key.contains("龙娘")
+    {
+        Character::Gpt
+    } else {
+        Character::Generic
+    }
+}
+
 fn npc_colors(agent: &AgentNpc) -> ([f32; 4], [f32; 4]) {
-    // Agent placeholders deliberately share Bifang's project silhouette until
-    // provider-specific characters are approved. Activity remains encoded by
-    // the status color and motion, never by a different species.
-    let body = [0.18, 0.55, 0.52, 1.];
+    // These palettes are deliberately compact and high-contrast. The native
+    // renderer uses the same low-overhead procedural path as Bifang, while the
+    // silhouette accents below identify each provider at phone scale.
+    let body = match npc_character(agent) {
+        Character::Deepseek => [0.10, 0.48, 0.68, 1.],
+        Character::Gpt => [0.77, 0.23, 0.25, 1.],
+        Character::Claude => [0.43, 0.34, 0.62, 1.],
+        Character::Gemini => [0.20, 0.36, 0.78, 1.],
+        Character::Generic | Character::Unknown => [0.18, 0.55, 0.52, 1.],
+    };
     let status = match agent.activity {
         Activity::Working => [0.16, 0.56, 1., 0.9],
         Activity::AwaitingApproval => [1., 0.58, 0.12, 0.96],
@@ -190,6 +220,40 @@ fn npc_colors(agent: &AgentNpc) -> ([f32; 4], [f32; 4]) {
         _ => [0.38, 0.78, 0.70, 0.72],
     };
     (body, status)
+}
+
+fn append_baked_model(
+    out: &mut Vec<f32>,
+    model: &crate::npc_models::Model,
+    origin: Vec3,
+    phase: f32,
+    time: f32,
+    moving: bool,
+    color: [f32; 4],
+) {
+    out.reserve(model.vertices * 12);
+    // The source GLBs are authored at a larger tabletop scale. Keep the
+    // mobile NPCs readable beside Bifang and leave room for several agents in
+    // the portrait cabin composition.
+    let scale = 0.42;
+    let breath = 1. + (time * 2.1 + phase).sin() * 0.018;
+    let bob = if moving {
+        (time * 3.0 + phase).sin() * 0.014
+    } else {
+        0.
+    };
+    for chunk in model.bytes.chunks_exact(48) {
+        let f = |offset: usize| f32::from_le_bytes(chunk[offset..offset + 4].try_into().unwrap());
+        let local = vec3(f(0), f(4), f(8));
+        let normal = vec3(f(16), f(20), f(24));
+        // glTF assets use -Z as the face direction. The native NPC pass uses
+        // +Z for its face plane, so turn the baked mesh once at import time.
+        let p = vec3(-local.x, local.y * 1.75 + bob, -local.z) * (scale * breath) + origin;
+        let n = vec3(-normal.x, normal.y, -normal.z).normalize_or_zero();
+        out.extend_from_slice(&[
+            p.x, p.y, p.z, 0., n.x, n.y, n.z, 0., color[0], color[1], color[2], 1.,
+        ]);
+    }
 }
 
 impl Renderer {
@@ -663,6 +727,58 @@ impl Renderer {
                 0.0
             };
             let body_center = *center + vec3(0., bob, 0.);
+            let character = npc_character(agent);
+            let moving = matches!(
+                agent.activity,
+                Activity::Walking | Activity::Working | Activity::Delegating | Activity::Talking
+            );
+            if let Some(model) = crate::npc_models::for_character(character) {
+                // The baked mobile LOD keeps the original contour and
+                // vertex-colour artwork. Live state remains native geometry
+                // on the same wgpu stream as the status ring and progress.
+                append_baked_model(
+                    &mut vertices,
+                    model,
+                    *center + vec3(0., -0.20 + bob, 0.),
+                    phase,
+                    motion.time,
+                    moving,
+                    body,
+                );
+                npc_ring(
+                    &mut vertices,
+                    body_center + vec3(0., -0.19, 0.),
+                    0.27,
+                    status,
+                );
+                let progress = agent
+                    .progress
+                    .unwrap_or_else(|| {
+                        if matches!(agent.activity, Activity::Working | Activity::Delegating) {
+                            (motion.time * 0.32 + phase).sin() * 0.32 + 0.52
+                        } else {
+                            0.
+                        }
+                    })
+                    .clamp(0., 1.);
+                npc_rect(
+                    &mut vertices,
+                    body_center + vec3(0., 0.40, 0.17),
+                    0.29,
+                    0.018,
+                    [0.03, 0.07, 0.09, 0.75],
+                );
+                if progress > 0.01 {
+                    npc_rect(
+                        &mut vertices,
+                        body_center + vec3(-0.145 + 0.145 * progress, 0.40, 0.172),
+                        0.29 * progress,
+                        0.018,
+                        status,
+                    );
+                }
+                continue;
+            }
             npc_uv_sphere(
                 &mut vertices,
                 body_center,
@@ -679,9 +795,137 @@ impl Renderer {
                 7,
                 14,
             );
-            // Agent placeholders use Bifang's rounded silhouette. The primary
-            // companion and every temporary Agent NPC therefore share the same
-            // face language, while activity still drives status color and motion.
+            // Provider accents stay procedural so the native path can render
+            // them with the same wgpu buffers and animation clock as Bifang.
+            // They are intentionally broad shapes that remain readable on a
+            // phone without a texture atlas or a second material pipeline.
+            match character {
+                Character::Deepseek => {
+                    // Whale tail and side fins for the DeepSeek chibi.
+                    npc_triangle(
+                        &mut vertices,
+                        body_center + vec3(-0.03, -0.15, -0.12),
+                        body_center + vec3(-0.15, -0.08, -0.13),
+                        body_center + vec3(-0.13, -0.23, -0.13),
+                        [0.12, 0.66, 0.82, 1.],
+                    );
+                    npc_triangle(
+                        &mut vertices,
+                        body_center + vec3(0.03, -0.15, -0.12),
+                        body_center + vec3(0.15, -0.08, -0.13),
+                        body_center + vec3(0.13, -0.23, -0.13),
+                        [0.12, 0.66, 0.82, 1.],
+                    );
+                    npc_uv_sphere(
+                        &mut vertices,
+                        body_center + vec3(-0.17, 0.04, -0.01),
+                        vec3(0.04, 0.10, 0.05),
+                        [0.14, 0.60, 0.76, 1.],
+                        5,
+                        8,
+                    );
+                    npc_uv_sphere(
+                        &mut vertices,
+                        body_center + vec3(0.17, 0.04, -0.01),
+                        vec3(0.04, 0.10, 0.05),
+                        [0.14, 0.60, 0.76, 1.],
+                        5,
+                        8,
+                    );
+                }
+                Character::Gpt => {
+                    // Dragon horns and compact wings make GPT distinct while
+                    // preserving the rounded toy proportions.
+                    let horn = [0.96, 0.68, 0.25, 1.];
+                    npc_triangle(
+                        &mut vertices,
+                        body_center + vec3(-0.10, 0.31, 0.01),
+                        body_center + vec3(-0.02, 0.32, 0.01),
+                        body_center + vec3(-0.08, 0.49, 0.01),
+                        horn,
+                    );
+                    npc_triangle(
+                        &mut vertices,
+                        body_center + vec3(0.10, 0.31, 0.01),
+                        body_center + vec3(0.02, 0.32, 0.01),
+                        body_center + vec3(0.08, 0.49, 0.01),
+                        horn,
+                    );
+                    let wing = [0.94, 0.34, 0.30, 0.88];
+                    npc_triangle(
+                        &mut vertices,
+                        body_center + vec3(-0.12, 0.10, -0.10),
+                        body_center + vec3(-0.35, 0.18, -0.10),
+                        body_center + vec3(-0.28, -0.12, -0.10),
+                        wing,
+                    );
+                    npc_triangle(
+                        &mut vertices,
+                        body_center + vec3(0.12, 0.10, -0.10),
+                        body_center + vec3(0.35, 0.18, -0.10),
+                        body_center + vec3(0.28, -0.12, -0.10),
+                        wing,
+                    );
+                }
+                Character::Claude => {
+                    // A dark cape and collar give Claude the requested
+                    // "大小姐" silhouette without adding a cloth simulation.
+                    let cape = [0.22, 0.17, 0.36, 0.92];
+                    npc_triangle(
+                        &mut vertices,
+                        body_center + vec3(-0.14, 0.22, -0.11),
+                        body_center + vec3(-0.31, 0.05, -0.11),
+                        body_center + vec3(-0.23, -0.20, -0.11),
+                        cape,
+                    );
+                    npc_triangle(
+                        &mut vertices,
+                        body_center + vec3(0.14, 0.22, -0.11),
+                        body_center + vec3(0.31, 0.05, -0.11),
+                        body_center + vec3(0.23, -0.20, -0.11),
+                        cape,
+                    );
+                    npc_uv_sphere(
+                        &mut vertices,
+                        body_center + vec3(0., 0.14, 0.145),
+                        vec3(0.09, 0.022, 0.018),
+                        [0.93, 0.78, 0.98, 1.],
+                        4,
+                        8,
+                    );
+                }
+                Character::Gemini => {
+                    // Gemini uses star-like ear ornaments and a small crown
+                    // point to keep its identity clear in the same camera.
+                    let star = [0.45, 0.74, 1., 1.];
+                    for side in [-1., 1.] {
+                        npc_triangle(
+                            &mut vertices,
+                            body_center + vec3(side * 0.125, 0.28, 0.01),
+                            body_center + vec3(side * 0.22, 0.32, 0.01),
+                            body_center + vec3(side * 0.15, 0.39, 0.01),
+                            star,
+                        );
+                        npc_triangle(
+                            &mut vertices,
+                            body_center + vec3(side * 0.15, 0.31, 0.01),
+                            body_center + vec3(side * 0.13, 0.42, 0.01),
+                            body_center + vec3(side * 0.06, 0.34, 0.01),
+                            star,
+                        );
+                    }
+                    npc_triangle(
+                        &mut vertices,
+                        body_center + vec3(-0.045, 0.31, 0.01),
+                        body_center + vec3(0.045, 0.31, 0.01),
+                        body_center + vec3(0., 0.47, 0.01),
+                        [0.86, 0.90, 1., 0.92],
+                    );
+                }
+                Character::Generic | Character::Unknown => {}
+            }
+            // Rounded faces keep the family language shared with Bifang, while
+            // activity still drives status color and motion.
             // White eyes keep the native NPCs in the same visual family as
             // Bifang. A tiny pupil and cheek tint make the direction of the
             // gaze legible at phone scale. Sleeping characters narrow their

@@ -40,6 +40,21 @@ test("projects running, awaiting, delegating and offline agent NPC states", () =
   assert.equal(worldAgentActivityFor(state, "worker", now), "working");
 });
 
+test("maps provider identities for the native character silhouettes", () => {
+  const state = createCleanState();
+  state.agents.push(
+    { id: "deepseek", name: "小鲸鲸", role: "研究代理", description: "", capabilities: [], availability: "available" },
+    { id: "gpt", name: "GPT 龙娘", role: "构建代理", description: "", capabilities: [], availability: "busy" },
+    { id: "claude", name: "Claude 大小姐", role: "审阅代理", description: "", capabilities: [], availability: "available" },
+    { id: "gemini", name: "Gemini 星娘", role: "探索代理", description: "", capabilities: [], availability: "available" },
+  );
+  const npcs = projectWorldAgents(state, now);
+  assert.equal(npcs.find(item => item.id === "deepseek")?.character, "deepseek");
+  assert.equal(npcs.find(item => item.id === "gpt")?.character, "gpt");
+  assert.equal(npcs.find(item => item.id === "claude")?.character, "claude");
+  assert.equal(npcs.find(item => item.id === "gemini")?.character, "gemini");
+});
+
 test("keeps a busy Agent visibly working while task evidence is catching up", () => {
   const state = createCleanState();
   state.agents.push({ id: "busy-only", name: "小羽", role: "执行 Agent", description: "", capabilities: [], availability: "busy" });
