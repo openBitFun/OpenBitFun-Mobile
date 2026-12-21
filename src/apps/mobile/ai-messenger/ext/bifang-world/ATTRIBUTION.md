@@ -6,7 +6,10 @@ and `native/src/npc_mesh.rs` for the generic fallback), TypeScript/Three.js
 (`world-scene/`), and WGSL (`native/src/cabin.wgsl`).
 
 The four named provider NPC companions (`DeepSeek`, `GPT`, `Claude`, `Gemini`)
-are bundled as an original HD-2D 2×2 chibi sprite atlas:
+and the unified `Bifang` chibi steward are bundled as original HD-2D / 2.5D
+chibi sprites:
 
-- Native wgpu: `native/src/sprites/chibi_atlas.png` (1024×1024 RGBA)
-- WebGL scene: `world-scene/assets/chibi_atlas.webp` (1024×1024 RGBA)
+- Provider atlas (native wgpu): `native/src/sprites/chibi_atlas.png` (1024×1024 RGBA)
+- Provider atlas (WebGL scene): `world-scene/assets/chibi_atlas.webp` (1024×1024 RGBA)
+- Bifang steward (native wgpu): `native/src/sprites/bifang_chibi.png` (512×512 RGBA)
+- Bifang steward (WebGL scene): `world-scene/assets/bifang_chibi.webp` (512×512 RGBA)

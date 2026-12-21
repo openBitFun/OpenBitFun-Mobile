@@ -24,7 +24,7 @@ import { finishCabin, linen } from "./cabinLight.ts";
 import { drawWindow, furnishCabin, ginghamTexture, mirrorTexture, quiltGeometry } from "./cabin.ts";
 import { createBifangRig } from "./bifang.ts";
 import { createMorphologyAsset, type MorphologyVariant } from "./morphology.ts";
-import { createAgentNpcManager, type AgentNpcDefinition } from "./npc.ts";
+import { createAgentNpcManager, createBifangChibiVisual, type AgentNpcDefinition } from "./npc.ts";
 
 type MorphSceneId = "wind-platform" | "root-canopy" | "nest-cave" | "river-crossing" | "star-archipelago";
 
@@ -1602,6 +1602,10 @@ function initDiorama() {
   bifangVisual.rotation.x = -0.27;
   bifangGroup.position.set(0.62, 0.735, -1.52);
   scene.add(bifangGroup);
+  const bifangChibi = createBifangChibiVisual(camera);
+  bifangChibi.root.visible = true;
+  scene.add(bifangChibi.root);
+  interactiveMeshes.push(bifangChibi.hitBox);
 
   // Unified island companions. All four provider chibis inhabit the same
   // open island alongside Bifang when no live projection overrides them.
@@ -2500,9 +2504,24 @@ function initDiorama() {
       bifangGroup.position.z += 1.34 * drift;
       bifangGroup.position.y += 0.12 * drift;
     }
+    const exportingAssets = "lab" in window;
+    bifangVisual.visible = exportingAssets;
+    bifangChibi.root.visible = !exportingAssets;
+    for (const root of paws.roots) root.visible = exportingAssets;
+
+    const bfFloorY = cabin ? 0.032 + pose.floor : 0.032;
     bifangShadow.position.set(bifangGroup.position.x, cabin ? 0.055 + pose.floor : 0.032, bifangGroup.position.z + 0.04);
-    bifangShadow.scale.setScalar(size * (1.16 + 0.3 * (hoverY - rest)));
+    bifangShadow.scale.setScalar((bifangChibi.root.visible ? 0.65 : 1.0) * size * (1.16 + 0.3 * (hoverY - rest)));
     (bifangShadow.material as THREE.MeshBasicMaterial).opacity = Math.min(1, Math.max(0.28, 0.99 - (hoverY - rest - pose.floor)));
+
+    if (bifangChibi.root.visible) {
+      bifangChibi.update(dt, bifangGroup.position, bfFloorY, nowSec, {
+        sleeping: drowsiness > 0.5,
+        petting: stroking || bifangCtrl.hopTimer > 0,
+        jumpLift: Math.max(0, bifangGroup.position.y - (bfFloorY + 0.703)),
+        moving: bifangCtrl.speed > 0.05 || !!crossing,
+      });
+    }
 
     bifangRig.updateAnimation({
       dt, nowSec, camera, gesture, worldVelX: velX, worldVelZ: velZ,
@@ -2511,7 +2530,7 @@ function initDiorama() {
       close: closeupDebug, touch: stroking ? touchDir : null, scale: size, speaking: bubbleTimer > 0,
     });
 
-    paws.update(life.action, pose, bifangVisual, held);
+    if (bifangVisual.visible) paws.update(life.action, pose, bifangVisual, held);
     if (bubbleTimer > 0) {
       bubbleTimer -= dt;
       if (bubbleTimer <= 0) {

@@ -219,14 +219,10 @@ pub(crate) fn sprite_cell(character: Character) -> Option<(u32, u32)> {
     }
 }
 
-/// Emit a 4-column x 6-row (48-triangle, 144-vertex) curved 2.5D sculptural
-/// relief sprite anchored at `origin.y` with forward torso/head dome bulge,
-/// subtle hair/skirt edge flutter, head-nod pitch, natural 3D yaw, breathing
-/// squash-stretch, hop lift and horizontal flip.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn append_chibi_sprite(
+fn append_textured_chibi_sprite(
     out: &mut Vec<f32>,
-    character: Character,
+    uv_rect: [f32; 4], // [u_left, u_right, v_top, v_bot]
+    world_size: f32,
     origin: Vec3,
     camera_right: Vec3,
     camera_facing: Vec3,
@@ -235,18 +231,7 @@ pub(crate) fn append_chibi_sprite(
     tint: [f32; 4],
     pose: &NpcPose,
 ) {
-    let Some((col, row)) = sprite_cell(character) else {
-        return;
-    };
-    const ATLAS: f32 = 1024.0;
-    const CELL: f32 = 512.0;
-    let cell_x = col as f32 * CELL;
-    let cell_y = row as f32 * CELL;
-    let u_left = (cell_x + 8.0) / ATLAS;
-    let u_right = (cell_x + 504.0) / ATLAS;
-    let v_top = (cell_y + 4.0) / ATLAS;
-    let v_bot = (cell_y + 500.0) / ATLAS;
-
+    let [u_left, u_right, v_top, v_bot] = uv_rect;
     let (u0, u1) = if flip_x {
         (u_right, u_left)
     } else {
@@ -259,8 +244,8 @@ pub(crate) fn append_chibi_sprite(
     let char_right = (camera_right * cyaw + camera_facing * syaw).normalize();
     let char_facing = (-camera_right * syaw + camera_facing * cyaw).normalize();
 
-    let world_h = 1.04_f32;
-    let world_w = 1.04_f32;
+    let world_h = world_size;
+    let world_w = world_size;
     let tilt = 0.14_f32; // subtle backward tilt for isometric clarity
     let (st, ct) = tilt.sin_cos();
     let up = (Vec3::Y * ct - char_facing * st).normalize();
@@ -314,37 +299,24 @@ pub(crate) fn append_chibi_sprite(
     }
 }
 
-/// Emit a sun-aligned alpha-cutout shadow-caster quad offset slightly away from
-/// the sun so the character casts a crisp silhouette shadow onto the floor/rug
-/// without self-shadowing her own face or white gown.
-pub(crate) fn append_chibi_shadow_caster(
+fn append_textured_shadow_caster(
     out: &mut Vec<f32>,
-    character: Character,
+    uv_rect: [f32; 4], // [u_left, u_right, v_top, v_bot]
+    world_size: f32,
     origin: Vec3,
     flip_x: bool,
     bob: f32,
 ) {
-    let Some((col, row)) = sprite_cell(character) else {
-        return;
-    };
-    const ATLAS: f32 = 1024.0;
-    const CELL: f32 = 512.0;
-    let cell_x = col as f32 * CELL;
-    let cell_y = row as f32 * CELL;
-    let u_left = (cell_x + 8.0) / ATLAS;
-    let u_right = (cell_x + 504.0) / ATLAS;
-    let v_top = (cell_y + 4.0) / ATLAS;
-    let v_bot = (cell_y + 500.0) / ATLAS;
+    let [u_left, u_right, v_top, v_bot] = uv_rect;
     let (u0, u1) = if flip_x {
         (u_right, u_left)
     } else {
         (u_left, u_right)
     };
-
     let sun_facing = vec3(6.5, 0.0, -0.65).normalize();
     let sun_right = vec3(0.65, 0.0, 6.5).normalize();
-    let half_w = 0.52_f32;
-    let h = 1.04_f32;
+    let half_w = world_size * 0.5;
+    let h = world_size;
     let base = origin - sun_facing * 0.11 + vec3(0.0, bob, 0.0);
     let bl = base - sun_right * half_w;
     let br = base + sun_right * half_w;
@@ -357,6 +329,98 @@ pub(crate) fn append_chibi_shadow_caster(
     push_uv(out, bl, sun_facing, [u0, v_bot], white);
     push_uv(out, tr, sun_facing, [u1, v_top], white);
     push_uv(out, tl, sun_facing, [u0, v_top], white);
+}
+
+fn atlas_cell_uv(col: u32, row: u32) -> [f32; 4] {
+    const ATLAS: f32 = 1024.0;
+    const CELL: f32 = 512.0;
+    let cx = col as f32 * CELL;
+    let cy = row as f32 * CELL;
+    [(cx + 8.0) / ATLAS, (cx + 504.0) / ATLAS, (cy + 4.0) / ATLAS, (cy + 500.0) / ATLAS]
+}
+
+const BIFANG_UV: [f32; 4] = [8.0 / 512.0, 504.0 / 512.0, 4.0 / 512.0, 500.0 / 512.0];
+
+/// Emit a 4-column x 6-row (48-triangle, 144-vertex) curved 2.5D sculptural
+/// relief sprite for one of the 4 provider chibis from the 2x2 atlas.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_chibi_sprite(
+    out: &mut Vec<f32>,
+    character: Character,
+    origin: Vec3,
+    camera_right: Vec3,
+    camera_facing: Vec3,
+    yaw_offset: f32,
+    flip_x: bool,
+    tint: [f32; 4],
+    pose: &NpcPose,
+) {
+    let Some((col, row)) = sprite_cell(character) else {
+        return;
+    };
+    append_textured_chibi_sprite(
+        out,
+        atlas_cell_uv(col, row),
+        1.04,
+        origin,
+        camera_right,
+        camera_facing,
+        yaw_offset,
+        flip_x,
+        tint,
+        pose,
+    );
+}
+
+/// Emit a sun-aligned alpha-cutout shadow-caster quad for a provider chibi.
+pub(crate) fn append_chibi_shadow_caster(
+    out: &mut Vec<f32>,
+    character: Character,
+    origin: Vec3,
+    flip_x: bool,
+    bob: f32,
+) {
+    let Some((col, row)) = sprite_cell(character) else {
+        return;
+    };
+    append_textured_shadow_caster(out, atlas_cell_uv(col, row), 1.04, origin, flip_x, bob);
+}
+
+/// Emit the 2.5D sculptural chibi steward sprite for Bifang (slightly taller
+/// captain scale `1.12` to stand naturally alongside the 4 provider chibis).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_bifang_sprite(
+    out: &mut Vec<f32>,
+    origin: Vec3,
+    camera_right: Vec3,
+    camera_facing: Vec3,
+    yaw_offset: f32,
+    flip_x: bool,
+    tint: [f32; 4],
+    pose: &NpcPose,
+) {
+    append_textured_chibi_sprite(
+        out,
+        BIFANG_UV,
+        1.12,
+        origin,
+        camera_right,
+        camera_facing,
+        yaw_offset,
+        flip_x,
+        tint,
+        pose,
+    );
+}
+
+/// Emit the sun-aligned alpha-cutout shadow-caster quad for Bifang.
+pub(crate) fn append_bifang_shadow_caster(
+    out: &mut Vec<f32>,
+    origin: Vec3,
+    flip_x: bool,
+    bob: f32,
+) {
+    append_textured_shadow_caster(out, BIFANG_UV, 1.12, origin, flip_x, bob);
 }
 
 fn push_tri(out: &mut Vec<f32>, a: (Vec3, Vec3), b: (Vec3, Vec3), c: (Vec3, Vec3), color: [f32; 4]) {
@@ -1867,5 +1931,51 @@ mod tests {
                 assert!(g_excess < 40, "corner ({cx},{cy}) has green bleed: {p:?}");
             }
         }
+    }
+
+    #[test]
+    fn bundled_bifang_sprite_is_valid_clean_512_teal_rgba() {
+        let bytes = include_bytes!("sprites/bifang_chibi.png");
+        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .expect("decode bifang_chibi.png")
+            .into_rgba8();
+        assert_eq!(img.dimensions(), (512, 512));
+        let mut teal = 0usize;
+        for p in img.pixels() {
+            if p[3] > 200 && p[1] > p[0].saturating_add(18) && p[2] > p[0] {
+                teal += 1;
+            }
+        }
+        assert!(teal > 10_000, "expected >10000 teal pixels in bifang_chibi.png, got {teal}");
+        for (cx, cy) in [(0u32, 0u32), (511, 0), (0, 511), (511, 511)] {
+            let p = img.get_pixel(cx, cy);
+            assert_eq!(p[3], 0, "corner ({cx},{cy}) should be transparent");
+            let m_excess = i16::from(p[0].min(p[2])) - i16::from(p[1]);
+            assert!(m_excess < 40, "corner ({cx},{cy}) has magenta bleed: {p:?}");
+        }
+        let floor_y = 0.032;
+        let mut out = Vec::new();
+        append_bifang_sprite(
+            &mut out,
+            vec3(0.0, floor_y, 0.0),
+            vec3(1.0, 0.0, 0.0),
+            vec3(0.0, 0.0, 1.0),
+            0.0,
+            false,
+            [1.0; 4],
+            &idle_pose(),
+        );
+        assert_eq!(out.len(), 144 * NPC_STRIDE);
+        assert!(out.iter().all(|v| v.is_finite()));
+        let mut min_y = f32::MAX;
+        let mut max_z = f32::MIN;
+        let mut min_z = f32::MAX;
+        for v in out.chunks_exact(NPC_STRIDE) {
+            min_y = min_y.min(v[1]);
+            min_z = min_z.min(v[2]);
+            max_z = max_z.max(v[2]);
+        }
+        assert!((min_y - floor_y).abs() < 0.015);
+        assert!(max_z - min_z > 0.08);
     }
 }

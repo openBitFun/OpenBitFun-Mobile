@@ -14,6 +14,7 @@ const POINT: u64 = 48;
 pub(super) const GEOMETRY: &[u8] = include_bytes!("baked/scene.bin");
 const TEXTURES: &[&[u8]] = include!("baked/textures.rs");
 const CHIBI_ATLAS: &[u8] = include_bytes!("sprites/chibi_atlas.png");
+const BIFANG_CHIBI: &[u8] = include_bytes!("sprites/bifang_chibi.png");
 
 // Unified island floor slots arranged on clear sightlines away from Bifang
 // (0.62, -1.52), the tea table (-0.35, -0.25), and the cartridge console.
@@ -22,7 +23,7 @@ const CABIN_SLOTS: &[(f32, f32)] = &[
     (-0.22, -1.28),
     (0.05, 0.72),
     (-1.05, 0.22),
-    (0.95, -0.58),
+    (1.12, -0.05),
 ];
 const STUDIO_SLOTS: &[(f32, f32)] = &[
     (1.92, -0.58),
@@ -73,11 +74,15 @@ pub(crate) struct Renderer {
     npc_overlay_modes: gpu::Buffer,
     npc_sprite_material: gpu::BindGroup,
     npc_shadow_material: gpu::BindGroup,
+    bifang_sprite_material: gpu::BindGroup,
+    bifang_shadow_material: gpu::BindGroup,
+    sprite_batches: Vec<(bool, std::ops::Range<u32>)>,
     npc_capacity: usize,
     npc_solid_count: u32,
     npc_ground_end: u32,
     npc_sprite_end: u32,
     npc_top_end: u32,
+    npc_shadow_end: u32,
     npc_total_count: u32,
     npc_centers: Vec<Vec3>,
     npc_ids: Vec<String>,
@@ -609,6 +614,68 @@ impl Renderer {
                 },
             ],
         });
+        let bifang_img = image::load_from_memory_with_format(BIFANG_CHIBI, image::ImageFormat::Png)
+            .expect("bifang chibi PNG")
+            .into_rgba8();
+        let (bf_w, bf_h) = bifang_img.dimensions();
+        let (bf_pixels, bf_levels) = build_alpha_weighted_mips(&bifang_img);
+        let bifang_view = device
+            .create_texture_with_data(
+                frame.queue(),
+                &gpu::TextureDescriptor {
+                    label: Some("hd2d bifang chibi"),
+                    size: gpu::Extent3d {
+                        width: bf_w,
+                        height: bf_h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: bf_levels,
+                    sample_count: 1,
+                    dimension: gpu::TextureDimension::D2,
+                    format: gpu::TextureFormat::Rgba8UnormSrgb,
+                    usage: gpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                gpu::util::TextureDataOrder::LayerMajor,
+                &bf_pixels,
+            )
+            .create_view(&Default::default());
+        let bifang_sprite_material = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("hd2d bifang sprite material"),
+            layout: &material_layout,
+            entries: &[
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: gpu::BindingResource::TextureView(&bifang_view),
+                },
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gpu::BindingResource::Sampler(&clamp_sampler),
+                },
+                gpu::BindGroupEntry {
+                    binding: 2,
+                    resource: gpu::BindingResource::TextureView(&shadow),
+                },
+                gpu::BindGroupEntry {
+                    binding: 3,
+                    resource: gpu::BindingResource::Sampler(&soft),
+                },
+            ],
+        });
+        let bifang_shadow_material = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("hd2d bifang shadow material"),
+            layout: &shadow_sprite_layout,
+            entries: &[
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: gpu::BindingResource::TextureView(&bifang_view),
+                },
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gpu::BindingResource::Sampler(&clamp_sampler),
+                },
+            ],
+        });
         let caster_sprite = {
             let cs_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("caster_sprite"),
@@ -706,11 +773,15 @@ impl Renderer {
             npc_overlay_modes,
             npc_sprite_material,
             npc_shadow_material,
+            bifang_sprite_material,
+            bifang_shadow_material,
+            sprite_batches: Vec::new(),
             npc_capacity,
             npc_solid_count: 0,
             npc_ground_end: 0,
             npc_sprite_end: 0,
             npc_top_end: 0,
+            npc_shadow_end: 0,
             npc_total_count: 0,
             npc_centers: Vec::new(),
             npc_ids: Vec::new(),
@@ -733,6 +804,12 @@ impl Renderer {
         for (i, item) in self.scene.draws.iter().enumerate() {
             // Skip the opaque water bed under the translucent animated surface.
             if item.zone == "water" && item.mode == 30 && !item.alpha {
+                continue;
+            }
+            // Route B: Bifang is rendered as a unified 2.5D chibi steward sprite;
+            // hide the legacy 3D fur-ball body, face, contact shadow, and paws
+            // while keeping room furniture and held props (modes 11..=15).
+            if matches!(item.mode, 4 | 5 | 6 | 7 | 8 | 16 | 17..=21) {
                 continue;
             }
             if (17..=20).contains(&item.mode) && !paws[((item.mode - 17) / 2) as usize] {
@@ -779,12 +856,15 @@ impl Renderer {
         motion: &Motion,
         agents: &[AgentNpc],
         encounters: &[Encounter],
+        bifang_pos: Vec3,
+        bifang_floor_y: f32,
     ) {
         let mut solid = Vec::<f32>::new();
-        let mut ground = Vec::<f32>::with_capacity(agents.len() * 240 * NPC_STRIDE);
+        let mut ground = Vec::<f32>::with_capacity((agents.len() + 1) * 240 * NPC_STRIDE);
         let mut top = Vec::<f32>::with_capacity(agents.len() * 120 * NPC_STRIDE);
         struct SpriteDraw {
             depth_key: f32,
+            is_bifang: bool,
             character: Character,
             origin: Vec3,
             yaw_offset: f32,
@@ -792,10 +872,11 @@ impl Renderer {
             tint: [f32; 4],
             pose: NpcPose,
         }
-        let mut sprite_draws = Vec::<SpriteDraw>::with_capacity(agents.len());
+        let mut sprite_draws = Vec::<SpriteDraw>::with_capacity(agents.len() + 1);
         let mut placed: Vec<(f32, f32)> = Vec::new();
         let mut centers = std::collections::HashMap::<&str, Vec3>::new();
-        centers.insert("bifang", motion.travel.pet());
+        let bifang_origin = vec3(bifang_pos.x, bifang_floor_y, bifang_pos.z);
+        centers.insert("bifang", bifang_origin);
 
         self.npc_centers.clear();
         self.npc_ids.clear();
@@ -804,6 +885,62 @@ impl Renderer {
         let camera_right = vec3(az.cos(), 0., -az.sin()).normalize();
         let camera_facing = vec3(az.sin(), 0., az.cos()).normalize();
         let plaza_center = vec3(0.0, 0.0, 0.15);
+
+        // Emit Bifang Chibi Steward in the same 2.5D depth-sorted pass as the 4 agents.
+        let bf_sleeping = motion.rest > 0.5 || motion.sleeping;
+        let bf_jump = (bifang_pos.y - (bifang_floor_y + 0.703)).clamp(0.0, 0.48);
+        let bf_idle_bob = if bf_sleeping {
+            -0.012
+        } else {
+            (motion.time * 2.1).sin() * 0.010
+        };
+        let bf_tilt = if motion.stroking || motion.pet > 0.0 {
+            (motion.time * 9.0).sin() * 0.075
+        } else if motion.life.action.is_some() {
+            (motion.time * 2.2).sin() * 0.05
+        } else {
+            (motion.time * 1.35).sin() * 0.032
+        };
+        let bf_pose = NpcPose {
+            bob: bf_jump + bf_idle_bob,
+            arm_swing: if bf_sleeping { 0.0 } else { (motion.time * 1.7).sin() * 0.12 },
+            head_tilt: bf_tilt,
+            head_nod: if motion.mood == crate::motion::Mood::Working {
+                (motion.time * 3.0).sin() * 0.055
+            } else {
+                0.0
+            },
+            blink: 0.0,
+            happy_eyes: motion.pet > 0.0 || motion.mood == crate::motion::Mood::Done,
+            sleeping: bf_sleeping,
+            time: motion.time,
+            phase: 0.35,
+        };
+        let bf_tint = if bf_sleeping {
+            [0.86, 0.88, 0.96, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        };
+        let bf_yaw = ((plaza_center - bifang_origin).dot(camera_right) * 0.06).clamp(-0.14, 0.14)
+            + (motion.time * 0.75).sin() * 0.04;
+        npc_mesh::append_chibi_ground_overlay(
+            &mut ground,
+            bifang_origin,
+            [0.22, 0.64, 0.54, 0.0],
+            Activity::Idle,
+            motion.time,
+            0.35,
+        );
+        sprite_draws.push(SpriteDraw {
+            depth_key: bifang_origin.dot(-camera_facing),
+            is_bifang: true,
+            character: Character::Generic,
+            origin: bifang_origin,
+            yaw_offset: bf_yaw,
+            flip_x: false,
+            tint: bf_tint,
+            pose: bf_pose,
+        });
 
         for agent in agents
             .iter()
@@ -913,6 +1050,7 @@ impl Renderer {
                 };
                 sprite_draws.push(SpriteDraw {
                     depth_key: origin.dot(-camera_facing),
+                    is_bifang: false,
                     character,
                     origin,
                     yaw_offset,
@@ -951,26 +1089,60 @@ impl Renderer {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         let mut sprites = Vec::<f32>::with_capacity(sprite_draws.len() * 144 * NPC_STRIDE);
-        let mut casters = Vec::<f32>::with_capacity(sprite_draws.len() * 6 * NPC_STRIDE);
+        let mut npc_casters = Vec::<f32>::with_capacity(sprite_draws.len() * 6 * NPC_STRIDE);
+        let mut bf_casters = Vec::<f32>::with_capacity(6 * NPC_STRIDE);
+        self.sprite_batches.clear();
+        let mut cursor = 0u32;
         for item in sprite_draws {
-            npc_mesh::append_chibi_sprite(
-                &mut sprites,
-                item.character,
-                item.origin,
-                camera_right,
-                camera_facing,
-                item.yaw_offset,
-                item.flip_x,
-                item.tint,
-                &item.pose,
-            );
-            npc_mesh::append_chibi_shadow_caster(
-                &mut casters,
-                item.character,
-                item.origin,
-                item.flip_x,
-                item.pose.bob,
-            );
+            let start = cursor;
+            if item.is_bifang {
+                npc_mesh::append_bifang_sprite(
+                    &mut sprites,
+                    item.origin,
+                    camera_right,
+                    camera_facing,
+                    item.yaw_offset,
+                    item.flip_x,
+                    item.tint,
+                    &item.pose,
+                );
+                npc_mesh::append_bifang_shadow_caster(
+                    &mut bf_casters,
+                    item.origin,
+                    item.flip_x,
+                    item.pose.bob,
+                );
+            } else {
+                npc_mesh::append_chibi_sprite(
+                    &mut sprites,
+                    item.character,
+                    item.origin,
+                    camera_right,
+                    camera_facing,
+                    item.yaw_offset,
+                    item.flip_x,
+                    item.tint,
+                    &item.pose,
+                );
+                npc_mesh::append_chibi_shadow_caster(
+                    &mut npc_casters,
+                    item.character,
+                    item.origin,
+                    item.flip_x,
+                    item.pose.bob,
+                );
+            }
+            let end = (sprites.len() / NPC_STRIDE) as u32;
+            if let Some((last_bf, last_range)) = self.sprite_batches.last_mut() {
+                if *last_bf == item.is_bifang {
+                    last_range.end = end;
+                } else {
+                    self.sprite_batches.push((item.is_bifang, start..end));
+                }
+            } else {
+                self.sprite_batches.push((item.is_bifang, start..end));
+            }
+            cursor = end;
         }
 
         // Elevated curved dotted ribbons connecting communicating agents.
@@ -999,7 +1171,9 @@ impl Renderer {
         let sprite_end = solid.len() / NPC_STRIDE;
         solid.extend_from_slice(&top);
         let top_end = solid.len() / NPC_STRIDE;
-        solid.extend_from_slice(&casters);
+        solid.extend_from_slice(&npc_casters);
+        let npc_shadow_end = solid.len() / NPC_STRIDE;
+        solid.extend_from_slice(&bf_casters);
         let total_count = solid.len() / NPC_STRIDE;
         if total_count > self.npc_capacity {
             let next_cap = total_count.next_power_of_two();
@@ -1020,6 +1194,7 @@ impl Renderer {
         self.npc_ground_end = ground_end as u32;
         self.npc_sprite_end = sprite_end as u32;
         self.npc_top_end = top_end as u32;
+        self.npc_shadow_end = npc_shadow_end as u32;
         self.npc_total_count = total_count as u32;
     }
 
@@ -1095,7 +1270,9 @@ impl Renderer {
             data[27] = [1., 0.72, 0.27, 1.];
         }
         let camera = glam::Mat4::from_cols_array_2d(data[..4].try_into().unwrap());
-        self.update_npcs(frame, motion, agents, encounters);
+        let bifang_pos = glam::Vec3::from_slice(&data[11]);
+        let bifang_floor_y = data[26][1];
+        self.update_npcs(frame, motion, agents, encounters, bifang_pos, bifang_floor_y);
         let mut marker_rows = Vec::with_capacity(self.npc_centers.len());
         for (index, center) in self.npc_centers.iter().enumerate() {
             let Some(id) = self.npc_ids.get(index) else {
@@ -1173,10 +1350,16 @@ impl Renderer {
             if self.npc_total_count > self.npc_top_end {
                 pass.set_pipeline(&self.caster_sprite);
                 pass.set_bind_group(0, &self.uniforms, &[]);
-                pass.set_bind_group(1, &self.npc_shadow_material, &[]);
                 pass.set_vertex_buffer(0, self.npc_geometry.slice(..));
                 pass.set_vertex_buffer(1, self.npc_sprite_modes.slice(..));
-                pass.draw(self.npc_top_end..self.npc_total_count, 0..1);
+                if self.npc_shadow_end > self.npc_top_end {
+                    pass.set_bind_group(1, &self.npc_shadow_material, &[]);
+                    pass.draw(self.npc_top_end..self.npc_shadow_end, 0..1);
+                }
+                if self.npc_total_count > self.npc_shadow_end {
+                    pass.set_bind_group(1, &self.bifang_shadow_material, &[]);
+                    pass.draw(self.npc_shadow_end..self.npc_total_count, 0..1);
+                }
             }
         }
         let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -1202,13 +1385,8 @@ impl Renderer {
             pass.set_bind_group(1, &self.materials[0], &[]);
             pass.draw(0..self.npc_solid_count, 0..1);
         }
-        if !motion.smooth {
-            pass.set_pipeline(&self.strands);
-            pass.set_bind_group(1, &self.materials[0], &[]);
-            pass.set_vertex_buffer(0, self.groom.slice(..));
-            let count = 9400 + (22600. * motion.zoom) as u32;
-            pass.draw(0..7, 0..count.min(self.groom_count));
-        }
+        // Route B: legacy 3D fur strands are replaced by the unified 2.5D Bifang chibi sprite.
+        let _ = (&self.strands, &self.groom, self.groom_count);
         // Draw at far depth so opaque room fragments occlude the sky.
         pass.set_pipeline(&self.backdrop);
         pass.draw(0..3, 0..1);
@@ -1221,10 +1399,17 @@ impl Renderer {
                 pass.set_bind_group(1, &self.materials[0], &[]);
                 pass.draw(self.npc_solid_count..self.npc_ground_end, 0..1);
             }
-            if self.npc_sprite_end > self.npc_ground_end {
+            if !self.sprite_batches.is_empty() {
                 pass.set_vertex_buffer(1, self.npc_sprite_modes.slice(..));
-                pass.set_bind_group(1, &self.npc_sprite_material, &[]);
-                pass.draw(self.npc_ground_end..self.npc_sprite_end, 0..1);
+                for &(is_bifang, ref range) in &self.sprite_batches {
+                    let mat = if is_bifang {
+                        &self.bifang_sprite_material
+                    } else {
+                        &self.npc_sprite_material
+                    };
+                    pass.set_bind_group(1, mat, &[]);
+                    pass.draw(self.npc_ground_end + range.start..self.npc_ground_end + range.end, 0..1);
+                }
             }
             if self.npc_top_end > self.npc_sprite_end {
                 pass.set_vertex_buffer(1, self.npc_overlay_modes.slice(..));

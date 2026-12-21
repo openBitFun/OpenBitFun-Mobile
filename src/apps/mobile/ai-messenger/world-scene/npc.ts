@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { RoomId } from "../domain/world.ts";
 import type { WorldAgentCharacter, WorldAgentEncounter } from "../domain/worldAgents.ts";
 import chibiAtlasUrl from "./assets/chibi_atlas.webp";
+import bifangChibiUrl from "./assets/bifang_chibi.webp";
 
 export type AgentNpcActivity =
   | "idle"
@@ -839,4 +840,120 @@ export class AgentNpcManager {
 
 export function createAgentNpcManager(options: AgentNpcManagerOptions) {
   return new AgentNpcManager(options);
+}
+
+export interface BifangChibiVisual {
+  root: THREE.Group;
+  hitBox: THREE.Mesh;
+  update: (
+    dt: number,
+    pos: THREE.Vector3,
+    floorY: number,
+    nowSec: number,
+    opts: { sleeping: boolean; petting: boolean; jumpLift: number; moving: boolean },
+  ) => void;
+}
+
+export function createBifangChibiVisual(camera: THREE.Camera): BifangChibiVisual {
+  const root = new THREE.Group();
+  root.name = "bifang-chibi-steward";
+  const body = new THREE.Group();
+  root.add(body);
+
+  const size = 1.12;
+  const geom = new THREE.PlaneGeometry(size, size, 4, 6);
+  geom.translate(0, size * 0.5, 0);
+
+  const posAttr = geom.attributes.position as THREE.BufferAttribute;
+  const uv = geom.attributes.uv as THREE.BufferAttribute;
+  const uMin = 8 / 512;
+  const uMax = 504 / 512;
+  const vTop = 1 - 4 / 512;
+  const vBot = 1 - 500 / 512;
+  for (let i = 0; i < uv.count; i++) {
+    const fx = uv.getX(i);
+    const h = uv.getY(i);
+    const bulge = Math.sin(fx * Math.PI) * Math.sin(Math.pow(h, 0.75) * Math.PI * 0.92) * 0.115;
+    posAttr.setZ(i, bulge);
+    uv.setXY(i, uMin + fx * (uMax - uMin), vBot + h * (vTop - vBot));
+  }
+  posAttr.needsUpdate = true;
+  uv.needsUpdate = true;
+  geom.computeVertexNormals();
+
+  const loader = new THREE.TextureLoader();
+  const tex = loader.load(bifangChibiUrl);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.flipY = true;
+
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex,
+    emissiveMap: tex,
+    emissive: 0xffffff,
+    emissiveIntensity: 0.24,
+    transparent: true,
+    alphaTest: 0.02,
+    roughness: 0.76,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = false;
+  mesh.customDepthMaterial = new THREE.MeshDepthMaterial({
+    map: tex,
+    alphaTest: 0.35,
+    depthPacking: THREE.RGBADepthPacking,
+  });
+  mesh.renderOrder = 2;
+  body.add(mesh);
+
+  const hitBox = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.36, 0.36, 1.12, 10),
+    new THREE.MeshBasicMaterial({ visible: false }),
+  );
+  hitBox.position.y = 0.56;
+  hitBox.userData.target = "bifang";
+  root.add(hitBox);
+
+  const update: BifangChibiVisual["update"] = (_dt, pos, floorY, nowSec, opts) => {
+    root.position.set(pos.x, floorY, pos.z);
+    const yaw = Math.atan2(camera.position.x - pos.x, camera.position.z - pos.z);
+    const yawOffset = Math.max(-0.14, Math.min(0.14, -pos.x * 0.06)) + Math.sin(nowSec * 0.75) * 0.04;
+    body.rotation.order = "YXZ";
+    body.rotation.y = yaw + yawOffset;
+    body.rotation.x = -0.12;
+
+    const bob = opts.sleeping
+      ? -0.012
+      : Math.max(0, opts.jumpLift) + (opts.moving ? Math.abs(Math.sin(nowSec * 5.8)) * 0.025 : Math.sin(nowSec * 2.1) * 0.010);
+    body.position.y = bob;
+
+    const breath = Math.sin(nowSec * 2.15 + 0.35) * (opts.sleeping ? 0.012 : 0.020);
+    const hopStretch = Math.min(0.06, Math.max(0, opts.jumpLift * 0.35));
+    const sy = 1 + breath + hopStretch;
+    const sx = 1 / Math.sqrt(sy);
+    body.scale.set(sx, sy, 1);
+
+    body.rotation.z = opts.petting
+      ? Math.sin(nowSec * 9.0) * 0.06
+      : opts.moving
+        ? Math.sin(nowSec * 5.8) * 0.045
+        : Math.sin(nowSec * 1.35) * 0.022;
+
+    if (opts.sleeping) {
+      mat.color.setRGB(0.86, 0.88, 0.96);
+    } else {
+      mat.color.setRGB(1, 1, 1);
+    }
+  };
+
+  return { root, hitBox, update };
 }
