@@ -61,7 +61,24 @@ test("connector catalog opens a provider detail and host setup sheet", async () 
   await app.waitFor("id:connector-github");
   await app.press("id:connector-github");
   await app.waitFor("id:connector-connect-github");
-  expect(app.texts()).toContain("跟进合入、PR 与 issue");
+  expect(app.texts()).toContain("Pull Requests");
+  expect(app.texts()).toContain("评论与 Review");
+  expect(app.texts()).not.toContain("收件箱与邮件动态");
   await app.press("id:connector-connect-github");
   await app.waitFor("id:plugin-host");
+}, 30000);
+
+test("connector details keep provider permissions scoped to the selected service", async () => {
+  const app = await open("./App.tsx", { platform: "android" });
+  await app.waitFor("id:welcome-skip-login");
+  await app.press("id:welcome-skip-login");
+  await app.waitFor("id:tab-我的");
+  await app.press("id:tab-我的");
+  await app.press("id:me-row-plugins");
+  await app.waitFor("id:connector-gmail");
+  await app.press("id:connector-gmail");
+  await app.waitFor("id:connector-connect-gmail");
+  expect(app.texts()).toContain("收件箱");
+  expect(app.texts()).toContain("邮件搜索");
+  expect(app.texts()).not.toContain("Pull Requests");
 }, 30000);

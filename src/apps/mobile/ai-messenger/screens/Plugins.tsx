@@ -1,34 +1,36 @@
 import { effect, keyboardFrame, lifecycle, openUrl, safeArea, Scroll, signal, View } from "nsh";
-import { Button, Input, Sheet } from "nsh/base";
+import { Button, Sheet } from "nsh/base";
 import { navigation } from "../navigation";
 import { access, allowedLink, hostOrigin, labels, type Job, type Provider, type Snapshot } from "../domain/plugins";
-import { clearAutomationConnection, setAutomationConnection } from "../store";
-import { Action, ControlIcon, Copy, Feedback, FormField, PageHeader, SegmentedControl } from "../ui";
+import { appState, clearAutomationConnection, setAutomationConnection } from "../store";
+import { Action, ControlIcon, Copy, Feedback, FormField, ListRow, PageHeader } from "../ui";
 
 type ConnectorId = "github" | "gmail";
-type ConnectorTab = "全部" | "已连接";
-
-const connectorTabs = ["全部", "已连接"] as const;
 const connectorCatalog: {
   id: ConnectorId;
   name: string;
-  mark: string;
-  category: string;
   subtitle: string;
   description: string;
-  capabilities: string[];
+  permissions: { title: string; detail: string; access: string }[];
 }[] = [
   {
-    id: "github", name: "GitHub", mark: "GH", category: "效率提升",
+    id: "github", name: "GitHub",
     subtitle: "跟进合入、PR 与 issue",
     description: "连接 GitHub 后，毕方可以持续记录仓库里的 PR、issue 和已合入变更，在每日晨报里告诉你发生了什么。",
-    capabilities: ["监听已合入 PR", "读取 PR / issue", "发布前确认评论"]
+    permissions: [
+      { title: "Pull Requests", detail: "读取变更与审查记录", access: "只读" },
+      { title: "Issues", detail: "读取问题与讨论", access: "只读" },
+      { title: "评论与 Review", detail: "按需申请写入权限", access: "需确认" }
+    ]
   },
   {
-    id: "gmail", name: "Gmail", mark: "G", category: "效率提升",
+    id: "gmail", name: "Gmail",
     subtitle: "整理收件箱的新邮件",
     description: "连接 Gmail 后，毕方会记录收件箱里新到的邮件头，并在晨报中列出发件人、主题和到达时间。",
-    capabilities: ["监听收件箱", "显示发件人和主题", "按条件搜索"]
+    permissions: [
+      { title: "收件箱", detail: "读取新邮件的发件人、主题和到达时间", access: "只读" },
+      { title: "邮件搜索", detail: "按条件查找邮件头", access: "只读" }
+    ]
   }
 ];
 
@@ -36,12 +38,10 @@ function connectorPlugin(data: Snapshot | null, id: ConnectorId) {
   return data?.plugins.find(item => item.name.toLowerCase() === id);
 }
 
-function brandClass(id: ConnectorId) {
-  return id === "github" ? "bg-foreground" : "bg-secondary";
-}
-
-function brandTextClass(id: ConnectorId) {
-  return id === "github" ? "text-background" : "text-foreground";
+function providerLogo(id: ConnectorId, size = 36) {
+  return <View class="rounded-xl bg-secondary items-center justify-center" style={{ width: size, height: size }}>
+    <ControlIcon name={id} size={size * 0.62} tone="default"/>
+  </View>;
 }
 
 export function PluginsScreen() {
@@ -53,8 +53,6 @@ export function PluginsScreen() {
   const confirm = signal("");
   const offset = signal(0);
   const returning = signal<"opening" | "away" | null>(null);
-  const search = signal("");
-  const tab = signal<ConnectorTab>("全部");
   const selectedConnector = signal<ConnectorId | null>(null);
   const hostOpen = signal(false);
 
@@ -146,13 +144,6 @@ export function PluginsScreen() {
     selectedConnector.set(null);
   }
 
-  const visibleConnectors = () => connectorCatalog.filter(item => {
-    const value = search().trim().toLowerCase();
-    const matchesSearch = !value || [item.name, item.subtitle, item.description].join(" ").toLowerCase().includes(value);
-    const matchesTab = tab() === "全部" || connectorStatus(item.id) === "connected";
-    return matchesSearch && matchesTab;
-  });
-
   effect(() => {
     if (returning() === "opening" && lifecycle() !== "active") returning.set("away");
     if (returning() === "away" && lifecycle() === "active" && !busy()) {
@@ -179,79 +170,49 @@ export function PluginsScreen() {
   const selected = () => connectorCatalog.find(item => item.id === selectedConnector());
 
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
-    <PageHeader title="连接器" subtitle="把外部服务接进毕方" back={() => navigation.pop()}/>
-    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="px-4 pt-2 pb-12 gap-4">
+    <PageHeader title="连接器" back={() => navigation.pop()}/>
+    <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="px-4 pt-1 pb-12 gap-6">
       {warning() ? <Feedback tone="warning" message={warning()}/> : null}
 
-      <View class="gap-3">
-        <View class="gap-1">
-          <Copy bold size={22}>连接器</Copy>
-          <Copy size={13} muted>连接你每天使用的服务，让毕方帮你留意重要变化。</Copy>
+      <Copy size={14} muted>管理毕方可以访问的外部服务。</Copy>
+
+      <View class="gap-2">
+        <Copy size={13} muted class="px-1">外部服务</Copy>
+        <View class="rounded-2xl border border-border bg-card overflow-hidden">
+          {connectorCatalog.map((item, index) => {
+            const status = connectorStatus(item.id);
+            return <ListRow testID={`connector-${item.id}`} title={item.name} subtitle={item.subtitle}
+              leading={providerLogo(item.id)} value={status === "connected" ? "已连接" : status === "error" ? "异常" : "未连接"}
+              valueTone={status === "connected" ? "link" : status === "error" ? "warning" : "muted"}
+              divider={index < connectorCatalog.length - 1} onPress={() => openConnector(item.id)}/>;
+          })}
         </View>
-        <View class="h-12 rounded-2xl border border-border bg-card px-3.5 flex-row items-center gap-2">
-          <ControlIcon name="search" size={17} tone="muted"/>
-          <Input testID="connector-search" accessibilityLabel="搜索连接器" value={search()} placeholder="搜索连接器"
-            onChange={({ value }) => search.set(value)} class="flex-1 text-foreground"/>
-        </View>
-        <SegmentedControl options={connectorTabs} value={tab()} onChange={next => tab.set(next)}/>
       </View>
 
       <View class="gap-2">
-        <View class="flex-row items-center justify-between px-1">
-          <Copy bold size={14}>效率提升</Copy>
-          <Copy size={12} muted>{visibleConnectors().length + " 个连接器"}</Copy>
+        <Copy size={13} muted class="px-1">执行环境</Copy>
+        <View class="rounded-2xl border border-border bg-card overflow-hidden">
+          <ListRow title="已连接电脑" subtitle="处理即时任务" icon="laptop"
+            value={appState().devices.some(device => device.online && !device.presenceUnknown) ? "已连接" : "未连接"}
+            valueTone={appState().devices.some(device => device.online && !device.presenceUnknown) ? "link" : "muted"}
+            onPress={() => navigation.push({ name: "settings_account" })}/>
+          <ListRow testID="connector-host-settings" title="自动化主机" subtitle="运行后台任务" icon="server"
+            value={data() ? "已连接" : "未配置"} valueTone={data() ? "link" : "muted"} divider={false}
+            onPress={() => hostOpen.set(true)}/>
         </View>
-        {!visibleConnectors().length ? <View class="rounded-2xl border border-border bg-card p-5 items-center gap-1.5">
-          <ControlIcon name="search" size={22} tone="muted"/>
-          <Copy bold size={15}>没有匹配的连接器</Copy>
-          <Copy size={13} muted>换个关键词，或切回“全部”。</Copy>
-        </View> : visibleConnectors().map(item => {
-          const status = connectorStatus(item.id);
-          return <View testID={`connector-${item.id}`} role="button" focusable onPress={() => openConnector(item.id)}
-            class="rounded-3xl border border-border bg-card p-4 gap-3 active:bg-secondary">
-            <View class="flex-row items-center gap-3">
-              <View class={`h-12 w-12 rounded-2xl items-center justify-center ${brandClass(item.id)}`}>
-                <Copy bold size={15} class={brandTextClass(item.id)}>{item.mark}</Copy>
-              </View>
-              <View class="min-w-0 flex-1 gap-0.5">
-                <View class="flex-row items-center gap-2">
-                  <Copy bold size={16}>{item.name}</Copy>
-                  {status === "connected" ? <View class="rounded-full bg-accent px-2 py-0.5"><Copy size={11} bold class="text-accent-foreground">已连接</Copy></View> : null}
-                </View>
-                <Copy size={13} muted lines={1}>{item.subtitle}</Copy>
-              </View>
-              <ControlIcon name="chevron" size={17} tone="muted"/>
-            </View>
-            <View class="flex-row flex-wrap gap-1.5">
-              {item.capabilities.slice(0, 2).map(capability => <View class="rounded-full bg-secondary px-2.5 py-1">
-                <Copy size={11} muted>{capability}</Copy>
-              </View>)}
-            </View>
-          </View>;
-        })}
+        <Copy size={13} muted>后台任务需要可用的自动化主机。即时任务可通过已连接的电脑处理。</Copy>
       </View>
 
-      <View class="rounded-3xl border border-border bg-card p-4 gap-3">
-        <View class="flex-row items-center gap-3">
-          <View class="h-10 w-10 rounded-2xl bg-secondary items-center justify-center"><ControlIcon name="laptop" size={19} tone="link"/></View>
-          <View class="min-w-0 flex-1 gap-0.5">
-            <Copy bold size={16}>自动化主机</Copy>
-            <Copy size={13} muted lines={2}>{data() ? "已连接，后台监控和每日晨报正在运行" : "连接后启用后台监控和每日晨报"}</Copy>
+      <View class="gap-3">
+        <Copy size={13} muted class="px-1">自动化</Copy>
+        {data()?.digest ? <View class="rounded-2xl border border-border bg-card p-4 gap-2">
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-row items-center gap-2"><ControlIcon name="bell" size={17} tone="muted"/><Copy bold size={16}>每日晨报</Copy></View>
+            <Copy size={12} muted>{data()!.digest!.day}</Copy>
           </View>
-          {data() ? <View class="rounded-full bg-accent px-2 py-0.5"><Copy size={11} bold class="text-accent-foreground">在线</Copy></View> : null}
-        </View>
-        <Action testID="connector-host-settings" title={data() ? "更换主机" : "连接自动化主机"}
-          variant={data() ? "secondary" : "primary"} onPress={() => hostOpen.set(true)}/>
-      </View>
-
-      {data()?.digest ? <View class="rounded-3xl border border-border bg-card p-4 gap-2">
-        <View class="flex-row items-center justify-between gap-2">
-          <View class="flex-row items-center gap-2"><ControlIcon name="bell" size={17} tone="link"/><Copy bold size={16}>每日晨报</Copy></View>
-          <Copy size={12} muted>{data()!.digest!.day}</Copy>
-        </View>
-        <Copy size={14}>{data()!.digest!.body}</Copy>
-        <Copy size={12} muted>自动化主机生成。连接通知 webhook 后，可以转发到你的推送服务。</Copy>
-      </View> : null}
+          <Copy size={14}>{data()!.digest!.body}</Copy>
+          <Copy size={12} muted>自动化主机生成。连接通知 webhook 后，可以转发到你的推送服务。</Copy>
+        </View> : <Copy size={13} muted>连接自动化主机后，这里会显示每日晨报和后台任务记录。</Copy>}
 
       {data() ? <View class="gap-3">
         <View class="flex-row items-center justify-between px-1">
@@ -286,34 +247,39 @@ export function PluginsScreen() {
           <Action grow title="下一页" disabled={busy() || data()?.jobs.length !== 30} onPress={() => void run(() => refresh(offset() + 30))}/>
         </View> : null}
       </View> : null}
+      </View>
     </Scroll>
 
     <Sheet open={!!selectedConnector()} side="bottom" closeOnSwipe accessibilityLabel="连接器详情"
       onOpenChange={event => { if (!event.open) selectedConnector.set(null); }} popupClass="bg-card rounded-t-3xl border-t border-border">
       {selected() ? <View class="px-5 pt-4 gap-4" style={{ paddingBottom: Math.max(20, safeArea().bottom + 12) }}>
         <View class="flex-row items-start gap-3">
-          <View class={`h-14 w-14 rounded-2xl items-center justify-center ${brandClass(selected()!.id)}`}>
-            <Copy bold size={17} class={brandTextClass(selected()!.id)}>{selected()!.mark}</Copy>
-          </View>
+          {providerLogo(selected()!.id, 48)}
           <View class="min-w-0 flex-1 gap-1">
             <Copy bold size={20}>{selected()!.name}</Copy>
-            <Copy size={13} muted>{selected()!.subtitle}</Copy>
+            <Copy size={13} muted>{connectorStatus(selected()!.id) === "connected" ? "已连接" : "未连接"}</Copy>
           </View>
           <Button accessibilityLabel="关闭详情" onPress={() => selectedConnector.set(null)} class="h-10 w-10 rounded-full bg-secondary items-center justify-center active:opacity-70">
             <ControlIcon name="close" size={16}/>
           </Button>
         </View>
-        <Copy size={14}>{selected()!.description}</Copy>
-        <View class="rounded-2xl bg-secondary p-3.5 gap-2">
-          <Copy bold size={13}>连接后可以</Copy>
-          {selected()!.capabilities.map(capability => <View class="flex-row items-center gap-2"><ControlIcon name="check" size={15} tone="link"/><Copy size={13}>{capability}</Copy></View>)}
+        <Copy size={14} muted>{selected()!.description}</Copy>
+        <View class="border-t border-border pt-3 gap-1">
+          <Copy bold size={15}>访问权限</Copy>
+          {selected()!.permissions.map(permission => <View class="flex-row items-center gap-3 py-2">
+            <ControlIcon name={permission.title === "Pull Requests" ? "link" : permission.title === "Issues" ? "alert" : permission.title === "评论与 Review" ? "chat" : "mail"} size={19} tone="muted"/>
+            <View class="min-w-0 flex-1 gap-0.5"><Copy size={14} bold>{permission.title}</Copy><Copy size={12} muted>{permission.detail}</Copy></View>
+            <Copy size={12} muted>{permission.access}</Copy>
+          </View>)}
         </View>
+        {selected()!.id === "github" ? <View class="border-t border-border pt-3 flex-row items-center gap-2"><ControlIcon name="shield" size={17} tone="muted"/><Copy size={13} muted>发布评论前，毕方会请求你的确认。</Copy></View> : null}
         {connectorPlugin(data(), selected()!.id)?.detail ? <Copy size={12} muted>{connectorPlugin(data(), selected()!.id)!.detail}</Copy> : null}
         {connectorStatus(selected()!.id) === "error" ? <Feedback tone="warning" message={connectorPlugin(data(), selected()!.id)?.error || "连接器暂不可用"}/> : null}
         <Action testID={`connector-connect-${selected()!.id}`} variant={connectorStatus(selected()!.id) === "connected" ? "secondary" : "primary"}
           disabled={connectorStatus(selected()!.id) === "connected" || busy()}
           busy={busy()} title={connectorStatus(selected()!.id) === "connected" ? "已连接" : connectorStatus(selected()!.id) === "permission" ? access[connectorPlugin(data(), selected()!.id)!.connect!] : data() ? "连接" : "先连接自动化主机"}
           onPress={() => startConnector(selected()!.id)}/>
+        <Copy size={12} muted class="text-center">通过 {selected()!.name} 官方页面授权</Copy>
       </View> : null}
     </Sheet>
 
