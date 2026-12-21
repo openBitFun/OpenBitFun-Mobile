@@ -1,8 +1,48 @@
-import { effect, keyboardFrame, lifecycle, openUrl, Scroll, signal, View } from "nsh";
+import { effect, keyboardFrame, lifecycle, openUrl, safeArea, Scroll, signal, View } from "nsh";
+import { Button, Input, Sheet } from "nsh/base";
 import { navigation } from "../navigation";
 import { access, allowedLink, hostOrigin, labels, type Job, type Provider, type Snapshot } from "../domain/plugins";
 import { clearAutomationConnection, setAutomationConnection } from "../store";
-import { Action, Copy, Feedback, FormField, PageHeader } from "../ui";
+import { Action, ControlIcon, Copy, Feedback, FormField, PageHeader, SegmentedControl } from "../ui";
+
+type ConnectorId = "github" | "gmail";
+type ConnectorTab = "全部" | "已连接";
+
+const connectorTabs = ["全部", "已连接"] as const;
+const connectorCatalog: {
+  id: ConnectorId;
+  name: string;
+  mark: string;
+  category: string;
+  subtitle: string;
+  description: string;
+  capabilities: string[];
+}[] = [
+  {
+    id: "github", name: "GitHub", mark: "GH", category: "效率提升",
+    subtitle: "跟进合入、PR 与 issue",
+    description: "连接 GitHub 后，毕方可以持续记录仓库里的 PR、issue 和已合入变更，在每日晨报里告诉你发生了什么。",
+    capabilities: ["监听已合入 PR", "读取 PR / issue", "发布前确认评论"]
+  },
+  {
+    id: "gmail", name: "Gmail", mark: "G", category: "效率提升",
+    subtitle: "整理收件箱的新邮件",
+    description: "连接 Gmail 后，毕方会记录收件箱里新到的邮件头，并在晨报中列出发件人、主题和到达时间。",
+    capabilities: ["监听收件箱", "显示发件人和主题", "按条件搜索"]
+  }
+];
+
+function connectorPlugin(data: Snapshot | null, id: ConnectorId) {
+  return data?.plugins.find(item => item.name.toLowerCase() === id);
+}
+
+function brandClass(id: ConnectorId) {
+  return id === "github" ? "bg-foreground" : "bg-secondary";
+}
+
+function brandTextClass(id: ConnectorId) {
+  return id === "github" ? "text-background" : "text-foreground";
+}
 
 export function PluginsScreen() {
   const address = signal("");
@@ -13,6 +53,10 @@ export function PluginsScreen() {
   const confirm = signal("");
   const offset = signal(0);
   const returning = signal<"opening" | "away" | null>(null);
+  const search = signal("");
+  const tab = signal<ConnectorTab>("全部");
+  const selectedConnector = signal<ConnectorId | null>(null);
+  const hostOpen = signal(false);
 
   async function run(work: () => Promise<void>) {
     if (busy()) return;
@@ -68,6 +112,47 @@ export function PluginsScreen() {
     });
   }
 
+  async function loginHost() {
+    await run(async () => {
+      await refresh(0);
+      hostOpen.set(false);
+      selectedConnector.set(null);
+    });
+  }
+
+  function connectorStatus(id: ConnectorId) {
+    const plugin = connectorPlugin(data(), id);
+    if (!data()) return "available" as const;
+    if (plugin?.error) return "error" as const;
+    if (plugin?.connect) return "permission" as const;
+    return plugin?.checked ? "connected" as const : "available" as const;
+  }
+
+  function openConnector(id: ConnectorId) {
+    selectedConnector.set(id);
+  }
+
+  function startConnector(id: ConnectorId) {
+    const plugin = connectorPlugin(data(), id);
+    if (!data()) {
+      selectedConnector.set(null);
+      hostOpen.set(true);
+      return;
+    }
+    if (plugin?.connect) {
+      connect(plugin.connect);
+      return;
+    }
+    selectedConnector.set(null);
+  }
+
+  const visibleConnectors = () => connectorCatalog.filter(item => {
+    const value = search().trim().toLowerCase();
+    const matchesSearch = !value || [item.name, item.subtitle, item.description].join(" ").toLowerCase().includes(value);
+    const matchesTab = tab() === "全部" || connectorStatus(item.id) === "connected";
+    return matchesSearch && matchesTab;
+  });
+
   effect(() => {
     if (returning() === "opening" && lifecycle() !== "active") returning.set("away");
     if (returning() === "away" && lifecycle() === "active" && !busy()) {
@@ -91,72 +176,88 @@ export function PluginsScreen() {
     });
   }
 
+  const selected = () => connectorCatalog.find(item => item.id === selectedConnector());
+
   return <View class="flex-1 bg-background" style={{ paddingBottom: keyboardFrame().height }}>
-    <PageHeader title="插件与自动化" back={() => navigation.pop()}/>
+    <PageHeader title="连接器" subtitle="把外部服务接进毕方" back={() => navigation.pop()}/>
     <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="px-4 pt-2 pb-12 gap-4">
       {warning() ? <Feedback tone="warning" message={warning()}/> : null}
-      {!data() ? <View class="gap-4">
+
+      <View class="gap-3">
         <View class="gap-1">
-          <Copy bold size={20}>GitHub 和 Gmail</Copy>
-          <Copy size={13} muted>当前优先通过已连接电脑处理，需要浏览器或仓库时由毕方下发任务，并在执行前请你确认。</Copy>
+          <Copy bold size={22}>连接器</Copy>
+          <Copy size={13} muted>连接你每天使用的服务，让毕方帮你留意重要变化。</Copy>
         </View>
-        <View class="rounded-2xl border border-border bg-card p-4 gap-2.5">
-          <Copy bold size={16}>先连接一台 OpenBitFun 电脑</Copy>
-          <Copy size={13} muted>在电脑上登录 GitHub 或 Gmail 后，毕方可以查找对应会话并继续处理。云端自动化服务以后再接入。</Copy>
-          <Action title="去连接电脑" variant="primary" onPress={() => navigation.push({ name: "settings_account" })}/>
+        <View class="h-12 rounded-2xl border border-border bg-card px-3.5 flex-row items-center gap-2">
+          <ControlIcon name="search" size={17} tone="muted"/>
+          <Input testID="connector-search" accessibilityLabel="搜索连接器" value={search()} placeholder="搜索连接器"
+            onChange={({ value }) => search.set(value)} class="flex-1 text-foreground"/>
         </View>
-        <View class="rounded-2xl border border-border bg-card p-4 gap-2.5">
-          <View class="flex-row items-center gap-3">
-            <View class="h-10 w-10 rounded-xl bg-secondary items-center justify-center"><Copy bold size={16}>GH</Copy></View>
-            <View class="min-w-0 flex-1 gap-0.5">
-              <Copy bold size={16}>GitHub</Copy>
-              <Copy size={12} muted>审视 PR / issue，发布前再次确认</Copy>
+        <SegmentedControl options={connectorTabs} value={tab()} onChange={next => tab.set(next)}/>
+      </View>
+
+      <View class="gap-2">
+        <View class="flex-row items-center justify-between px-1">
+          <Copy bold size={14}>效率提升</Copy>
+          <Copy size={12} muted>{visibleConnectors().length + " 个连接器"}</Copy>
+        </View>
+        {!visibleConnectors().length ? <View class="rounded-2xl border border-border bg-card p-5 items-center gap-1.5">
+          <ControlIcon name="search" size={22} tone="muted"/>
+          <Copy bold size={15}>没有匹配的连接器</Copy>
+          <Copy size={13} muted>换个关键词，或切回“全部”。</Copy>
+        </View> : visibleConnectors().map(item => {
+          const status = connectorStatus(item.id);
+          return <View testID={`connector-${item.id}`} role="button" focusable onPress={() => openConnector(item.id)}
+            class="rounded-3xl border border-border bg-card p-4 gap-3 active:bg-secondary">
+            <View class="flex-row items-center gap-3">
+              <View class={`h-12 w-12 rounded-2xl items-center justify-center ${brandClass(item.id)}`}>
+                <Copy bold size={15} class={brandTextClass(item.id)}>{item.mark}</Copy>
+              </View>
+              <View class="min-w-0 flex-1 gap-0.5">
+                <View class="flex-row items-center gap-2">
+                  <Copy bold size={16}>{item.name}</Copy>
+                  {status === "connected" ? <View class="rounded-full bg-accent px-2 py-0.5"><Copy size={11} bold class="text-accent-foreground">已连接</Copy></View> : null}
+                </View>
+                <Copy size={13} muted lines={1}>{item.subtitle}</Copy>
+              </View>
+              <ControlIcon name="chevron" size={17} tone="muted"/>
             </View>
-          </View>
-          <Action title="通过已连接电脑处理" onPress={() => navigation.push({ name: "settings_account" })}/>
-        </View>
-        <View class="rounded-2xl border border-border bg-card p-4 gap-2.5">
-          <View class="flex-row items-center gap-3">
-            <View class="h-10 w-10 rounded-xl bg-secondary items-center justify-center"><Copy bold size={16}>G</Copy></View>
-            <View class="min-w-0 flex-1 gap-0.5">
-              <Copy bold size={16}>Gmail</Copy>
-              <Copy size={12} muted>读取收件箱邮件头，按需申请更深权限</Copy>
+            <View class="flex-row flex-wrap gap-1.5">
+              {item.capabilities.slice(0, 2).map(capability => <View class="rounded-full bg-secondary px-2.5 py-1">
+                <Copy size={11} muted>{capability}</Copy>
+              </View>)}
             </View>
+          </View>;
+        })}
+      </View>
+
+      <View class="rounded-3xl border border-border bg-card p-4 gap-3">
+        <View class="flex-row items-center gap-3">
+          <View class="h-10 w-10 rounded-2xl bg-secondary items-center justify-center"><ControlIcon name="laptop" size={19} tone="link"/></View>
+          <View class="min-w-0 flex-1 gap-0.5">
+            <Copy bold size={16}>自动化主机</Copy>
+            <Copy size={13} muted lines={2}>{data() ? "已连接，后台监控和每日晨报正在运行" : "连接后启用后台监控和每日晨报"}</Copy>
           </View>
-          <Action title="通过已连接电脑处理" onPress={() => navigation.push({ name: "settings_account" })}/>
+          {data() ? <View class="rounded-full bg-accent px-2 py-0.5"><Copy size={11} bold class="text-accent-foreground">在线</Copy></View> : null}
         </View>
-        <Copy bold size={17}>已有自动化服务？</Copy>
-        <Copy size={13} muted>下面的主机入口保留给后续云端插件服务或开发环境。当前使用远控电脑时不需要填写。</Copy>
-        <FormField testID="plugin-host" label="主机地址" value={address()} placeholder="https://"
-          onChange={value => { if (!busy()) { address.set(value); token.set(""); } }}/>
-        <FormField testID="plugin-token" label="主机密钥" masked value={token()}
-          onChange={value => { if (!busy()) token.set(value); }}/>
-        <Action testID="plugin-login" variant="primary" title="登录主机" busy={busy()}
-          disabled={!address().trim() || !token().trim()} onPress={() => void run(() => refresh(0))}/>
-        <Copy size={13} muted>连接主机后，上面的 GitHub 和 Gmail 按钮会变成真实登录入口。密钥仅在此页使用，离开页面后已启用的任务仍在主机运行。</Copy>
-      </View> : <View class="gap-3">
-        <View class="flex-row items-center gap-2">
-          <Copy muted size={13} lines={1} class="flex-1">{address()}</Copy>
-          <Action title="退出" variant="quiet" disabled={busy()} onPress={() => { data.set(null); token.set(""); clearAutomationConnection(); }}/>
+        <Action testID="connector-host-settings" title={data() ? "更换主机" : "连接自动化主机"}
+          variant={data() ? "secondary" : "primary"} onPress={() => hostOpen.set(true)}/>
+      </View>
+
+      {data()?.digest ? <View class="rounded-3xl border border-border bg-card p-4 gap-2">
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-row items-center gap-2"><ControlIcon name="bell" size={17} tone="link"/><Copy bold size={16}>每日晨报</Copy></View>
+          <Copy size={12} muted>{data()!.digest!.day}</Copy>
+        </View>
+        <Copy size={14}>{data()!.digest!.body}</Copy>
+        <Copy size={12} muted>自动化主机生成。连接通知 webhook 后，可以转发到你的推送服务。</Copy>
+      </View> : null}
+
+      {data() ? <View class="gap-3">
+        <View class="flex-row items-center justify-between px-1">
+          <Copy bold size={17}>最近活动</Copy>
           <Action testID="plugin-refresh" title="刷新" busy={busy()} onPress={() => void run(() => refresh())}/>
         </View>
-        {data()?.plugins.map(plugin => <View class="gap-2 pb-4 border-b border-border">
-          <Copy bold size={16}>{plugin.name}</Copy>
-          <Copy size={14}>{plugin.scope}</Copy>
-          <Copy size={13} muted>{plugin.detail}</Copy>
-          {plugin.checked ? <Copy muted size={12}>{"上次检查 " + new Date(plugin.checked).toLocaleString()}</Copy> : null}
-          {plugin.error ? <Feedback tone="warning" message={plugin.error}/> : null}
-          {plugin.connect ? <Action title={access[plugin.connect]} disabled={busy()} onPress={() => connect(plugin.connect!)}/> : null}
-        </View>)}
-        {data()?.digest ? <View class="rounded-2xl border border-border bg-card p-4 gap-2">
-          <View class="flex-row items-center justify-between gap-2">
-            <Copy bold size={16}>每日晨报</Copy>
-            <Copy size={12} muted>{data()!.digest!.day}</Copy>
-          </View>
-          <Copy size={14}>{data()!.digest!.body}</Copy>
-          <Copy size={12} muted>自动化主机生成。进入本页时刷新，连接通知 webhook 后可转发到你的推送服务。</Copy>
-        </View> : null}
-        <Copy bold size={17}>任务记录</Copy>
         {!data()?.jobs.length ? <Copy muted size={14}>暂无任务</Copy> : null}
         {data()?.jobs.map(job => <View class="gap-2 rounded-2xl p-4 bg-card border border-border">
           <Copy bold size={13} class="text-obf-link">{labels[job.status]}</Copy>
@@ -172,8 +273,7 @@ export function PluginsScreen() {
               <Action grow title="确认发布评论" variant="primary" disabled={busy()} onPress={() => act(job, "publish")}/>
             </View> : <Action title="发布到 GitHub" disabled={busy()} onPress={() => confirm.set(job.revision)}/>}
           </View> : null}
-          {["failed", "needs_permission"].includes(job.status) ?
-            <Action title="继续原任务" disabled={busy()} onPress={() => act(job, "retry")}/> : null}
+          {["failed", "needs_permission"].includes(job.status) ? <Action title="继续原任务" disabled={busy()} onPress={() => act(job, "retry")}/> : null}
           <View class="flex-row gap-2">
             <Action title={job.kind === "mail" ? "查看邮件" : "查看原帖"} grow disabled={busy()}
               onPress={() => void run(async () => { if (!(await openUrl(allowedLink(job.url))).opened) throw new Error("无法打开原文"); })}/>
@@ -185,7 +285,57 @@ export function PluginsScreen() {
           <Action grow title="上一页" disabled={busy() || !offset()} onPress={() => void run(() => refresh(offset() - 30))}/>
           <Action grow title="下一页" disabled={busy() || data()?.jobs.length !== 30} onPress={() => void run(() => refresh(offset() + 30))}/>
         </View> : null}
-      </View>}
+      </View> : null}
     </Scroll>
+
+    <Sheet open={!!selectedConnector()} side="bottom" closeOnSwipe accessibilityLabel="连接器详情"
+      onOpenChange={event => { if (!event.open) selectedConnector.set(null); }} popupClass="bg-card rounded-t-3xl border-t border-border">
+      {selected() ? <View class="px-5 pt-4 gap-4" style={{ paddingBottom: Math.max(20, safeArea().bottom + 12) }}>
+        <View class="flex-row items-start gap-3">
+          <View class={`h-14 w-14 rounded-2xl items-center justify-center ${brandClass(selected()!.id)}`}>
+            <Copy bold size={17} class={brandTextClass(selected()!.id)}>{selected()!.mark}</Copy>
+          </View>
+          <View class="min-w-0 flex-1 gap-1">
+            <Copy bold size={20}>{selected()!.name}</Copy>
+            <Copy size={13} muted>{selected()!.subtitle}</Copy>
+          </View>
+          <Button accessibilityLabel="关闭详情" onPress={() => selectedConnector.set(null)} class="h-10 w-10 rounded-full bg-secondary items-center justify-center active:opacity-70">
+            <ControlIcon name="close" size={16}/>
+          </Button>
+        </View>
+        <Copy size={14}>{selected()!.description}</Copy>
+        <View class="rounded-2xl bg-secondary p-3.5 gap-2">
+          <Copy bold size={13}>连接后可以</Copy>
+          {selected()!.capabilities.map(capability => <View class="flex-row items-center gap-2"><ControlIcon name="check" size={15} tone="link"/><Copy size={13}>{capability}</Copy></View>)}
+        </View>
+        {connectorPlugin(data(), selected()!.id)?.detail ? <Copy size={12} muted>{connectorPlugin(data(), selected()!.id)!.detail}</Copy> : null}
+        {connectorStatus(selected()!.id) === "error" ? <Feedback tone="warning" message={connectorPlugin(data(), selected()!.id)?.error || "连接器暂不可用"}/> : null}
+        <Action testID={`connector-connect-${selected()!.id}`} variant={connectorStatus(selected()!.id) === "connected" ? "secondary" : "primary"}
+          disabled={connectorStatus(selected()!.id) === "connected" || busy()}
+          busy={busy()} title={connectorStatus(selected()!.id) === "connected" ? "已连接" : connectorStatus(selected()!.id) === "permission" ? access[connectorPlugin(data(), selected()!.id)!.connect!] : data() ? "连接" : "先连接自动化主机"}
+          onPress={() => startConnector(selected()!.id)}/>
+      </View> : null}
+    </Sheet>
+
+    <Sheet open={hostOpen()} side="bottom" closeOnSwipe accessibilityLabel="连接自动化主机"
+      onOpenChange={event => { if (!event.open) hostOpen.set(false); }} popupClass="bg-card rounded-t-3xl border-t border-border">
+      <View class="px-5 pt-4 gap-4" style={{ paddingBottom: Math.max(20, safeArea().bottom + 12) }}>
+        <View class="flex-row items-start gap-3">
+          <View class="h-11 w-11 rounded-2xl bg-secondary items-center justify-center"><ControlIcon name="laptop" size={19} tone="link"/></View>
+          <View class="min-w-0 flex-1 gap-1">
+            <Copy bold size={19}>连接自动化主机</Copy>
+            <Copy size={13} muted>主机负责轮询 Gmail、接收 GitHub webhook，并在早上生成晨报。</Copy>
+          </View>
+          <Button accessibilityLabel="关闭主机设置" onPress={() => hostOpen.set(false)} class="h-10 w-10 rounded-full bg-secondary items-center justify-center active:opacity-70"><ControlIcon name="close" size={16}/></Button>
+        </View>
+        <FormField testID="plugin-host" label="主机地址" value={address()} placeholder="https://"
+          onChange={value => { if (!busy()) { address.set(value); token.set(""); } }}/>
+        <FormField testID="plugin-token" label="主机密钥" masked value={token()}
+          onChange={value => { if (!busy()) token.set(value); }}/>
+        <Action testID="plugin-login" variant="primary" title={data() ? "保存并刷新" : "连接主机"} busy={busy()}
+          disabled={!address().trim() || !token().trim()} onPress={() => void loginHost()}/>
+        <Copy size={12} muted>密钥只在本页内存中使用。主机需要配置 HTTPS、Gmail/GitHub 凭据和每日晨报时间。</Copy>
+      </View>
+    </Sheet>
   </View>;
 }

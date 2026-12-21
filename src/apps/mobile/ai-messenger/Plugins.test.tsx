@@ -9,6 +9,7 @@ async function login(app: Awaited<ReturnType<typeof open>>) {
   await app.waitFor("id:tab-我的");
   await app.press("id:tab-我的");
   await app.press("id:me-row-plugins");
+  await app.press("id:connector-host-settings");
   await app.waitFor("id:plugin-host");
   await app.type("id:plugin-host", origin);
   await app.type("id:plugin-token", "test-only");
@@ -48,4 +49,19 @@ test("expired host access asks for login again and clears its old key", async ()
   await app.waitFor("登录失效，请重新输入主机密钥");
   expect(app.value("id:plugin-token")).toBe("");
   expect(app.enabled("id:plugin-login")).toBe(false);
+}, 30000);
+
+test("connector catalog opens a provider detail and host setup sheet", async () => {
+  const app = await open("./App.tsx", { platform: "android" });
+  await app.waitFor("id:welcome-skip-login");
+  await app.press("id:welcome-skip-login");
+  await app.waitFor("id:tab-我的");
+  await app.press("id:tab-我的");
+  await app.press("id:me-row-plugins");
+  await app.waitFor("id:connector-github");
+  await app.press("id:connector-github");
+  await app.waitFor("id:connector-connect-github");
+  expect(app.texts()).toContain("跟进合入、PR 与 issue");
+  await app.press("id:connector-connect-github");
+  await app.waitFor("id:plugin-host");
 }, 30000);

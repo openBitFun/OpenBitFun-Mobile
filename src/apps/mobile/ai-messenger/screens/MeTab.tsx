@@ -88,7 +88,7 @@ export function MeTab(p: { state: State; topInset?: number; bottomInset?: number
           testID="me-row-plugins"
           icon="link"
           title="插件与自动化"
-          subtitle="需要时交给已连接电脑处理 GitHub / Gmail"
+          subtitle="连接 GitHub、Gmail 与每日晨报"
           onPress={() => { hapticSelection(); navigation.push({ name: "settings_plugins" }); }}
         />
         <ListRow
