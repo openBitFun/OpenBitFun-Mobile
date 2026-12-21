@@ -1800,6 +1800,106 @@ pub(crate) fn append_encounter_arc(
     }
 }
 
+/// Emit 16 lightweight camera-facing fireflies (at night) or sunlit dust motes
+/// (in daytime) into `out` (mode 24 overlay).
+pub(crate) fn append_ambient_motes(
+    out: &mut Vec<f32>,
+    camera_right: Vec3,
+    camera_facing: Vec3,
+    time: f32,
+    night: bool,
+) {
+    let up = Vec3::Y;
+    let diamond = |out: &mut Vec<f32>, center: Vec3, r: f32, color: [f32; 4]| {
+        let top = center + up * r;
+        let bot = center - up * r;
+        let left = center - camera_right * r;
+        let right = center + camera_right * r;
+        push_v(out, top, camera_facing, color);
+        push_v(out, right, camera_facing, color);
+        push_v(out, bot, camera_facing, color);
+        push_v(out, top, camera_facing, color);
+        push_v(out, bot, camera_facing, color);
+        push_v(out, left, camera_facing, color);
+    };
+
+    const NIGHT_ANCHORS: &[(f32, f32, f32, f32, f32)] = &[
+        // 12 warm golden-lime fireflies drifting over garden meadow, goal plant, lantern & water
+        (-2.65, 0.72, 2.35, 0.0, 0.92),
+        (-1.82, 0.95, 2.75, 0.8, 1.05),
+        (-0.85, 0.68, 2.55, 1.6, 0.84),
+        (0.18, 0.88, 2.42, 2.4, 1.12),
+        (1.48, 0.96, 2.68, 3.1, 0.95),
+        (2.15, 1.18, 2.18, 3.9, 1.08),
+        (2.74, 0.82, 1.56, 4.7, 0.88),
+        (3.46, 0.64, 2.32, 5.4, 0.96),
+        (-3.48, 0.62, 2.28, 1.1, 1.02),
+        (1.92, 0.34, 3.58, 2.0, 0.78),
+        (-0.32, 0.44, 3.24, 2.9, 0.86),
+        (2.96, 1.48, 2.58, 4.2, 0.90),
+        // 4 cozy warm dust sparks near bedside & studio desk lamps
+        (-1.18, 1.12, -2.52, 0.5, 0.74),
+        (-0.88, 1.38, -2.35, 1.9, 0.80),
+        (2.62, 1.46, -2.18, 3.4, 0.76),
+        (2.38, 1.62, -2.02, 5.0, 0.82),
+    ];
+
+    const DAY_ANCHORS: &[(f32, f32, f32, f32, f32)] = &[
+        // 16 subtle creamy sunlit dust motes near cabin window sunbeam & garden terrace
+        (-0.35, 1.25, -2.42, 0.3, 0.62),
+        (0.12, 1.58, -2.28, 1.1, 0.54),
+        (0.45, 1.18, -1.92, 1.9, 0.68),
+        (0.76, 1.44, -2.06, 2.7, 0.58),
+        (-0.18, 0.96, -1.55, 3.4, 0.52),
+        (0.28, 1.72, -1.78, 4.2, 0.60),
+        (1.62, 1.34, -1.86, 0.9, 0.56),
+        (2.26, 1.56, -1.62, 2.1, 0.64),
+        (-1.62, 1.28, -0.45, 3.8, 0.48),
+        (-0.82, 0.92, 0.42, 4.9, 0.55),
+        (-1.88, 0.88, 2.18, 1.4, 0.62),
+        (-0.48, 0.98, 2.38, 2.6, 0.58),
+        (0.74, 0.86, 2.26, 3.6, 0.64),
+        (1.94, 1.14, 2.12, 4.5, 0.56),
+        (2.58, 1.02, 1.66, 5.3, 0.60),
+        (1.12, 1.32, -0.68, 0.6, 0.50),
+    ];
+
+    if night {
+        for (i, &(ax, ay, az, phase, speed)) in NIGHT_ANCHORS.iter().enumerate() {
+            let t = time * speed + phase;
+            let pos = vec3(
+                ax + (t * 0.62).sin() * 0.14,
+                ay + (t * 0.85).cos() * 0.10,
+                az + (t * 0.54 + 1.1).sin() * 0.11,
+            );
+            let pulse = 0.42 + 0.58 * ((t * 1.45).sin() * 0.5 + 0.5);
+            let is_spark = i >= 12;
+            let (halo_rgb, core_rgb, size) = if is_spark {
+                (0xffd27a, 0xfff5c9, 0.036)
+            } else if i % 3 == 0 {
+                (0xd8ff82, 0xf7ffd2, 0.048)
+            } else {
+                (0xffe27a, 0xfffbe0, 0.052)
+            };
+            diamond(out, pos, size * (0.9 + 0.45 * pulse), hexa(halo_rgb, 0.34 * pulse));
+            diamond(out, pos + camera_facing * 0.002, size * 0.42 * (0.85 + 0.35 * pulse), hexa(core_rgb, 0.92 * pulse));
+        }
+    } else {
+        for &(ax, ay, az, phase, speed) in DAY_ANCHORS {
+            let t = time * speed + phase;
+            let pos = vec3(
+                ax + (t * 0.48).sin() * 0.12,
+                ay + (t * 0.62).cos() * 0.08,
+                az + (t * 0.41 + 0.7).sin() * 0.09,
+            );
+            let pulse = 0.5 + 0.5 * (t * 1.1).sin();
+            let alpha = 0.18 + 0.20 * pulse;
+            diamond(out, pos, 0.030, hexa(0xfff4d2, alpha * 0.55));
+            diamond(out, pos + camera_facing * 0.001, 0.015, hexa(0xfff9e6, alpha));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2014,6 +2114,19 @@ mod tests {
             }
             assert!((min_y - floor_y).abs() < 0.015);
             assert!(max_z - min_z > 0.08);
+        }
+    }
+
+    #[test]
+    fn ambient_motes_emit_finite_overlay_vertices_for_day_and_night() {
+        let right = vec3(1.0, 0.0, 0.0);
+        let facing = vec3(0.0, 0.0, 1.0);
+        for night in [false, true] {
+            let mut out = Vec::new();
+            append_ambient_motes(&mut out, right, facing, 1.25, night);
+            assert_eq!(out.len() % NPC_STRIDE, 0);
+            assert_eq!(out.len() / NPC_STRIDE, 16 * 12);
+            assert!(out.iter().all(|v| v.is_finite()));
         }
     }
 }

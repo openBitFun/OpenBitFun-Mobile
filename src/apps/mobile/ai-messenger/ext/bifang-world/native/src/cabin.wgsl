@@ -238,12 +238,31 @@ struct SkyPoint {
     let shade = at-vec2f(0,.32);
     let shadow = .36*exp(-dot(shade*vec2f(7,29),shade))*(1.-f.stage.z);
     let light = vec3f(.16,.092,.036)*(1.+1.1*dusk);
+    // Soft painterly cloud wisps in daylight.
+    let cloud_wave = sin(s.uv.x * 8.5 + 0.6) * 0.5 + cos(s.uv.x * 15.2 - 1.1) * 0.5;
+    let band1 = exp(-pow((s.uv.y - (0.28 + 0.03 * cloud_wave)) * 18.0, 2.0)) * smoothstep(-0.3, 0.55, sin(s.uv.x * 6.0 + 0.4));
+    let band2 = exp(-pow((s.uv.y - (0.44 - 0.025 * cloud_wave)) * 22.0, 2.0)) * smoothstep(-0.2, 0.65, cos(s.uv.x * 9.0 - 0.8));
+    let clouds = saturate(band1 + band2 * 0.75) * (1. - night) * (1. - dusk * 0.45);
+    // Twinkling aspect-corrected pinpoint stars in the upper night sky.
+    let star_uv = vec2f(s.uv.x, s.uv.y / max(f.stage.x, 0.1)) * 28.0;
+    let star_grid = floor(star_uv);
+    let star_hash = fract(sin(dot(star_grid, vec2f(127.1, 311.7))) * 43758.5453);
+    let star_off = vec2f(
+        fract(sin(dot(star_grid, vec2f(269.5, 183.3))) * 43758.5453),
+        fract(sin(dot(star_grid, vec2f(419.2, 371.9))) * 43758.5453),
+    ) * 0.56 + vec2f(0.22);
+    let star_dist = length(fract(star_uv) - star_off);
+    let star_on = step(0.958, star_hash) * (1. - smoothstep(0.018, 0.085, star_dist));
+    let twinkle = 0.52 + 0.48 * sin(f.tide.w * 1.4 + star_hash * 31.4);
+    let stars = star_on * twinkle * night * (1. - smoothstep(0.26, 0.44, s.uv.y));
     // A sliver of light, widest over the gap between two islands.
     let slit = at.x + .04*f.tide.z - .065*at.y;
     let beam = exp(-slit*slit*64.)*.15 + exp(-slit*slit*1600.)*.24;
     let tide = mix(vec3f(.9,.82,.53),vec3f(.22,.66,.64),night)*beam*
         f.tide.y*(1.-smoothstep(.08,.55,abs(at.y)));
-    let rgb = mix(top,bottom,smoothstep(.02,.94,s.uv.y)) + light*haze*(.72+.28*dawn)+tide;
+    var rgb = mix(top,bottom,smoothstep(.02,.94,s.uv.y)) + light*haze*(.72+.28*dawn)+tide;
+    rgb = mix(rgb, vec3f(.98,.96,.92), clouds * 0.22);
+    rgb += vec3f(.94,.96,1.) * stars * 0.48;
     return display(rgb*(1.-shadow),1.);
 }
 
@@ -272,6 +291,12 @@ struct SkyPoint {
         let ray = mix(vec3f(1.,.86,.52),vec3f(.24,.67,.77),night);
         water += ray * shore * (.10 + .08*ripple);
         water += vec3f(.7,.94,.93)*(glint*.34+.22*ring)*(.96-.55*night);
+        // Shimmering warm lantern reflections on the water surface.
+        let ref_l = exp(-dot(p - vec2f(-3.56, 2.15), p - vec2f(-3.56, 2.15)) * 0.85);
+        let ref_r = exp(-dot(p - vec2f(3.56, 2.15), p - vec2f(3.56, 2.15)) * 0.85);
+        let ref_g = exp(-dot(p - vec2f(2.82, 1.45), p - vec2f(2.82, 1.45)) * 0.55);
+        let shimmer = 0.72 + 0.28 * ripple;
+        water += vec3f(1., .72, .36) * (ref_l + ref_r + ref_g * 0.55) * shimmer * mix(0.10, 0.58, max(night, warm * 0.75));
         return display(water, fade*(.62 + .24*shore));
     }
     if mode == 24u {
@@ -292,6 +317,21 @@ struct SkyPoint {
         let lamp2 = vec3f(2.70, 1.28, -2.25) - p;
         let r2 = dot(lamp2, lamp2);
         let g2 = vec3f(1., .70, .40) * mix(.46, 2.40, night) * (1. - smoothstep(5., 15., r2));
+        let g_lamp = vec3f(2.82, .52, 1.45) - p;
+        let rg = dot(g_lamp, g_lamp);
+        let gg = vec3f(1., .66, .30) * mix(.28, 2.55, night) * (1. - smoothstep(3.2, 11.5, rg));
+        let dock_l = vec3f(-3.56, .55, 2.15) - p;
+        let rdl = dot(dock_l, dock_l);
+        let gdl = vec3f(1., .72, .38) * mix(.18, 1.75, night) * (1. - smoothstep(2.5, 9.5, rdl));
+        let dock_r = vec3f(3.56, .55, 2.15) - p;
+        let rdr = dot(dock_r, dock_r);
+        let gdr = vec3f(1., .72, .38) * mix(.18, 1.75, night) * (1. - smoothstep(2.5, 9.5, rdr));
+        let mon_l = vec3f(2.18, 1.23, -2.28) - p;
+        let rmon = dot(mon_l, mon_l);
+        let gmon = vec3f(.36, .86, .96) * mix(.12, .78, night) * (1. - smoothstep(.6, 4.2, rmon));
+        let strand_l = vec3f(-2.75, 2.02, -0.85) - p;
+        let rstr = dot(strand_l, strand_l);
+        let gstr = vec3f(1., .74, .42) * mix(.14, .92, night) * (1. - smoothstep(2.0, 8.5, rstr));
         // Sample alpha neighborhood in non-uniform flow via explicit lod=0 to sculpt 2.5D silhouette rim
         let eps = vec2f(1.8) / vec2f(textureDimensions(albedo, 0));
         let a_l = textureSampleLevel(albedo, tile, s.uv + vec2f(-eps.x, 0.), 0.).a;
@@ -303,17 +343,22 @@ struct SkyPoint {
         let edge_dir = normalize(edge_grad + vec2f(1e-4, 1e-4));
         let sun_edge = saturate(dot(edge_dir, normalize(vec2f(0.72, 0.69))));
         let fresnel = pow(saturate(1. - dot(v, n)), 2.4);
-        let fill = mix(sky * .76 + vec3f(.10, .095, .09), sky * .84 + vec3f(.045, .065, .12), night);
+        let fill = mix(sky * .76 + vec3f(.10, .095, .09), sky * .72 + vec3f(.035, .052, .10), night);
         let ndotl = smoothstep(-0.35, 0.95, dot(n, sun));
         let vis = 0.72 + 0.28 * visibility(p);
-        let direct = key * mix(.42, .22, night) * ndotl * vis;
+        let direct = key * mix(.42, .20, night) * ndotl * vis;
         let warm = (g1 * (0.45 + 0.55 * max(dot(n, normalize(lamp1)), 0.)) / (1.5 + r1)
-            + g2 * (0.45 + 0.55 * max(dot(n, normalize(lamp2)), 0.)) / (1.5 + r2)) * 0.56;
+            + g2 * (0.45 + 0.55 * max(dot(n, normalize(lamp2)), 0.)) / (1.5 + r2)
+            + gg * (0.45 + 0.55 * max(dot(n, normalize(g_lamp)), 0.)) / (1.2 + rg)
+            + gdl * (0.45 + 0.55 * max(dot(n, normalize(dock_l)), 0.)) / (1.4 + rdl)
+            + gdr * (0.45 + 0.55 * max(dot(n, normalize(dock_r)), 0.)) / (1.4 + rdr)
+            + gmon * (0.45 + 0.55 * max(dot(n, normalize(mon_l)), 0.)) / (1.0 + rmon)
+            + gstr * (0.45 + 0.55 * max(dot(n, normalize(strand_l)), 0.)) / (1.6 + rstr)) * 0.52;
         let window_glow = key * panes(p) * .22 * (1. - night);
-        let floor_bounce = vec3f(0.18, 0.10, 0.04) * (1. - smoothstep(0.0, 0.45, p.y - 0.03)) * mix(0.65, 0.28, night);
+        let floor_bounce = vec3f(0.18, 0.10, 0.04) * (1. - smoothstep(0.0, 0.45, p.y - 0.03)) * mix(0.65, 0.26, night);
         let vert = mix(0.95, 1.04, saturate(p.y * 0.90));
-        let rim_sun = mix(c.rgb, key, 0.62) * (contour * (0.14 + 0.24 * sun_edge) + fresnel * 0.12) * mix(0.92, 0.55, night);
-        let rim_warm = (g1 / (2.0 + r1) + g2 / (2.0 + r2)) * (contour * 0.22 + fresnel * 0.16);
+        let rim_sun = mix(c.rgb, key, 0.62) * (contour * (0.14 + 0.24 * sun_edge) + fresnel * 0.12) * mix(0.92, 0.50, night);
+        let rim_warm = (g1 / (2.0 + r1) + g2 / (2.0 + r2) + gg / (1.8 + rg) + gdl / (2.0 + rdl) + gdr / (2.0 + rdr)) * (contour * 0.20 + fresnel * 0.14);
         let rgb = c.rgb * (fill + direct + warm + window_glow + floor_bounce) * vert + rim_sun + rim_warm;
         return display(film(rgb), c.a);
     }
@@ -354,15 +399,35 @@ struct SkyPoint {
     let gold = vec3f(1,.645,.338)*mix(.66,3.41,night)*(1-smoothstep(6.0,17.64,r2));
     let studio_lamp = vec3f(2.70,1.28,-2.25)-p;
     let sr2 = dot(studio_lamp,studio_lamp);
-    let studio_gold = vec3f(1,.66,.36)*mix(.50,2.95,night)*(1-smoothstep(6.0,16.5,sr2));
+    let studio_gold = vec3f(1,.66,.36)*mix(.50,2.75,night)*(1-smoothstep(6.0,16.5,sr2));
+    let garden_lamp = vec3f(2.82,.52,1.45)-p;
+    let gr2 = dot(garden_lamp,garden_lamp);
+    let garden_gold = vec3f(1,.66,.30)*mix(.28,2.55,night)*(1-smoothstep(3.2,11.5,gr2));
+    let dock_l = vec3f(-3.56,.55,2.15)-p;
+    let dlr2 = dot(dock_l,dock_l);
+    let dock_l_gold = vec3f(1,.72,.38)*mix(.18,1.75,night)*(1-smoothstep(2.5,9.5,dlr2));
+    let dock_r = vec3f(3.56,.55,2.15)-p;
+    let drr2 = dot(dock_r,dock_r);
+    let dock_r_gold = vec3f(1,.72,.38)*mix(.18,1.75,night)*(1-smoothstep(2.5,9.5,drr2));
+    let mon_light = vec3f(2.18,1.23,-2.28)-p;
+    let mr2 = dot(mon_light,mon_light);
+    let mon_cyan = vec3f(.36,.86,.96)*mix(.12,.78,night)*(1-smoothstep(.6,4.2,mr2));
+    let strand_light = vec3f(-2.75,2.02,-0.85)-p;
+    let str2 = dot(strand_light,strand_light);
+    let strand_gold = vec3f(1,.74,.42)*mix(.14,.92,night)*(1-smoothstep(2.0,8.5,str2));
     let nl = dot(n,normalize(lamp));
     let snl = dot(n,normalize(studio_lamp));
+    let gnl = dot(n,normalize(garden_lamp));
+    let dlnl = dot(n,normalize(dock_l));
+    let drnl = dot(n,normalize(dock_r));
+    let mnl = dot(n,normalize(mon_light));
+    let strnl = dot(n,normalize(strand_light));
     let rim = pow(saturate(1-dot(v,n)),2.4);
     let window_light = key*panes(p)*.74*(1-night);
     var rgb: vec3f;
     if mode==4u || mode==9u || mode==21u {
         let wrap = smoothstep(-.58,1.0,nl);
-        let warm = gold/(1.1+r2) + studio_gold/(1.2+sr2);
+        let warm = gold/(1.1+r2) + studio_gold/(1.2+sr2) + garden_gold/(1.2+gr2);
         let floor_bounce = vec3f(.35,.16,.060)*(.68-.65*n.y)*mix(1.,.40,night);
         let fill = sky*(.75+.36*n.y)+floor_bounce;
         let light = fill+key*mix(1.07,.39,night)*smoothstep(-.7,1.,dot(n,sun))
@@ -377,9 +442,14 @@ struct SkyPoint {
         rgb += window * (sheen*.094 + backlit*rim*(.11+.28*tip)) + floor_bounce * .062*tip;
         rgb *= .47+.53*smoothstep(.03,.65,p.y);
     } else {
-        let direct = key*mix(.71,.26,night)*max(dot(sun,n),0.0)*visibility(p);
-        let local = gold*(.105+.30*max(0.,nl))/(.08+r2)
-            + studio_gold*(.095+.28*max(0.,snl))/(.12+sr2);
+        let direct = key*mix(.71,.22,night)*max(dot(sun,n),0.0)*visibility(p);
+        let local = gold*(.105+.30*max(0.,nl))/(.10+r2)
+            + studio_gold*(.095+.28*max(0.,snl))/(.14+sr2)
+            + garden_gold*(.10+.28*max(0.,gnl))/(.14+gr2)
+            + dock_l_gold*(.08+.24*max(0.,dlnl))/(.20+dlr2)
+            + dock_r_gold*(.08+.24*max(0.,drnl))/(.20+drr2)
+            + mon_cyan*(.09+.24*max(0.,mnl))/(.12+mr2)
+            + strand_gold*(.08+.22*max(0.,strnl))/(.28+str2);
         let fill = sky*(.69+.22*n.y);
         let edge = smoothstep(vec2f(0),vec2f(.58),p.xz+3.14);
         let indoor = select(1., (.72+.28*max(edge.x,edge.y))*(.64+.36*max(min(edge.x,edge.y),smoothstep(.0,.36,p.y))), p.z < 1.24);

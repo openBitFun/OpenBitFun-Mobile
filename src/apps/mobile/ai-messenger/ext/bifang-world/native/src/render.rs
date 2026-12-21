@@ -1223,6 +1223,13 @@ impl Renderer {
             };
             npc_mesh::append_encounter_arc(&mut top, from, to, color, motion.time);
         }
+        npc_mesh::append_ambient_motes(
+            &mut top,
+            camera_right,
+            camera_facing,
+            motion.time,
+            motion.night,
+        );
 
         let solid_count = solid.len() / NPC_STRIDE;
         solid.extend_from_slice(&ground);
