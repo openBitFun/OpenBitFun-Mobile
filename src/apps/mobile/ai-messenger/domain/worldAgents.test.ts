@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createCleanState } from "./model.ts";
 import {
+  MAX_VISIBLE_WORLD_AGENTS,
   projectWorldAgentEncounterViews,
   projectWorldAgentEncounters,
   projectWorldAgents,
+  selectVisibleWorldAgents,
   worldAgentActivityFor,
   worldAgentEncounterLabel,
+  worldAgentPriority,
 } from "./worldAgents.ts";
 
 const now = new Date(2026, 11, 19, 10, 0).getTime();
@@ -215,5 +218,58 @@ test("expired and stale encounters are omitted from the projection", () => {
     createdAt: now - 16 * 60 * 1000, updatedAt: now - 16 * 60 * 1000,
   });
   assert.deepEqual(projectWorldAgentEncounters(state, now), []);
+});
+
+test("projects paused tasks and bedtime idle agents as sleeping", () => {
+  const state = createCleanState();
+  state.agents.push(
+    { id: "paused-worker", name: "小星", role: "分析", description: "", capabilities: [], availability: "available" },
+    { id: "night-idle", name: "小月", role: "陪伴", description: "", capabilities: [], availability: "available" },
+    { id: "night-busy", name: "小阳", role: "执行", description: "", capabilities: [], availability: "busy" },
+  );
+  state.tasks.push({
+    id: "paused-task", conversationId: "primary", title: "暂停的任务", objective: "", ownerAgentId: "paused-worker",
+    requestedTarget: "mobile", effectiveTarget: "mobile", status: "paused", runIds: [], instructionIds: [],
+    createdAt: now - 5000, updatedAt: now - 1000,
+  });
+  const day = projectWorldAgents(state, now);
+  assert.equal(day.find(item => item.id === "paused-worker")?.activity, "sleeping");
+  assert.equal(day.find(item => item.id === "night-idle")?.activity, "idle");
+
+  const night = projectWorldAgents(state, now, { bedtime: true });
+  assert.equal(night.find(item => item.id === "night-idle")?.activity, "sleeping");
+  assert.equal(night.find(item => item.id === "night-busy")?.activity, "working");
+});
+
+test("selectVisibleWorldAgents caps at 6 including primary and prioritizes urgent states", () => {
+  const state = createCleanState();
+  const base = projectWorldAgents(state, now)[0]!;
+  const make = (id: string, activity: typeof base.activity, updatedAt: number) => ({
+    ...base,
+    id,
+    agentId: id,
+    avatar: id === "bifang" ? ("bifang" as const) : ("plush" as const),
+    activity,
+    updatedAt,
+  });
+  const agents = [
+    make("bifang", "idle", 1),
+    make("off-1", "offline", 10),
+    make("sleep-1", "sleeping", 9),
+    make("idle-1", "idle", 8),
+    make("work-1", "working", 7),
+    make("done-1", "celebrating", 6),
+    make("fail-1", "failed", 5),
+    make("ask-1", "awaiting_approval", 4),
+  ];
+  assert.ok(worldAgentPriority("awaiting_approval") > worldAgentPriority("failed"));
+  assert.ok(worldAgentPriority("failed") > worldAgentPriority("working"));
+  const { visible, overflowCount } = selectVisibleWorldAgents(agents, MAX_VISIBLE_WORLD_AGENTS);
+  assert.equal(visible.length, 6);
+  assert.equal(overflowCount, 2);
+  assert.deepEqual(
+    visible.map(item => item.id),
+    ["bifang", "ask-1", "fail-1", "work-1", "done-1", "idle-1"],
+  );
 });
 

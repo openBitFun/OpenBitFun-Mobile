@@ -214,10 +214,13 @@ pub(crate) enum SpriteFrame {
     Blink = 1,
     Walk = 2,
     Work = 3,
+    Wave = 4,
+    Celebrate = 5,
 }
 
-/// Row index in the 4x4 animated provider sprite sheet (`None` uses 3D fallback).
-/// Row 0=DeepSeek, 1=GPT, 2=Claude, 3=Gemini; Col 0=Idle, 1=Blink, 2=Walk, 3=Work.
+/// Row index in the 6x4 animated provider sprite sheet (`None` uses 3D fallback).
+/// Row 0=DeepSeek, 1=GPT, 2=Claude, 3=Gemini;
+/// Col 0=Idle, 1=Blink, 2=Walk, 3=Work, 4=Wave, 5=Celebrate.
 pub(crate) fn sprite_row(character: Character) -> Option<u32> {
     match character {
         Character::Deepseek => Some(0),
@@ -341,29 +344,38 @@ fn append_textured_shadow_caster(
 }
 
 fn atlas_cell_uv(row: u32, frame: SpriteFrame) -> [f32; 4] {
-    const ATLAS: f32 = 2048.0;
+    const ATLAS_W: f32 = 3072.0; // 6 cols * 512
+    const ATLAS_H: f32 = 2048.0; // 4 rows * 512
     const CELL: f32 = 512.0;
     let cx = frame as u32 as f32 * CELL;
     let cy = row as f32 * CELL;
-    [(cx + 8.0) / ATLAS, (cx + 504.0) / ATLAS, (cy + 4.0) / ATLAS, (cy + 500.0) / ATLAS]
+    [
+        (cx + 8.0) / ATLAS_W,
+        (cx + 504.0) / ATLAS_W,
+        (cy + 4.0) / ATLAS_H,
+        (cy + 500.0) / ATLAS_H,
+    ]
 }
 
 fn bifang_cell_uv(frame: SpriteFrame) -> [f32; 4] {
-    const ATLAS: f32 = 1024.0;
+    const ATLAS_W: f32 = 1536.0; // 3 cols * 512
+    const ATLAS_H: f32 = 1024.0; // 2 rows * 512
     const CELL: f32 = 512.0;
-    let (col, row) = match frame {
-        SpriteFrame::Idle => (0u32, 0u32),
-        SpriteFrame::Blink => (1, 0),
-        SpriteFrame::Walk => (0, 1),
-        SpriteFrame::Work => (1, 1),
-    };
+    let idx = frame as u32;
+    let col = idx % 3;
+    let row = idx / 3;
     let cx = col as f32 * CELL;
     let cy = row as f32 * CELL;
-    [(cx + 8.0) / ATLAS, (cx + 504.0) / ATLAS, (cy + 4.0) / ATLAS, (cy + 500.0) / ATLAS]
+    [
+        (cx + 8.0) / ATLAS_W,
+        (cx + 504.0) / ATLAS_W,
+        (cy + 4.0) / ATLAS_H,
+        (cy + 500.0) / ATLAS_H,
+    ]
 }
 
 /// Emit a 4-column x 6-row (48-triangle, 144-vertex) curved 2.5D sculptural
-/// relief sprite for one of the 4 provider chibis from the 4x4 animated sheet.
+/// relief sprite for one of the 4 provider chibis from the 6x4 animated sheet.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn append_chibi_sprite(
     out: &mut Vec<f32>,
@@ -1727,6 +1739,7 @@ pub(crate) fn append_chibi_top_overlay(
     status_color: [f32; 4],
     activity: Activity,
     progress: Option<f32>,
+    uses_holo_terminal: bool,
     time: f32,
     phase: f32,
 ) {
@@ -1750,20 +1763,103 @@ pub(crate) fn append_chibi_top_overlay(
         push_v(out, tr, camera_facing, color);
         push_v(out, tl, camera_facing, color);
     };
-    if fill > 0.01 {
-        let bar_center = origin + vec3(0., 1.18, 0.);
+    let diamond = |out: &mut Vec<f32>, center: Vec3, r: f32, color: [f32; 4]| {
+        let top = center + up * r;
+        let bot = center - up * r;
+        let left = center - camera_right * r;
+        let right = center + camera_right * r;
+        push_v(out, top, camera_facing, color);
+        push_v(out, right, camera_facing, color);
+        push_v(out, bot, camera_facing, color);
+        push_v(out, top, camera_facing, color);
+        push_v(out, bot, camera_facing, color);
+        push_v(out, left, camera_facing, color);
+    };
+    if fill > 0.01 && !matches!(activity, Activity::Offline | Activity::Sleeping) {
+        let bar_center = origin + vec3(0., 1.15, 0.);
         quad(out, bar_center, 0.165, 0.022, [0.02, 0.04, 0.06, 0.72]);
         let f = fill.clamp(0.05, 1.0);
         let fill_w = 0.152 * f;
         let fill_center = bar_center + camera_right * (-0.152 + fill_w) + camera_facing * 0.004;
         quad(out, fill_center, fill_w, 0.014, [status_color[0], status_color[1], status_color[2], 0.96]);
     }
-    if matches!(activity, Activity::Talking | Activity::Delegating | Activity::AwaitingApproval) {
-        let dot_col = if activity == Activity::AwaitingApproval {
-            hexa(0xfbbf24, 0.95)
-        } else {
-            [0.95, 0.98, 0.98, 0.92]
-        };
+    if activity == Activity::Working && uses_holo_terminal {
+        let bob = (time * 2.6 + phase).sin() * 0.018;
+        let center = origin + camera_right * 0.30 + vec3(0., 0.64 + bob, 0.) + camera_facing * 0.14;
+        // Outer cyan glow border + dark translucent navy panel
+        quad(out, center, 0.145, 0.102, hexa(0x52e0ff, 0.56));
+        quad(out, center + camera_facing * 0.004, 0.130, 0.088, hexa(0x0c243b, 0.78));
+        // 3 animated pulsing scanline code bars
+        for i in 0..3 {
+            let y_off = 0.042 - i as f32 * 0.042;
+            let pulse = 0.65 + 0.35 * (time * 3.8 + phase + i as f32 * 1.1).sin();
+            let bar_w = [0.095_f32, 0.068, 0.082][i] * (0.78 + 0.22 * pulse);
+            let bar_col = if i == 0 {
+                hexa(0x7beeff, 0.92 * pulse)
+            } else {
+                hexa(0x50d5f7, 0.80 * pulse)
+            };
+            quad(
+                out,
+                center + camera_right * (-0.095 + bar_w) + vec3(0., y_off, 0.) + camera_facing * 0.008,
+                bar_w,
+                0.012,
+                bar_col,
+            );
+        }
+    }
+    if activity == Activity::AwaitingApproval {
+        let hop = (time * 5.2 + phase).sin().abs() * 0.048;
+        let center = origin + vec3(0., 1.28 + hop, 0.);
+        diamond(out, center, 0.125, hexa(0xf59e0b, 0.95));
+        diamond(out, center + camera_facing * 0.003, 0.095, hexa(0xfef3c7, 0.92));
+        // Bold exclamation mark (!)
+        quad(out, center + vec3(0., 0.018, 0.) + camera_facing * 0.006, 0.016, 0.036, hexa(0x92400e, 0.98));
+        quad(out, center + vec3(0., -0.042, 0.) + camera_facing * 0.006, 0.017, 0.015, hexa(0x92400e, 0.98));
+    }
+    if activity == Activity::Celebrating {
+        for i in 0..5 {
+            let ang = time * 2.1 + phase + i as f32 * (std::f32::consts::TAU / 5.0);
+            let rx = ang.cos() * 0.28;
+            let rz = ang.sin() * 0.16;
+            let ry = 0.84 + (i as f32 * 0.11) + (time * 3.4 + i as f32).sin() * 0.06;
+            let star_pos = origin + camera_right * rx + camera_facing * rz + vec3(0., ry, 0.);
+            let col = if i % 2 == 0 {
+                hexa(0xfde047, 0.95)
+            } else {
+                hexa(0xffb8d1, 0.92)
+            };
+            diamond(out, star_pos, 0.040, col);
+            diamond(out, star_pos + camera_facing * 0.002, 0.020, hexa(0xffffff, 0.96));
+        }
+    }
+    if activity == Activity::Failed {
+        let sway = (time * 2.6 + phase).sin() * 0.026;
+        let center = origin + camera_right * sway + vec3(0., 1.32, 0.) + camera_facing * 0.06;
+        // Dark slate-blue mini storm cloud (3 overlapping diamond puffs) + crisp red alert bar
+        diamond(out, center - camera_right * 0.088, 0.086, hexa(0x475569, 0.94));
+        diamond(out, center + camera_right * 0.088, 0.082, hexa(0x475569, 0.94));
+        diamond(out, center + vec3(0., 0.040, 0.), 0.112, hexa(0x334155, 0.96));
+        quad(out, center + vec3(0., -0.056, 0.) + camera_facing * 0.005, 0.066, 0.020, hexa(0xef4444, 0.98));
+    }
+    if activity == Activity::Sleeping {
+        for i in 0..3 {
+            let cyc = (time * 0.55 + phase + i as f32 * 0.33).fract();
+            let alpha = (cyc * std::f32::consts::PI).sin().clamp(0.0, 1.0) * 0.92;
+            let z_pos = origin
+                + camera_right * (0.14 + cyc * 0.22)
+                + vec3(0., 1.00 + cyc * 0.38, 0.)
+                + camera_facing * 0.04;
+            let r = 0.026 + cyc * 0.020;
+            // Stylized Z glyph bars in pale lavender
+            let zcol = hexa(0xc4b5fd, alpha);
+            quad(out, z_pos + vec3(0., r * 0.72, 0.), r, r * 0.22, zcol);
+            quad(out, z_pos, r * 0.55, r * 0.20, zcol);
+            quad(out, z_pos - vec3(0., r * 0.72, 0.), r, r * 0.22, zcol);
+        }
+    }
+    if matches!(activity, Activity::Talking | Activity::Delegating) {
+        let dot_col = [0.95, 0.98, 0.98, 0.92];
         for (i, dx) in [-0.052_f32, 0., 0.052].iter().enumerate() {
             let lift = 1.24 + ((time * 4.2 + phase + i as f32 * 0.9).sin().max(0.)) * 0.026;
             quad(out, origin + camera_right * *dx + vec3(0., lift, 0.), 0.015, 0.015, dot_col);
@@ -1967,7 +2063,14 @@ mod tests {
             (Character::Gemini, 3),
         ] {
             assert_eq!(sprite_row(ch), Some(expected_row));
-            for frame in [SpriteFrame::Idle, SpriteFrame::Blink, SpriteFrame::Walk, SpriteFrame::Work] {
+            for frame in [
+                SpriteFrame::Idle,
+                SpriteFrame::Blink,
+                SpriteFrame::Walk,
+                SpriteFrame::Work,
+                SpriteFrame::Wave,
+                SpriteFrame::Celebrate,
+            ] {
                 let mut out = Vec::new();
                 append_chibi_sprite(
                     &mut out,
@@ -1985,8 +2088,8 @@ mod tests {
                 assert_eq!(out.len() / NPC_STRIDE, 144);
                 assert!(out.iter().all(|v| v.is_finite()));
 
-                let u_min = frame as u32 as f32 * 0.25;
-                let u_max = u_min + 0.25;
+                let u_min = frame as u32 as f32 / 6.0;
+                let u_max = (frame as u32 + 1) as f32 / 6.0;
                 let v_min = expected_row as f32 * 0.25;
                 let v_max = v_min + 0.25;
                 let mut min_y = f32::MAX;
@@ -2024,7 +2127,7 @@ mod tests {
         for v in out.chunks_exact(NPC_STRIDE) {
             min_y = min_y.min(v[1]);
             max_y = max_y.max(v[1]);
-            assert!(v[3] > 0.5 && v[3] < 0.75);
+            assert!(v[3] > 2.0 / 6.0 && v[3] < 3.0 / 6.0);
             assert!(v[7] > 0.5 && v[7] < 0.75);
         }
         assert!((min_y - floor_y).abs() < 0.005);
@@ -2032,14 +2135,14 @@ mod tests {
     }
 
     #[test]
-    fn bundled_chibi_atlas_is_valid_clean_2048_rgba() {
+    fn bundled_chibi_atlas_is_valid_clean_6x4_rgba() {
         let bytes = include_bytes!("sprites/chibi_atlas.png");
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
             .expect("decode chibi_atlas.png")
             .into_rgba8();
-        assert_eq!(img.dimensions(), (2048, 2048));
+        assert_eq!(img.dimensions(), (3072, 2048));
         for row in 0u32..4 {
-            for col in 0u32..4 {
+            for col in 0u32..6 {
                 let x0 = col * 512;
                 let y0 = row * 512;
                 let mut opaque = 0usize;
@@ -2062,34 +2165,43 @@ mod tests {
     }
 
     #[test]
-    fn bundled_bifang_sprite_is_valid_clean_1024_teal_rgba() {
+    fn bundled_bifang_sprite_is_valid_clean_3x2_teal_rgba() {
         let bytes = include_bytes!("sprites/bifang_chibi.png");
         let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
             .expect("decode bifang_chibi.png")
             .into_rgba8();
-        assert_eq!(img.dimensions(), (1024, 1024));
-        for (col, row) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
-            let x0 = col * 512;
-            let y0 = row * 512;
-            let mut teal = 0usize;
-            for y in y0..y0 + 512 {
-                for x in x0..x0 + 512 {
-                    let p = img.get_pixel(x, y);
-                    if p[3] > 200 && p[1] > p[0].saturating_add(18) && p[2] > p[0] {
-                        teal += 1;
+        assert_eq!(img.dimensions(), (1536, 1024));
+        for row in 0u32..2 {
+            for col in 0u32..3 {
+                let x0 = col * 512;
+                let y0 = row * 512;
+                let mut teal = 0usize;
+                for y in y0..y0 + 512 {
+                    for x in x0..x0 + 512 {
+                        let p = img.get_pixel(x, y);
+                        if p[3] > 200 && p[1] > p[0].saturating_add(18) && p[2] > p[0] {
+                            teal += 1;
+                        }
                     }
                 }
-            }
-            assert!(teal > 10_000, "bifang cell ({col},{row}) had only {teal} teal pixels");
-            for (cx, cy) in [(x0, y0), (x0 + 511, y0), (x0, y0 + 511), (x0 + 511, y0 + 511)] {
-                let p = img.get_pixel(cx, cy);
-                assert_eq!(p[3], 0, "corner ({cx},{cy}) should be transparent");
-                let m_excess = i16::from(p[0].min(p[2])) - i16::from(p[1]);
-                assert!(m_excess < 40, "corner ({cx},{cy}) has magenta bleed: {p:?}");
+                assert!(teal > 10_000, "bifang cell ({col},{row}) had only {teal} teal pixels");
+                for (cx, cy) in [(x0, y0), (x0 + 511, y0), (x0, y0 + 511), (x0 + 511, y0 + 511)] {
+                    let p = img.get_pixel(cx, cy);
+                    assert_eq!(p[3], 0, "corner ({cx},{cy}) should be transparent");
+                    let m_excess = i16::from(p[0].min(p[2])) - i16::from(p[1]);
+                    assert!(m_excess < 40, "corner ({cx},{cy}) has magenta bleed: {p:?}");
+                }
             }
         }
         let floor_y = 0.032;
-        for frame in [SpriteFrame::Idle, SpriteFrame::Blink, SpriteFrame::Walk, SpriteFrame::Work] {
+        for frame in [
+            SpriteFrame::Idle,
+            SpriteFrame::Blink,
+            SpriteFrame::Walk,
+            SpriteFrame::Work,
+            SpriteFrame::Wave,
+            SpriteFrame::Celebrate,
+        ] {
             let mut out = Vec::new();
             append_bifang_sprite(
                 &mut out,

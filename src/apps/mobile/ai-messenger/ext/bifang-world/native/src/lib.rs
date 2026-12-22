@@ -170,9 +170,12 @@ impl GpuRenderer for Cabin {
                 agent.activity,
                 agents::Activity::Walking
                     | agents::Activity::Working
+                    | agents::Activity::AwaitingApproval
                     | agents::Activity::Talking
                     | agents::Activity::Delegating
                     | agents::Activity::Celebrating
+                    | agents::Activity::Failed
+                    | agents::Activity::Sleeping
             )
         });
         !self.paused

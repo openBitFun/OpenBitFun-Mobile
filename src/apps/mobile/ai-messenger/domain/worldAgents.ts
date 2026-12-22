@@ -146,7 +146,12 @@ function sessionSignals(state: State, session: RemoteSession): AgentSignals {
   return { task, run, approval, proposal: undefined, recentIncoming: undefined, recentMessage: undefined, recentCompleted: undefined };
 }
 
-function activityFor(signals: AgentSignals, availability: Agent["availability"], remote?: RemoteSession): WorldAgentActivity {
+function activityFor(
+  signals: AgentSignals,
+  availability: Agent["availability"],
+  remote?: RemoteSession,
+  bedtime = false,
+): WorldAgentActivity {
   if (availability === "offline" || remote?.status === "offline") return "offline";
   if (signals.approval || remote?.status === "awaiting_approval" || signals.task?.status === "needs_input" || signals.run?.status === "waiting_approval") return "awaiting_approval";
   if (signals.proposal) return "delegating";
@@ -155,10 +160,12 @@ function activityFor(signals: AgentSignals, availability: Agent["availability"],
   if (signals.recentIncoming) return "talking";
   if (signals.recentMessage) return "talking";
   if (signals.recentCompleted || remote?.status === "completed") return "celebrating";
+  if (signals.task?.status === "paused" || signals.run?.status === "paused") return "sleeping";
   // A connected Agent can be busy before its task/run record reaches this
   // device. Preserve that presence instead of showing it as idle while the
   // product state is still catching up.
   if (availability === "busy") return "working";
+  if (bedtime) return "sleeping";
   return "idle";
 }
 
@@ -181,6 +188,10 @@ function roomFor(agentId: string, activity: WorldAgentActivity, isPrimary: boole
   if (isPrimary || activity === "awaiting_approval" || activity === "delegating") return "cabin";
   if (activity === "working") return "studio";
   if (activity === "celebrating") return "garden";
+  if (activity === "sleeping") {
+    const rooms: readonly WorldAgentRoom[] = ["cabin", "garden", "studio"];
+    return rooms[hash(agentId) % rooms.length]!;
+  }
   return hash(agentId) % 2 === 0 ? "studio" : "garden";
 }
 
@@ -200,9 +211,9 @@ function progressFor(signals: AgentSignals, remote?: RemoteSession): number | nu
   return null;
 }
 
-function npcForAgent(state: State, agent: Agent, now: number, index: number): WorldAgentNpc {
+function npcForAgent(state: State, agent: Agent, now: number, index: number, bedtime = false): WorldAgentNpc {
   const signals = taskSignals(state, agent.id, now);
-  const activity = activityFor(signals, agent.availability);
+  const activity = activityFor(signals, agent.availability, undefined, bedtime);
   const room = roomFor(agent.id, activity, !!agent.isPrimary);
   const recent = [signals.recentMessage, signals.recentIncoming]
     .filter((message): message is Message => !!message)
@@ -230,9 +241,9 @@ function npcForAgent(state: State, agent: Agent, now: number, index: number): Wo
   };
 }
 
-function npcForSession(state: State, session: RemoteSession, now: number, index: number): WorldAgentNpc {
+function npcForSession(state: State, session: RemoteSession, now: number, index: number, bedtime = false): WorldAgentNpc {
   const signals = sessionSignals(state, session);
-  const activity = activityFor(signals, session.status === "offline" ? "offline" : "busy", session);
+  const activity = activityFor(signals, session.status === "offline" ? "offline" : "busy", session, bedtime);
   const room = roomFor(`session:${session.id}`, activity, false);
   const agent = state.agents.find(item => item.id === state.tasks.find(task => task.id === session.linkedTaskId)?.ownerAgentId);
   return {
@@ -258,14 +269,56 @@ function npcForSession(state: State, session: RemoteSession, now: number, index:
   };
 }
 
+export const MAX_VISIBLE_WORLD_AGENTS = 6;
+
+export function worldAgentPriority(activity: WorldAgentActivity): number {
+  switch (activity) {
+    case "awaiting_approval": return 100;
+    case "failed": return 90;
+    case "delegating": return 80;
+    case "talking": return 70;
+    case "working": return 60;
+    case "celebrating": return 50;
+    case "walking": return 40;
+    case "idle": return 30;
+    case "sleeping": return 20;
+    case "offline": return 10;
+  }
+}
+
+export function selectVisibleWorldAgents(
+  agents: readonly WorldAgentNpc[],
+  maxVisible = MAX_VISIBLE_WORLD_AGENTS,
+): { visible: WorldAgentNpc[]; overflowCount: number } {
+  if (agents.length <= maxVisible) return { visible: [...agents], overflowCount: 0 };
+  const primary = agents.find(agent => agent.id === "bifang" || agent.avatar === "bifang");
+  const others = agents
+    .filter(agent => agent !== primary)
+    .sort((a, b) => {
+      const pDiff = worldAgentPriority(b.activity) - worldAgentPriority(a.activity);
+      if (pDiff !== 0) return pDiff;
+      const uDiff = b.updatedAt - a.updatedAt;
+      if (uDiff !== 0) return uDiff;
+      return a.id.localeCompare(b.id);
+    });
+  const limit = Math.max(0, maxVisible - (primary ? 1 : 0));
+  const visible = primary ? [primary, ...others.slice(0, limit)] : others.slice(0, limit);
+  return { visible, overflowCount: Math.max(0, agents.length - visible.length) };
+}
+
 /**
  * Converts the product state into stable NPCs. Rendering stays deliberately
  * dumb: every visible action is represented by an activity, focus and speech
  * field, so native, WebGL and future renderers can share the same contract.
  */
-export function projectWorldAgents(state: State, now = Date.now()): WorldAgentNpc[] {
-  const agents = state.agents.map((agent, index) => npcForAgent(state, agent, now, index));
-  const sessions = state.remoteSessions.map((session, index) => npcForSession(state, session, now, index));
+export function projectWorldAgents(
+  state: State,
+  now = Date.now(),
+  options: { bedtime?: boolean } = {},
+): WorldAgentNpc[] {
+  const bedtime = !!options.bedtime;
+  const agents = state.agents.map((agent, index) => npcForAgent(state, agent, now, index, bedtime));
+  const sessions = state.remoteSessions.map((session, index) => npcForSession(state, session, now, index, bedtime));
   return [...agents, ...sessions];
 }
 

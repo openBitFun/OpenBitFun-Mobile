@@ -39,6 +39,7 @@ fn draw_cabin() {
         ("npc-close", false, false, false),
         ("npc-lineup", false, false, false),
         ("npc-night", false, true, false),
+        ("npc-states", false, false, false),
     ] {
         let card = match name {
             "online" => "board",
@@ -48,7 +49,7 @@ fn draw_cabin() {
         };
         let station = !card.is_empty();
         let is_npc = name.starts_with("npc");
-        let scale = if near || station || name == "npc-close" || name == "npc-lineup" || name == "npc" {
+        let scale = if near || station || name == "npc-close" || name == "npc-lineup" || name == "npc" || name == "npc-states" {
             2
         } else {
             1
@@ -61,7 +62,66 @@ fn draw_cabin() {
             serde_json::json!({})
         };
         cabin.set_prop("room", Some(&settings));
-        if name == "npc-lineup" {
+        if name == "npc-states" {
+            // 7 non-Bifang agents demonstrating the 6-agent cap (5 non-Bifang + Bifang),
+            // priority sorting, front-row awaiting wave, failed storm cloud, desk vs
+            // floating holo-terminal working, and garden celebration sparkles.
+            cabin.set_prop(
+                "agents",
+                Some(&serde_json::json!([
+                    {
+                        "id": "claude", "agentId": "claude", "source": "agent",
+                        "name": "Claude 大小姐", "role": "审批等待", "avatar": "plush",
+                        "character": "claude", "room": "cabin",
+                        "position": { "x": 0.5, "y": 0.8 }, "activity": "awaiting_approval",
+                        "statusLabel": "等你确认", "updatedAt": 10_u64,
+                    },
+                    {
+                        "id": "deepseek", "agentId": "deepseek", "source": "agent",
+                        "name": "DeepSeek 鲸鱼娘", "role": "推理异常", "avatar": "plush",
+                        "character": "deepseek", "room": "cabin",
+                        "position": { "x": 0.25, "y": 0.55 }, "activity": "failed",
+                        "statusLabel": "遇到问题", "updatedAt": 9_u64,
+                    },
+                    {
+                        "id": "gpt", "agentId": "gpt", "source": "agent",
+                        "name": "GPT 龙娘", "role": "主工位", "avatar": "plush",
+                        "character": "gpt", "room": "studio",
+                        "position": { "x": 0.65, "y": 0.42 }, "activity": "working",
+                        "statusLabel": "正在工作", "progress": 0.72, "updatedAt": 8_u64,
+                    },
+                    {
+                        "id": "gemini", "agentId": "gemini", "source": "agent",
+                        "name": "Gemini 星娘", "role": "辅助终端", "avatar": "plush",
+                        "character": "gemini", "room": "studio",
+                        "position": { "x": 0.55, "y": 0.68 }, "activity": "working",
+                        "statusLabel": "全息办公", "progress": 0.44, "updatedAt": 7_u64,
+                    },
+                    {
+                        "id": "session:build-ok", "agentId": "deepseek", "source": "remote_session",
+                        "name": "构建完成", "role": "已交付", "avatar": "plush",
+                        "character": "deepseek", "room": "garden",
+                        "position": { "x": 0.72, "y": 0.82 }, "activity": "celebrating",
+                        "statusLabel": "刚刚完成", "progress": 1.0, "updatedAt": 6_u64,
+                    },
+                    {
+                        "id": "idle-folded", "agentId": "gpt", "source": "agent",
+                        "name": "折叠空闲", "role": "应折叠", "avatar": "plush",
+                        "character": "gpt", "room": "garden",
+                        "position": { "x": 0.2, "y": 0.2 }, "activity": "idle",
+                        "statusLabel": "待命", "updatedAt": 5_u64,
+                    },
+                    {
+                        "id": "offline-folded", "agentId": "claude", "source": "agent",
+                        "name": "折叠离线", "role": "应折叠", "avatar": "plush",
+                        "character": "claude", "room": "garden",
+                        "position": { "x": 0.8, "y": 0.2 }, "activity": "offline",
+                        "statusLabel": "离线", "updatedAt": 4_u64,
+                    }
+                ])),
+            );
+            cabin.set_prop("encounters", Some(&serde_json::json!([])));
+        } else if name == "npc-lineup" {
             // Side-by-side close-up lineup on the open front meadow terrace
             // with Bifang resting back at its window spot so all 4 girls shine.
             cabin.set_prop(
@@ -325,7 +385,66 @@ fn draw_cabin() {
         for _ in 0..(time * 60.) as usize {
             cabin.motion.advance(1. / 60.);
         }
-        if name == "npc-lineup" {
+        if name == "npc-states" {
+            // 7 non-Bifang agents demonstrating the 6-agent cap (5 non-Bifang + Bifang),
+            // priority sorting, front-row awaiting wave, failed storm cloud, desk vs
+            // floating holo-terminal working, and garden celebration sparkles.
+            cabin.set_prop(
+                "agents",
+                Some(&serde_json::json!([
+                    {
+                        "id": "claude", "agentId": "claude", "source": "agent",
+                        "name": "Claude 大小姐", "role": "审批等待", "avatar": "plush",
+                        "character": "claude", "room": "cabin",
+                        "position": { "x": 0.5, "y": 0.8 }, "activity": "awaiting_approval",
+                        "statusLabel": "等你确认", "updatedAt": 10_u64,
+                    },
+                    {
+                        "id": "deepseek", "agentId": "deepseek", "source": "agent",
+                        "name": "DeepSeek 鲸鱼娘", "role": "推理异常", "avatar": "plush",
+                        "character": "deepseek", "room": "cabin",
+                        "position": { "x": 0.25, "y": 0.55 }, "activity": "failed",
+                        "statusLabel": "遇到问题", "updatedAt": 9_u64,
+                    },
+                    {
+                        "id": "gpt", "agentId": "gpt", "source": "agent",
+                        "name": "GPT 龙娘", "role": "主工位", "avatar": "plush",
+                        "character": "gpt", "room": "studio",
+                        "position": { "x": 0.65, "y": 0.42 }, "activity": "working",
+                        "statusLabel": "正在工作", "progress": 0.72, "updatedAt": 8_u64,
+                    },
+                    {
+                        "id": "gemini", "agentId": "gemini", "source": "agent",
+                        "name": "Gemini 星娘", "role": "辅助终端", "avatar": "plush",
+                        "character": "gemini", "room": "studio",
+                        "position": { "x": 0.55, "y": 0.68 }, "activity": "working",
+                        "statusLabel": "全息办公", "progress": 0.44, "updatedAt": 7_u64,
+                    },
+                    {
+                        "id": "session:build-ok", "agentId": "deepseek", "source": "remote_session",
+                        "name": "构建完成", "role": "已交付", "avatar": "plush",
+                        "character": "deepseek", "room": "garden",
+                        "position": { "x": 0.72, "y": 0.82 }, "activity": "celebrating",
+                        "statusLabel": "刚刚完成", "progress": 1.0, "updatedAt": 6_u64,
+                    },
+                    {
+                        "id": "idle-folded", "agentId": "gpt", "source": "agent",
+                        "name": "折叠空闲", "role": "应折叠", "avatar": "plush",
+                        "character": "gpt", "room": "garden",
+                        "position": { "x": 0.2, "y": 0.2 }, "activity": "idle",
+                        "statusLabel": "待命", "updatedAt": 5_u64,
+                    },
+                    {
+                        "id": "offline-folded", "agentId": "claude", "source": "agent",
+                        "name": "折叠离线", "role": "应折叠", "avatar": "plush",
+                        "character": "claude", "room": "garden",
+                        "position": { "x": 0.8, "y": 0.2 }, "activity": "offline",
+                        "statusLabel": "离线", "updatedAt": 4_u64,
+                    }
+                ])),
+            );
+            cabin.set_prop("encounters", Some(&serde_json::json!([])));
+        } else if name == "npc-lineup" {
             cabin.motion.zoom = 0.36;
             cabin.motion.orbit = [-0.78, -0.22];
             cabin.motion.travel.go(travel::Place::Cabin, glam::vec3(0.62, 0.735, -1.52), true);

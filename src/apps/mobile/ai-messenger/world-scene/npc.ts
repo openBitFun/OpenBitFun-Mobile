@@ -26,6 +26,8 @@ export interface AgentNpcDefinition {
   status: string;
   progress?: number;
   character?: WorldAgentCharacter;
+  targetAgentId?: string | null;
+  updatedAt?: number;
   localPosition: [number, number];
   waypoints?: Array<[number, number]>;
   assetUrl?: string;
@@ -167,26 +169,62 @@ const STATUS_COLOR: Record<AgentNpcActivity, string> = {
   offline: "#64748b",
 };
 
-const UNIFIED_SLOTS: Record<RoomId, readonly [number, number][]> = {
-  cabin: [
-    [-1.48, -0.28],
-    [-0.22, -1.28],
-    [0.05, 0.72],
-    [-1.05, 0.22],
-  ],
-  studio: [
-    [1.92, -0.58],
-    [2.18, 0.18],
-    [1.56, 0.24],
-    [1.62, -1.05],
-  ],
-  garden: [
-    [-0.42, 2.24],
-    [0.68, 2.26],
-    [-1.25, 1.88],
-    [1.42, 1.88],
-  ],
-};
+// Activity-driven multi-agent slot pools (max 5 non-Bifang + Bifang = 6 on screen).
+const MAX_VISIBLE_NON_BIFANG = 5;
+
+const WORK_SLOTS: ReadonlyArray<readonly [number, number, boolean]> = [
+  [2.18, -0.78, true],   // Studio main computer desk (clear of swivel chair)
+  [1.56, -0.56, false],  // Studio aux left
+  [2.34, 0.14, false],   // Studio aux front
+  [2.46, -0.34, false],  // Studio bookshelf side
+  [-1.02, -0.22, false], // Cabin tea table left
+  [0.36, -0.35, false],  // Cabin tea table right
+  [-2.38, -0.42, false], // Cabin corkboard / calendar
+  [-1.55, 2.02, false],  // Garden veranda deck
+];
+const AWAITING_SLOTS: ReadonlyArray<readonly [number, number]> = [
+  [-0.56, 1.98],
+  [0.18, 1.92],
+  [1.02, 1.84],
+  [0.42, 0.86],
+];
+const CELEBRATING_SLOTS: ReadonlyArray<readonly [number, number]> = [
+  [1.42, 1.92],
+  [0.68, 2.26],
+  [-0.42, 2.24],
+  [0.05, 0.72],
+];
+const REST_SLOTS: ReadonlyArray<readonly [number, number]> = [
+  [-1.48, -0.28],
+  [-0.22, -1.28],
+  [1.12, -0.05],
+  [-1.05, 0.22],
+  [-1.25, 1.88],
+  [0.68, 2.26],
+  [-0.42, 2.24],
+  [1.56, 0.24],
+];
+const OFFLINE_SLOTS: ReadonlyArray<readonly [number, number]> = [
+  [-2.55, 1.48],
+  [2.52, 0.88],
+  [-2.42, 0.15],
+  [2.48, 2.48],
+];
+
+function activityPriority(activity: AgentNpcActivity): number {
+  switch (activity) {
+    case "awaiting": return 100;
+    case "failed": return 90;
+    case "delegating": return 80;
+    case "talking": return 70;
+    case "working": return 60;
+    case "celebrating": return 50;
+    case "walking": return 40;
+    case "idle": return 30;
+    case "sleeping": return 20;
+    case "offline": return 10;
+  }
+}
 
 function resolveCharacter(def: AgentNpcDefinition): WorldAgentCharacter {
   if (def.character) return def.character;
@@ -208,7 +246,7 @@ function hash(value: string): number {
   return result;
 }
 
-type SpriteFrame = 0 | 1 | 2 | 3; // 0=idle, 1=blink, 2=walk, 3=work
+type SpriteFrame = 0 | 1 | 2 | 3 | 4 | 5; // 0=idle, 1=blink, 2=walk, 3=work, 4=wave, 5=celebrate
 
 const SPRITE_ROWS: Partial<Record<WorldAgentCharacter, number>> = {
   deepseek: 0,
@@ -220,8 +258,10 @@ const SPRITE_ROWS: Partial<Record<WorldAgentCharacter, number>> = {
 const BIFANG_FRAME_CELLS: Record<SpriteFrame, [number, number]> = {
   0: [0, 0],
   1: [1, 0],
-  2: [0, 1],
-  3: [1, 1],
+  2: [2, 0],
+  3: [0, 1],
+  4: [1, 1],
+  5: [2, 1],
 };
 
 function applySpriteUv(geom: THREE.PlaneGeometry, col: number, row: number, cols: number, rows: number) {
@@ -246,11 +286,13 @@ function applySpriteUv(geom: THREE.PlaneGeometry, col: number, row: number, cols
   uv.needsUpdate = true;
 }
 
-function selectAgentFrame(activity: AgentNpcActivity, nowSec: number, phase: number): SpriteFrame {
+function selectAgentFrame(activity: AgentNpcActivity, nowSec: number, phase: number, isMoving: boolean): SpriteFrame {
+  if (isMoving) return ((nowSec * 4.6 + phase) % 1) < 0.52 ? 2 : 0;
   if (activity === "sleeping") return 1;
-  if (activity === "working" || activity === "delegating") return 3;
+  if (activity === "working") return 3;
+  if (activity === "awaiting" || activity === "delegating" || activity === "talking") return 4;
   if (activity === "walking") return ((nowSec * 4.2 + phase) % 1) < 0.52 ? 2 : 0;
-  if (activity === "celebrating") return Math.abs(Math.sin(nowSec * 5.8 + phase)) > 0.55 ? 1 : 0;
+  if (activity === "celebrating") return 5;
   const cycle = (nowSec + phase * 1.7) % 4.6;
   return cycle > 4.44 ? 1 : 0;
 }
@@ -299,7 +341,7 @@ function buildChibiSprite(row: number): BuiltNpcVisual {
     pos.setZ(i, bulge);
   }
   pos.needsUpdate = true;
-  applySpriteUv(geom, 0, row, 4, 4);
+  applySpriteUv(geom, 0, row, 6, 4);
   geom.computeVertexNormals();
 
   const atlasTex = getChibiAtlasTexture();
@@ -451,6 +493,12 @@ type NpcRecord = AgentNpcDefinition & {
   labelTex: THREE.CanvasTexture;
   shadow: THREE.Mesh;
   halo: THREE.Mesh;
+  holoTerminal: THREE.Group;
+  awaitBadge: THREE.Group;
+  failCloud: THREE.Group;
+  celebrateStars: THREE.Group;
+  sleepZzz: THREE.Group;
+  usesHoloTerminal: boolean;
   target: THREE.Vector3;
   waypointIndex: number;
   pause: number;
@@ -531,30 +579,191 @@ function setLabel(record: NpcRecord) {
   (record.halo.material as THREE.MeshBasicMaterial).color.set(STATUS_COLOR[record.activity]);
 }
 
-function allocateSlots(definitions: readonly AgentNpcDefinition[]): Map<string, [number, number]> {
+function makeStateVfx() {
+  // Floating holographic mini-terminal for overflow working agents
+  const holoTerminal = new THREE.Group();
+  const holoBorder = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.29, 0.20),
+    new THREE.MeshBasicMaterial({ color: 0x52e0ff, transparent: true, opacity: 0.58, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  const holoBg = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.26, 0.17),
+    new THREE.MeshBasicMaterial({ color: 0x0c243b, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false }),
+  );
+  holoBg.position.z = 0.004;
+  holoTerminal.add(holoBorder, holoBg);
+  for (let i = 0; i < 3; i++) {
+    const bar = new THREE.Mesh(
+      new THREE.PlaneGeometry([0.19, 0.13, 0.16][i], 0.022),
+      new THREE.MeshBasicMaterial({ color: i === 0 ? 0x7beeff : 0x50d5f7, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    bar.position.set(-0.02 + i * 0.008, 0.045 - i * 0.045, 0.008);
+    holoTerminal.add(bar);
+  }
+  holoTerminal.position.set(0.34, 0.46, 0.12);
+  holoTerminal.visible = false;
+
+  // Awaiting approval pulsing amber (!) badge
+  const awaitBadge = new THREE.Group();
+  const abOuter = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.115, 0),
+    new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.96 }),
+  );
+  abOuter.scale.set(1, 1, 0.3);
+  const abInner = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.086, 0),
+    new THREE.MeshBasicMaterial({ color: 0xfef3c7 }),
+  );
+  abInner.scale.set(1, 1, 0.3);
+  abInner.position.z = 0.015;
+  const exBar = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.068, 0.018), new THREE.MeshBasicMaterial({ color: 0x92400e }));
+  exBar.position.set(0, 0.016, 0.032);
+  const exDot = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.026, 0.018), new THREE.MeshBasicMaterial({ color: 0x92400e }));
+  exDot.position.set(0, -0.042, 0.032);
+  awaitBadge.add(abOuter, abInner, exBar, exDot);
+  awaitBadge.position.set(0, 1.32, 0);
+  awaitBadge.visible = false;
+
+  // Failed dark mini storm cloud + red alert bar
+  const failCloud = new THREE.Group();
+  const cloudMatA = new THREE.MeshBasicMaterial({ color: 0x475569, transparent: true, opacity: 0.92 });
+  const cloudMatB = new THREE.MeshBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.95 });
+  const pL = new THREE.Mesh(new THREE.SphereGeometry(0.062, 8, 6), cloudMatA);
+  pL.position.set(-0.068, 0, 0);
+  const pR = new THREE.Mesh(new THREE.SphereGeometry(0.058, 8, 6), cloudMatA);
+  pR.position.set(0.068, 0, 0);
+  const pC = new THREE.Mesh(new THREE.SphereGeometry(0.082, 8, 6), cloudMatB);
+  pC.position.set(0, 0.03, 0);
+  const fBar = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.026, 0.02), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+  fBar.position.set(0, -0.045, 0.04);
+  failCloud.add(pL, pR, pC, fBar);
+  failCloud.position.set(0, 1.34, 0);
+  failCloud.scale.setScalar(1.22);
+  failCloud.visible = false;
+
+  // Celebrating orbiting golden/pastel star sparkles
+  const celebrateStars = new THREE.Group();
+  for (let i = 0; i < 5; i++) {
+    const star = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.042, 0),
+      new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0xfde047 : 0xffb8d1 }),
+    );
+    celebrateStars.add(star);
+  }
+  celebrateStars.visible = false;
+
+  // Sleeping staggered pale-lavender Zzz bars
+  const sleepZzz = new THREE.Group();
+  for (let i = 0; i < 3; i++) {
+    const zGlyph = new THREE.Group();
+    const zMat = new THREE.MeshBasicMaterial({ color: 0xc4b5fd, transparent: true, opacity: 0.85, depthWrite: false });
+    const top = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.016, 0.01), zMat);
+    top.position.y = 0.028;
+    const mid = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.014, 0.01), zMat);
+    mid.rotation.z = 0.55;
+    const bot = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.016, 0.01), zMat);
+    bot.position.y = -0.028;
+    zGlyph.add(top, mid, bot);
+    sleepZzz.add(zGlyph);
+  }
+  sleepZzz.visible = false;
+
+  return { holoTerminal, awaitBadge, failCloud, celebrateStars, sleepZzz };
+}
+
+function isSlotClear(x: number, z: number, placed: ReadonlyArray<readonly [number, number]>, minDist: number): boolean {
+  if (x < -2.85 || x > 2.85 || z < -2.55 || z > 2.75) return false;
+  if (Math.hypot(x - 0.62, z + 1.52) < 0.72) return false;
+  if (Math.hypot(x + 0.35, z + 0.25) < 0.64) return false;
+  return placed.every(([px, pz]) => Math.hypot(x - px, z - pz) >= minDist);
+}
+
+function allocateSlots(
+  definitions: readonly AgentNpcDefinition[],
+  bifangAnchor?: THREE.Vector3,
+): Map<string, { pos: [number, number]; usesDesk: boolean }> {
   const placed: Array<[number, number]> = [];
-  const result = new Map<string, [number, number]>();
-  const minDist = 0.82;
-  const isClear = (x: number, z: number) =>
-    placed.every(([px, pz]) => Math.hypot(x - px, z - pz) >= minDist);
+  const partners = new Map<string, [number, number]>();
+  if (bifangAnchor) partners.set("bifang", [bifangAnchor.x, bifangAnchor.z]);
+  const result = new Map<string, { pos: [number, number]; usesDesk: boolean }>();
+  const minDist = 0.80;
 
   for (const def of definitions) {
-    const candidates = [
-      def.localPosition,
-      ...UNIFIED_SLOTS[def.room],
-      ...UNIFIED_SLOTS.cabin,
-      ...UNIFIED_SLOTS.studio,
-      ...UNIFIED_SLOTS.garden,
-    ];
-    let chosen: [number, number] = candidates[0] ?? [0, 0];
-    for (const [cx, cz] of candidates) {
-      if (isClear(cx, cz)) {
-        chosen = [cx, cz];
-        break;
+    let chosen: [number, number] | null = null;
+    let usesDesk = false;
+
+    if ((def.activity === "delegating" || def.activity === "talking") && def.targetAgentId) {
+      const targetPos = partners.get(def.targetAgentId);
+      if (targetPos) {
+        for (let i = 0; i < 8; i++) {
+          const ang = (i / 8) * Math.PI * 2 + 0.35;
+          const cx = targetPos[0] + Math.cos(ang) * 0.88;
+          const cz = targetPos[1] + Math.sin(ang) * 0.88;
+          if (isSlotClear(cx, cz, placed, minDist)) {
+            chosen = [cx, cz];
+            break;
+          }
+        }
       }
     }
+
+    if (!chosen) {
+      if (def.activity === "working") {
+        for (const [x, z, desk] of WORK_SLOTS) {
+          if (isSlotClear(x, z, placed, minDist)) {
+            chosen = [x, z];
+            usesDesk = desk;
+            break;
+          }
+        }
+      } else if (def.activity === "awaiting") {
+        for (const [x, z] of AWAITING_SLOTS) {
+          if (isSlotClear(x, z, placed, minDist)) {
+            chosen = [x, z];
+            break;
+          }
+        }
+      } else if (def.activity === "celebrating") {
+        for (const [x, z] of CELEBRATING_SLOTS) {
+          if (isSlotClear(x, z, placed, minDist)) {
+            chosen = [x, z];
+            break;
+          }
+        }
+      } else if (def.activity === "offline") {
+        for (const [x, z] of OFFLINE_SLOTS) {
+          if (isSlotClear(x, z, placed, minDist)) {
+            chosen = [x, z];
+            break;
+          }
+        }
+      }
+    }
+
+    if (!chosen) {
+      const start = hash(def.id) % REST_SLOTS.length;
+      for (let off = 0; off < REST_SLOTS.length; off++) {
+        const [x, z] = REST_SLOTS[(start + off) % REST_SLOTS.length];
+        if (isSlotClear(x, z, placed, minDist)) {
+          chosen = [x, z];
+          break;
+        }
+      }
+    }
+    if (!chosen) {
+      for (const [x, z, desk] of WORK_SLOTS) {
+        if (isSlotClear(x, z, placed, minDist)) {
+          chosen = [x, z];
+          usesDesk = desk;
+          break;
+        }
+      }
+    }
+    if (!chosen) chosen = [REST_SLOTS[hash(def.id) % REST_SLOTS.length][0], REST_SLOTS[hash(def.id) % REST_SLOTS.length][1]];
+
     placed.push(chosen);
-    result.set(def.id, chosen);
+    partners.set(def.id, chosen);
+    result.set(def.id, { pos: chosen, usesDesk });
   }
   return result;
 }
@@ -572,7 +781,15 @@ export class AgentNpcManager {
   }
 
   sync(definitions: readonly AgentNpcDefinition[], encounters: readonly WorldAgentEncounter[] = []) {
-    const wanted = new Set(definitions.map(d => d.id));
+    const sorted = [...definitions].sort((a, b) => {
+      const pDiff = activityPriority(b.activity) - activityPriority(a.activity);
+      if (pDiff !== 0) return pDiff;
+      const uDiff = (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+      if (uDiff !== 0) return uDiff;
+      return a.id.localeCompare(b.id);
+    });
+    const visible = sorted.slice(0, MAX_VISIBLE_NON_BIFANG);
+    const wanted = new Set(visible.map(d => d.id));
     for (const [id, record] of this.records) {
       if (wanted.has(id)) continue;
       record.root.removeFromParent();
@@ -581,14 +798,17 @@ export class AgentNpcManager {
       this.records.delete(id);
     }
 
-    const slots = allocateSlots(definitions);
-    for (const definition of definitions) {
+    const slots = allocateSlots(visible, this.options.anchorFor?.("bifang"));
+    for (const definition of visible) {
       const character = resolveCharacter(definition);
-      const [sx, sz] = slots.get(definition.id) ?? definition.localPosition;
+      const assigned = slots.get(definition.id) ?? { pos: definition.localPosition, usesDesk: false };
+      const [sx, sz] = assigned.pos;
       const sy = floorYAt(sx, sz);
+      const usesHoloTerminal = definition.activity === "working" && !assigned.usesDesk;
       const existing = this.records.get(definition.id);
       if (existing && existing.character === character) {
         Object.assign(existing, definition);
+        existing.usesHoloTerminal = usesHoloTerminal;
         existing.target.set(sx, sy, sz);
         setLabel(existing);
         continue;
@@ -643,6 +863,9 @@ export class AgentNpcManager {
       label.scale.set(1.06, 0.23, 1);
       root.add(label);
 
+      const vfx = makeStateVfx();
+      root.add(vfx.holoTerminal, vfx.awaitBadge, vfx.failCloud, vfx.celebrateStars, vfx.sleepZzz);
+
       const target = new THREE.Vector3(sx, sy, sz);
       root.position.copy(target);
       mesh.hitBox.userData.npcId = definition.id;
@@ -670,6 +893,12 @@ export class AgentNpcManager {
         labelTex,
         shadow,
         halo,
+        holoTerminal: vfx.holoTerminal,
+        awaitBadge: vfx.awaitBadge,
+        failCloud: vfx.failCloud,
+        celebrateStars: vfx.celebrateStars,
+        sleepZzz: vfx.sleepZzz,
+        usesHoloTerminal,
         target,
         waypointIndex: 0,
         pause: 1.5 + (hash(definition.id) % 120) / 100,
@@ -761,10 +990,29 @@ export class AgentNpcManager {
         setLabel(record);
       }
 
-      const moving = record.activity === "walking" || record.activity === "working" || record.activity === "delegating";
       let moveDirX = 0;
       let moveDirZ = 0;
-      if (record.activity === "walking" && record.waypoints && record.waypoints.length > 1) {
+      let isMoving = false;
+      const toTarget = new THREE.Vector3(record.target.x - record.root.position.x, 0, record.target.z - record.root.position.z);
+      const targetDist = toTarget.length();
+      if (targetDist > 0.08) {
+        toTarget.divideScalar(targetDist);
+        // Gently detour around the central coffee table at (-0.35, -0.25)
+        const toTable = new THREE.Vector3(record.root.position.x + 0.35, 0, record.root.position.z + 0.25);
+        if (toTable.length() < 0.72 && toTable.dot(toTarget) < 0) {
+          const tangent = new THREE.Vector3(-toTarget.z, 0, toTarget.x);
+          if (tangent.dot(toTable) < 0) tangent.negate();
+          toTarget.addScaledVector(tangent, 0.85).normalize();
+        }
+        moveDirX = toTarget.x;
+        moveDirZ = toTarget.z;
+        isMoving = true;
+        record.root.position.addScaledVector(toTarget, Math.min(targetDist, dt * 0.78));
+        record.root.position.y = floorYAt(record.root.position.x, record.root.position.z);
+        if (!record.isSprite) {
+          record.body.rotation.y = Math.atan2(toTarget.x, toTarget.z);
+        }
+      } else if (record.activity === "walking" && record.waypoints && record.waypoints.length > 1) {
         const [wx, wz] = record.waypoints[record.waypointIndex % record.waypoints.length];
         const delta = new THREE.Vector3(wx - record.root.position.x, 0, wz - record.root.position.z);
         const dist = delta.length();
@@ -778,7 +1026,8 @@ export class AgentNpcManager {
           delta.normalize();
           moveDirX = delta.x;
           moveDirZ = delta.z;
-          record.root.position.addScaledVector(delta, Math.min(dist, dt * 0.28));
+          isMoving = true;
+          record.root.position.addScaledVector(delta, Math.min(dist, dt * 0.34));
           record.root.position.y = floorYAt(record.root.position.x, record.root.position.z);
           if (!record.isSprite) {
             record.body.rotation.y = Math.atan2(delta.x, delta.z);
@@ -788,26 +1037,46 @@ export class AgentNpcManager {
         record.body.rotation.y = Math.PI * 0.24 + Math.sin(t * 0.8 + phase) * 0.14;
       }
 
-      const bob = moving ? Math.abs(Math.sin(t * 6.0 + phase)) * 0.025 : Math.sin(t * 2.1 + phase) * 0.008;
+      let bob = Math.sin(t * 2.1 + phase) * 0.008;
+      if (isMoving || record.activity === "walking") {
+        bob = Math.abs(Math.sin(t * 6.0 + phase)) * 0.024;
+      } else if (record.activity === "awaiting") {
+        bob = Math.abs(Math.sin(t * 5.2 + phase)) * 0.042;
+      } else if (record.activity === "celebrating") {
+        const c = (t * 2.2 + phase) % 1;
+        bob = c < 0.35
+          ? Math.sin((c / 0.35) * Math.PI) * 0.095
+          : c < 0.62
+            ? Math.sin(((c - 0.35) / 0.27) * Math.PI) * 0.055
+            : c < 0.82
+              ? Math.sin(((c - 0.62) / 0.20) * Math.PI) * 0.026
+              : 0;
+      } else if (record.activity === "failed") {
+        bob = -0.026;
+      } else if (record.activity === "sleeping") {
+        bob = -0.015;
+      }
       record.body.position.y = bob;
       if (record.isSprite) {
         const cam = this.options.camera;
         const yawOffset = Math.max(-0.18, Math.min(0.18, -record.root.position.x * 0.08 + Math.sin(t * 0.9 + phase) * 0.04));
+        let camYaw = Math.PI * 0.25;
         if (cam) {
           const dx = cam.position.x - record.root.position.x;
           const dz = cam.position.z - record.root.position.z;
-          const yaw = Math.atan2(dx, dz);
+          camYaw = Math.atan2(dx, dz);
           record.body.rotation.order = "YXZ";
-          record.body.rotation.y = yaw + yawOffset;
+          record.body.rotation.y = camYaw + yawOffset;
           record.body.rotation.x = -0.12;
           if (Math.hypot(moveDirX, moveDirZ) > 0.01) {
-            // Project movement onto camera-right axis (cos yaw, 0, -sin yaw).
-            const rightDot = moveDirX * Math.cos(yaw) - moveDirZ * Math.sin(yaw);
+            const rightDot = moveDirX * Math.cos(camYaw) - moveDirZ * Math.sin(camYaw);
             if (Math.abs(rightDot) > 0.05) record.flipX = rightDot > 0;
+          } else if (record.activity === "awaiting") {
+            record.flipX = false;
           }
         } else {
           record.body.rotation.order = "YXZ";
-          record.body.rotation.y = Math.PI * 0.25 + yawOffset;
+          record.body.rotation.y = camYaw + yawOffset;
           record.body.rotation.x = -0.12;
         }
         const targetFlip = record.flipX ? 1 : 0;
@@ -818,22 +1087,73 @@ export class AgentNpcManager {
         const sx = 1 / Math.sqrt(sy);
         const flipScale = 1 - 2 * record.flipBlend;
         record.body.scale.set(flipScale * sx, sy, 1);
-        record.body.rotation.z = moving
+        record.body.rotation.z = isMoving || record.activity === "walking"
           ? Math.sin(t * 6.0 + phase) * 0.055
-          : Math.sin(t * 1.4 + phase) * (record.activity === "talking" ? 0.032 : 0.014);
+          : record.activity === "failed"
+            ? Math.sin(t * 2.8 + phase) * 0.042
+            : Math.sin(t * 1.4 + phase) * (record.activity === "talking" || record.activity === "awaiting" ? 0.032 : 0.014);
         if (record.spriteGeom && record.spriteRow !== undefined) {
-          const nextFrame = selectAgentFrame(record.activity, t, phase);
+          const nextFrame = selectAgentFrame(record.activity, t, phase, isMoving);
           if (nextFrame !== record.currentFrame) {
-            applySpriteUv(record.spriteGeom, nextFrame, record.spriteRow, 4, 4);
+            applySpriteUv(record.spriteGeom, nextFrame, record.spriteRow, 6, 4);
             record.currentFrame = nextFrame;
           }
         }
         if (record.spriteMat) {
-          const dim = record.activity === "offline" ? 0.68 : record.activity === "sleeping" ? 0.84 : 1.0;
-          record.spriteMat.color.setRGB(dim, dim, record.activity === "sleeping" ? dim * 1.08 : dim);
-          record.spriteMat.opacity = record.activity === "offline" ? 0.82 : 1.0;
+          if (record.activity === "offline") {
+            record.spriteMat.color.setRGB(0.65, 0.68, 0.75);
+            record.spriteMat.opacity = 0.58;
+          } else if (record.activity === "failed") {
+            record.spriteMat.color.setRGB(0.82, 0.85, 0.94);
+            record.spriteMat.opacity = 1.0;
+          } else if (record.activity === "sleeping") {
+            record.spriteMat.color.setRGB(0.84, 0.86, 0.94);
+            record.spriteMat.opacity = 1.0;
+          } else {
+            record.spriteMat.color.setRGB(1.0, 1.0, 1.0);
+            record.spriteMat.opacity = 1.0;
+          }
+        }
+
+        // Update floating state props & badges aligned with camera
+        record.holoTerminal.visible = record.activity === "working" && record.usesHoloTerminal;
+        if (record.holoTerminal.visible) {
+          record.holoTerminal.rotation.y = camYaw;
+          record.holoTerminal.position.set(
+            Math.cos(camYaw) * 0.30 + Math.sin(camYaw) * 0.14,
+            0.64 + Math.sin(t * 2.6 + phase) * 0.018,
+            -Math.sin(camYaw) * 0.30 + Math.cos(camYaw) * 0.14,
+          );
+        }
+        record.awaitBadge.visible = record.activity === "awaiting";
+        if (record.awaitBadge.visible) {
+          record.awaitBadge.rotation.y = camYaw;
+          record.awaitBadge.position.y = 1.32 + Math.abs(Math.sin(t * 5.2 + phase)) * 0.05;
+        }
+        record.failCloud.visible = record.activity === "failed";
+        if (record.failCloud.visible) {
+          record.failCloud.rotation.y = camYaw;
+          record.failCloud.position.x = Math.sin(t * 2.6 + phase) * 0.025;
+        }
+        record.celebrateStars.visible = record.activity === "celebrating";
+        if (record.celebrateStars.visible) {
+          record.celebrateStars.children.forEach((star, i) => {
+            const ang = t * 2.1 + phase + (i / 5) * Math.PI * 2;
+            star.position.set(Math.cos(ang) * 0.28, 0.84 + i * 0.11 + Math.sin(t * 3.4 + i) * 0.06, Math.sin(ang) * 0.16);
+            star.rotation.y = t * 3 + i;
+          });
+        }
+        record.sleepZzz.visible = record.activity === "sleeping";
+        if (record.sleepZzz.visible) {
+          record.sleepZzz.rotation.y = camYaw;
+          record.sleepZzz.children.forEach((z, i) => {
+            const cyc = (t * 0.55 + phase + i * 0.33) % 1;
+            z.position.set(0.14 + cyc * 0.22, 1.00 + cyc * 0.38, 0.04);
+            z.scale.setScalar(0.55 + cyc * 0.55);
+          });
         }
       } else {
+        const moving = isMoving || record.activity === "walking" || record.activity === "working";
         if (record.leftArm) {
           record.leftArm.rotation.x = moving ? Math.sin(t * 6.0 + phase) * 0.42 : Math.sin(t * 1.8 + phase) * 0.08;
         }
@@ -899,7 +1219,7 @@ export interface BifangChibiVisual {
     pos: THREE.Vector3,
     floorY: number,
     nowSec: number,
-    opts: { sleeping: boolean; petting: boolean; jumpLift: number; moving: boolean; working: boolean },
+    opts: { sleeping: boolean; petting: boolean; jumpLift: number; moving: boolean; working: boolean; awaiting?: boolean; celebrating?: boolean },
   ) => void;
 }
 
@@ -922,7 +1242,7 @@ export function createBifangChibiVisual(camera: THREE.Camera): BifangChibiVisual
     posAttr.setZ(i, bulge);
   }
   posAttr.needsUpdate = true;
-  applySpriteUv(geom, 0, 0, 2, 2);
+  applySpriteUv(geom, 0, 0, 3, 2);
   geom.computeVertexNormals();
   let currentFrame: SpriteFrame = 0;
 
@@ -976,14 +1296,18 @@ export function createBifangChibiVisual(camera: THREE.Camera): BifangChibiVisual
           ? ((nowSec * 4.2) % 1) < 0.52
             ? 2
             : 0
-          : opts.working
-            ? 3
-            : (nowSec % 4.3) > 4.14
-              ? 1
-              : 0;
+          : opts.awaiting
+            ? 4
+            : opts.celebrating
+              ? 5
+              : opts.working
+                ? 3
+                : (nowSec % 4.3) > 4.14
+                  ? 1
+                  : 0;
     if (nextFrame !== currentFrame) {
       const [col, row] = BIFANG_FRAME_CELLS[nextFrame];
-      applySpriteUv(geom, col, row, 2, 2);
+      applySpriteUv(geom, col, row, 3, 2);
       currentFrame = nextFrame;
     }
 

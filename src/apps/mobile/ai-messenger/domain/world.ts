@@ -321,9 +321,10 @@ export function projectWorldSnapshot(input: {
 
   const timeOfDay = resolveTimeOfDay(world.timeOverride, now);
   const date = new Date(now);
+  const bedtime = timeOfDay === "night" && (world.timeOverride === "night" || date.getHours() >= 23 || date.getHours() < 5);
 
   return {
-    agents: projectWorldAgents(state, now),
+    agents: projectWorldAgents(state, now, { bedtime }),
     encounters: projectWorldAgentEncounters(state, now),
     bifang: {
       color: wardrobe.color,
@@ -349,7 +350,7 @@ export function projectWorldSnapshot(input: {
     environment: {
       activeRoom: world.activeRoom,
       timeOfDay,
-      bedtime: timeOfDay === "night" && (world.timeOverride === "night" || date.getHours() >= 23 || date.getHours() < 5),
+      bedtime,
       roomTheme: world.roomTheme,
       plantStage: computePlantStage(world.goals),
       notes: boardNotes(world).filter(n => !n.done).slice(0, 8).map(n => ({ id: n.id, color: n.color, done: n.done })),

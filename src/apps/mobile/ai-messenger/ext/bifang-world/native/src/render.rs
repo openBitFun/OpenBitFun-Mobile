@@ -1,7 +1,6 @@
 use crate::agents::{Activity, AgentNpc, Character, Encounter};
 use crate::npc_mesh::{self, NPC_STRIDE, NpcPose, SpriteFrame};
 use crate::room::{Room, Scene};
-use crate::travel::Place;
 use crate::{groom, motion::Motion};
 use glam::{Vec3, vec3};
 use nsh_gpu::{
@@ -16,26 +15,46 @@ const TEXTURES: &[&[u8]] = include!("baked/textures.rs");
 const CHIBI_ATLAS: &[u8] = include_bytes!("sprites/chibi_atlas.png");
 const BIFANG_CHIBI: &[u8] = include_bytes!("sprites/bifang_chibi.png");
 
-// Unified island floor slots arranged on clear sightlines away from Bifang
-// (0.62, -1.52), the tea table (-0.35, -0.25), and the cartridge console.
-const CABIN_SLOTS: &[(f32, f32)] = &[
+// Activity-driven multi-agent slot pools (max 5 non-Bifang + Bifang = 6 on screen).
+const MAX_VISIBLE_NON_BIFANG: usize = 5;
+
+const WORK_SLOTS: &[(f32, f32, bool)] = &[
+    (2.18, -0.78, true),  // Studio main computer desk (clear of swivel chair)
+    (1.56, -0.56, false), // Studio aux left
+    (2.34, 0.14, false),  // Studio aux front
+    (2.46, -0.34, false), // Studio bookshelf side
+    (-1.02, -0.22, false), // Cabin tea table left
+    (0.36, -0.35, false),  // Cabin tea table right
+    (-2.38, -0.42, false), // Cabin corkboard / calendar
+    (-1.55, 2.02, false),  // Garden veranda deck
+];
+const AWAITING_SLOTS: &[(f32, f32)] = &[
+    (-0.56, 1.98),
+    (0.18, 1.92),
+    (1.02, 1.84),
+    (0.42, 0.86),
+];
+const CELEBRATING_SLOTS: &[(f32, f32)] = &[
+    (1.42, 1.92),
+    (0.68, 2.26),
+    (-0.42, 2.24),
+    (0.05, 0.72),
+];
+const REST_SLOTS: &[(f32, f32)] = &[
     (-1.48, -0.28),
     (-0.22, -1.28),
-    (0.05, 0.72),
-    (-1.05, 0.22),
     (1.12, -0.05),
-];
-const STUDIO_SLOTS: &[(f32, f32)] = &[
-    (1.92, -0.58),
-    (2.18, 0.18),
-    (1.56, 0.24),
-    (1.62, -1.05),
-];
-const GARDEN_SLOTS: &[(f32, f32)] = &[
-    (-0.42, 2.24),
-    (0.68, 2.26),
+    (-1.05, 0.22),
     (-1.25, 1.88),
-    (1.42, 1.88),
+    (0.68, 2.26),
+    (-0.42, 2.24),
+    (1.56, 0.24),
+];
+const OFFLINE_SLOTS: &[(f32, f32)] = &[
+    (-2.55, 1.48),
+    (2.52, 0.88),
+    (-2.42, 0.15),
+    (2.48, 2.48),
 ];
 
 fn floor_y_at(x: f32, z: f32) -> f32 {
@@ -86,6 +105,8 @@ pub(crate) struct Renderer {
     npc_total_count: u32,
     npc_centers: Vec<Vec3>,
     npc_ids: Vec<String>,
+    npc_live_pos: std::collections::HashMap<String, Vec3>,
+    npc_last_time: Option<f32>,
     last_agent_markers: Option<String>,
     pub size: (u32, u32),
     pub format: gpu::TextureFormat,
@@ -208,10 +229,18 @@ fn build_alpha_weighted_mips(src: &image::RgbaImage) -> (Vec<u8>, u32) {
     (all, levels)
 }
 
-fn select_agent_frame(activity: Activity, time: f32, phase: f32, blink: f32) -> SpriteFrame {
+fn select_agent_frame(activity: Activity, time: f32, phase: f32, blink: f32, is_moving: bool) -> SpriteFrame {
+    if is_moving {
+        return if (time * 4.6 + phase).fract() < 0.52 {
+            SpriteFrame::Walk
+        } else {
+            SpriteFrame::Idle
+        };
+    }
     match activity {
         Activity::Sleeping => SpriteFrame::Blink,
-        Activity::Working | Activity::Delegating => SpriteFrame::Work,
+        Activity::Working => SpriteFrame::Work,
+        Activity::AwaitingApproval | Activity::Delegating | Activity::Talking => SpriteFrame::Wave,
         Activity::Walking => {
             if (time * 4.2 + phase).fract() < 0.52 {
                 SpriteFrame::Walk
@@ -219,13 +248,7 @@ fn select_agent_frame(activity: Activity, time: f32, phase: f32, blink: f32) -> 
                 SpriteFrame::Idle
             }
         }
-        Activity::Celebrating => {
-            if (time * 5.8 + phase).sin().abs() > 0.55 {
-                SpriteFrame::Blink
-            } else {
-                SpriteFrame::Idle
-            }
-        }
+        Activity::Celebrating => SpriteFrame::Celebrate,
         _ => {
             if blink > 0.35 {
                 SpriteFrame::Blink
@@ -248,6 +271,10 @@ fn select_bifang_frame(motion: &Motion) -> SpriteFrame {
         } else {
             SpriteFrame::Idle
         }
+    } else if motion.mood == crate::motion::Mood::Waiting {
+        SpriteFrame::Wave
+    } else if motion.mood == crate::motion::Mood::Done {
+        SpriteFrame::Celebrate
     } else if motion.mood == crate::motion::Mood::Working
         || matches!(motion.life.action, Some(Action::Read | Action::Letter))
     {
@@ -306,45 +333,138 @@ fn status_color(activity: Activity) -> [f32; 4] {
     }
 }
 
+fn activity_priority(activity: Activity) -> u32 {
+    match activity {
+        Activity::AwaitingApproval => 100,
+        Activity::Failed => 90,
+        Activity::Delegating => 80,
+        Activity::Talking => 70,
+        Activity::Working => 60,
+        Activity::Celebrating => 50,
+        Activity::Walking => 40,
+        Activity::Idle | Activity::Unknown => 30,
+        Activity::Sleeping => 20,
+        Activity::Offline => 10,
+    }
+}
+
+fn select_visible_non_bifang<'a>(agents: &'a [AgentNpc]) -> Vec<&'a AgentNpc> {
+    let mut non_bifang: Vec<&AgentNpc> = agents
+        .iter()
+        .filter(|agent| agent.id != "bifang" && agent.avatar != "bifang")
+        .collect();
+    if non_bifang.iter().any(|a| a.focus.as_deref() == Some("lineup")) {
+        return non_bifang;
+    }
+    non_bifang.sort_by(|a, b| {
+        activity_priority(b.activity)
+            .cmp(&activity_priority(a.activity))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    non_bifang.truncate(MAX_VISIBLE_NON_BIFANG);
+    non_bifang
+}
+
+fn is_slot_clear(x: f32, z: f32, placed: &[(f32, f32)], min_dist: f32) -> bool {
+    if !(-2.85..=2.85).contains(&x) || !(-2.55..=2.75).contains(&z) {
+        return false;
+    }
+    // Keep away from Bifang's resting spot and central tea table
+    if (x - 0.62).hypot(z + 1.52) < 0.72 {
+        return false;
+    }
+    if (x + 0.35).hypot(z + 0.25) < 0.64 {
+        return false;
+    }
+    placed.iter().all(|&(px, pz)| (x - px).hypot(z - pz) >= min_dist)
+}
+
+/// Returns `(x, z, uses_desk)`.
 fn assign_agent_slot(
     agent: &AgentNpc,
     placed: &mut Vec<(f32, f32)>,
-) -> (f32, f32) {
-    let min_dist = 0.82_f32;
-    let is_clear = |x: f32, z: f32, list: &[(f32, f32)]| {
-        // Keep away from Bifang's resting spot and central tea table
-        if (x - 0.62).hypot(z + 1.52) < 0.72 {
-            return false;
-        }
-        if (x + 0.35).hypot(z + 0.25) < 0.68 {
-            return false;
-        }
-        list.iter().all(|&(px, pz)| (x - px).hypot(z - pz) >= min_dist)
-    };
-    let preferred_zone = match agent.room {
-        Place::Cabin => CABIN_SLOTS,
-        Place::Studio => STUDIO_SLOTS,
-        Place::Garden => GARDEN_SLOTS,
-    };
-    let start = ((npc_hash(&agent.id) * preferred_zone.len() as f32) as usize) % preferred_zone.len();
-    for offset in 0..preferred_zone.len() {
-        let (x, z) = preferred_zone[(start + offset) % preferred_zone.len()];
-        if is_clear(x, z, placed) {
-            placed.push((x, z));
-            return (x, z);
-        }
-    }
-    for list in [CABIN_SLOTS, STUDIO_SLOTS, GARDEN_SLOTS] {
-        for &(x, z) in list {
-            if is_clear(x, z, placed) {
-                placed.push((x, z));
-                return (x, z);
+    partner_positions: &std::collections::HashMap<&str, (f32, f32)>,
+) -> (f32, f32, bool) {
+    let min_dist = 0.80_f32;
+    // Dynamic pairing for delegating or agent-to-agent talking
+    if matches!(agent.activity, Activity::Delegating | Activity::Talking)
+        && let Some(target_id) = agent.target_agent_id.as_deref()
+        && let Some(&(tx, tz)) = partner_positions.get(target_id)
+    {
+        for i in 0..8 {
+            let ang = i as f32 * (std::f32::consts::TAU / 8.0) + 0.35;
+            let cx = tx + ang.cos() * 0.88;
+            let cz = tz + ang.sin() * 0.88;
+            if is_slot_clear(cx, cz, placed, min_dist) {
+                placed.push((cx, cz));
+                return (cx, cz, false);
             }
         }
     }
-    let fallback = preferred_zone[start];
+
+    match agent.activity {
+        Activity::Working => {
+            for &(x, z, uses_desk) in WORK_SLOTS {
+                if is_slot_clear(x, z, placed, min_dist) {
+                    placed.push((x, z));
+                    return (x, z, uses_desk);
+                }
+            }
+        }
+        Activity::AwaitingApproval => {
+            for &(x, z) in AWAITING_SLOTS {
+                if is_slot_clear(x, z, placed, min_dist) {
+                    placed.push((x, z));
+                    return (x, z, false);
+                }
+            }
+        }
+        Activity::Celebrating => {
+            for &(x, z) in CELEBRATING_SLOTS {
+                if is_slot_clear(x, z, placed, min_dist) {
+                    placed.push((x, z));
+                    return (x, z, false);
+                }
+            }
+        }
+        Activity::Offline => {
+            for &(x, z) in OFFLINE_SLOTS {
+                if is_slot_clear(x, z, placed, min_dist) {
+                    placed.push((x, z));
+                    return (x, z, false);
+                }
+            }
+        }
+        _ => {}
+    }
+
+    // Fallback pool: prefer REST_SLOTS rotated by hash, then all other pools.
+    let start = ((npc_hash(&agent.id) * REST_SLOTS.len() as f32) as usize) % REST_SLOTS.len();
+    for offset in 0..REST_SLOTS.len() {
+        let (x, z) = REST_SLOTS[(start + offset) % REST_SLOTS.len()];
+        if is_slot_clear(x, z, placed, min_dist) {
+            placed.push((x, z));
+            return (x, z, false);
+        }
+    }
+    for &(x, z, uses_desk) in WORK_SLOTS {
+        if is_slot_clear(x, z, placed, min_dist) {
+            placed.push((x, z));
+            return (x, z, uses_desk);
+        }
+    }
+    for list in [AWAITING_SLOTS, CELEBRATING_SLOTS, OFFLINE_SLOTS] {
+        for &(x, z) in list {
+            if is_slot_clear(x, z, placed, min_dist) {
+                placed.push((x, z));
+                return (x, z, false);
+            }
+        }
+    }
+    let fallback = REST_SLOTS[start];
     placed.push(fallback);
-    fallback
+    (fallback.0, fallback.1, false)
 }
 
 impl Renderer {
@@ -836,6 +956,8 @@ impl Renderer {
             npc_total_count: 0,
             npc_centers: Vec::new(),
             npc_ids: Vec::new(),
+            npc_live_pos: std::collections::HashMap::new(),
+            npc_last_time: None,
             last_agent_markers: None,
             size,
             format,
@@ -996,36 +1118,61 @@ impl Renderer {
             pose: bf_pose,
         });
 
-        for agent in agents
-            .iter()
-            .filter(|agent| agent.id != "bifang" && agent.avatar != "bifang")
-        {
+        let dt = self
+            .npc_last_time
+            .map(|prev| (motion.time - prev).clamp(0.0, 0.12))
+            .unwrap_or(0.0);
+        self.npc_last_time = Some(motion.time);
+
+        let visible_agents = select_visible_non_bifang(agents);
+        let mut partner_positions = std::collections::HashMap::<&str, (f32, f32)>::new();
+        partner_positions.insert("bifang", (bifang_origin.x, bifang_origin.z));
+
+        for agent in &visible_agents {
             let phase = npc_hash(&agent.id) * std::f32::consts::TAU;
-            let (base_x, base_z) = if agent.focus.as_deref() == Some("lineup") {
+            let (base_x, base_z, uses_desk) = if agent.focus.as_deref() == Some("lineup") {
                 let x = -2.1 + agent.position.x.clamp(0., 1.) * 4.2;
                 let z = -2.1 + agent.position.y.clamp(0., 1.) * 4.8;
                 placed.push((x, z));
-                (x, z)
+                (x, z, false)
             } else {
-                assign_agent_slot(agent, &mut placed)
+                assign_agent_slot(agent, &mut placed, &partner_positions)
             };
-            let moving = matches!(
-                agent.activity,
-                Activity::Walking | Activity::Working | Activity::Delegating | Activity::Talking
-            );
-            let walk_amp = match agent.activity {
-                Activity::Walking => 0.18,
-                Activity::Working | Activity::Delegating => 0.04,
-                _ => 0.0,
+            partner_positions.insert(agent.id.as_str(), (base_x, base_z));
+            let uses_holo_terminal = agent.activity == Activity::Working && !uses_desk;
+
+            let roam_amp = if agent.activity == Activity::Walking { 0.18 } else { 0.0 };
+            let t = motion.time * 1.1 + phase;
+            let goal_x = base_x + t.sin() * roam_amp;
+            let goal_z = base_z + t.cos() * roam_amp * 0.45;
+            let goal = vec3(goal_x, floor_y_at(goal_x, goal_z), goal_z);
+
+            let (origin, is_moving, vx, vz) = if dt <= 0.0 || agent.focus.as_deref() == Some("lineup") {
+                self.npc_live_pos.insert(agent.id.clone(), goal);
+                (goal, false, 0.0_f32, 0.0_f32)
+            } else {
+                let cur = self.npc_live_pos.entry(agent.id.clone()).or_insert(goal);
+                let mut diff = vec3(goal.x - cur.x, 0.0, goal.z - cur.z);
+                let dist = diff.length();
+                if dist > 0.08 {
+                    diff /= dist;
+                    // Gently steer around the central coffee table at (-0.35, -0.25)
+                    let to_table = vec3(cur.x + 0.35, 0.0, cur.z + 0.25);
+                    if to_table.length() < 0.72 && to_table.dot(diff) < 0.0 {
+                        let tangent = vec3(-diff.z, 0.0, diff.x);
+                        let steer = if tangent.dot(to_table) >= 0.0 { tangent } else { -tangent };
+                        diff = (diff + steer * 0.85).normalize();
+                    }
+                    let step = (dt * 0.78).min(dist);
+                    cur.x += diff.x * step;
+                    cur.z += diff.z * step;
+                    cur.y = floor_y_at(cur.x, cur.z);
+                    (*cur, true, diff.x, diff.z)
+                } else {
+                    *cur = goal;
+                    (goal, false, 0.0, 0.0)
+                }
             };
-            let speed = if agent.activity == Activity::Walking { 1.1 } else { 0.7 };
-            let t = motion.time * speed + phase;
-            let x = base_x + t.sin() * walk_amp;
-            let z = base_z + t.cos() * walk_amp * 0.45;
-            let vx = t.cos() * walk_amp * speed;
-            let vz = -t.sin() * walk_amp * 0.45 * speed;
-            let y = floor_y_at(x, z);
-            let origin = vec3(x, y, z);
 
             self.npc_centers.push(origin);
             self.npc_ids.push(agent.id.clone());
@@ -1033,19 +1180,34 @@ impl Renderer {
 
             let character = npc_character(agent);
             let status = status_color(agent.activity);
-            let yaw = if agent.activity == Activity::Walking {
+            let yaw = if is_moving || agent.activity == Activity::Walking {
                 (t.cos() * 0.35) + az * 0.85
             } else {
                 az + (motion.time * 0.7 + phase).sin() * 0.10
             };
-            let bob = if moving {
-                (motion.time * 5.8 + phase).sin().abs() * 0.022
+            let bob = if is_moving || agent.activity == Activity::Walking {
+                (motion.time * 5.8 + phase).sin().abs() * 0.024
+            } else if agent.activity == Activity::AwaitingApproval {
+                (motion.time * 5.2 + phase).sin().abs() * 0.042
+            } else if agent.activity == Activity::Celebrating {
+                let c = (motion.time * 2.2 + phase).fract();
+                if c < 0.35 {
+                    (c / 0.35 * std::f32::consts::PI).sin() * 0.095
+                } else if c < 0.62 {
+                    ((c - 0.35) / 0.27 * std::f32::consts::PI).sin() * 0.055
+                } else if c < 0.82 {
+                    ((c - 0.62) / 0.20 * std::f32::consts::PI).sin() * 0.026
+                } else {
+                    0.0
+                }
+            } else if agent.activity == Activity::Failed {
+                -0.026
             } else if agent.activity == Activity::Sleeping {
                 -0.015
             } else {
                 (motion.time * 2.1 + phase).sin() * 0.008
             };
-            let arm_swing = if moving {
+            let arm_swing = if is_moving || agent.activity == Activity::Walking {
                 (motion.time * 5.8 + phase).sin() * 0.65
             } else {
                 (motion.time * 1.8 + phase).sin() * 0.10
@@ -1059,12 +1221,16 @@ impl Renderer {
             let pose = NpcPose {
                 bob,
                 arm_swing,
-                head_tilt: (motion.time * 1.4 + phase).sin()
-                    * if agent.activity == Activity::Talking {
-                        0.09
-                    } else {
-                        0.035
-                    },
+                head_tilt: if agent.activity == Activity::Failed {
+                    (motion.time * 2.8 + phase).sin() * 0.075
+                } else {
+                    (motion.time * 1.4 + phase).sin()
+                        * if matches!(agent.activity, Activity::Talking | Activity::AwaitingApproval) {
+                            0.085
+                        } else {
+                            0.035
+                        }
+                },
                 head_nod: if agent.activity == Activity::Working {
                     (motion.time * 3.0 + phase).sin() * 0.06
                 } else {
@@ -1080,29 +1246,35 @@ impl Renderer {
                 // Default sprites face slightly left (-camera_right).
                 let flip_x = if agent.focus.as_deref() == Some("lineup") {
                     false
-                } else if agent.activity == Activity::Walking {
-                    let vel_right = vec3(vx, 0.0, vz).dot(camera_right);
-                    vel_right > 0.001
+                } else if is_moving {
+                    vec3(vx, 0.0, vz).dot(camera_right) > 0.001
+                } else if agent.activity == Activity::AwaitingApproval {
+                    false
+                } else if let Some(tid) = agent.target_agent_id.as_deref()
+                    && let Some(&(px, pz)) = partner_positions.get(tid)
+                {
+                    vec3(px - origin.x, 0.0, pz - origin.z).dot(camera_right) > 0.0
                 } else {
                     (plaza_center - origin).dot(camera_right) > 0.25
                 };
                 let tint = match agent.activity {
+                    Activity::Failed => [0.82, 0.85, 0.94, 1.0],
                     Activity::Sleeping => [0.84, 0.86, 0.94, 1.0],
-                    Activity::Offline => [0.68, 0.70, 0.76, 0.82],
+                    Activity::Offline => [0.65, 0.68, 0.75, 0.58],
                     _ => [1.0, 1.0, 1.0, 1.0],
                 };
                 let yaw_offset = if agent.focus.as_deref() == Some("lineup") {
                     ((0.52 - agent.position.x) * 0.42).clamp(-0.18, 0.18)
                 } else {
                     let live_turn = (motion.time * 0.9 + phase).sin() * 0.05;
-                    let base_turn = if agent.activity == Activity::Walking {
+                    let base_turn = if is_moving {
                         (vx * 0.35 + vz * 0.15).clamp(-0.22, 0.22)
                     } else {
                         ((plaza_center - origin).dot(camera_right) * 0.08).clamp(-0.18, 0.18)
                     };
                     (base_turn + live_turn).clamp(-0.26, 0.26)
                 };
-                let frame = select_agent_frame(agent.activity, motion.time, phase, blink);
+                let frame = select_agent_frame(agent.activity, motion.time, phase, blink, is_moving);
                 sprite_draws.push(SpriteDraw {
                     depth_key: origin.dot(-camera_facing),
                     is_bifang: false,
@@ -1133,6 +1305,7 @@ impl Renderer {
                 status,
                 agent.activity,
                 agent.progress,
+                uses_holo_terminal,
                 motion.time,
                 phase,
             );
@@ -1483,6 +1656,51 @@ impl Renderer {
                 pass.set_bind_group(1, &self.materials[0], &[]);
                 pass.draw(self.npc_sprite_end..self.npc_top_end, 0..1);
             }
+        }
+    }
+}
+
+#[test]
+fn multi_agent_slot_pools_cap_at_five_and_prioritize_awaiting() {
+    let make = |id: &str, activity: Activity, updated_at: u64| AgentNpc {
+        id: id.into(),
+        agent_id: id.into(),
+        activity,
+        updated_at,
+        ..Default::default()
+    };
+    let agents = vec![
+        make("off-1", Activity::Offline, 10),
+        make("sleep-1", Activity::Sleeping, 9),
+        make("idle-1", Activity::Idle, 8),
+        make("work-1", Activity::Working, 7),
+        make("work-2", Activity::Working, 6),
+        make("done-1", Activity::Celebrating, 5),
+        make("fail-1", Activity::Failed, 4),
+        make("ask-1", Activity::AwaitingApproval, 3),
+    ];
+    let visible = select_visible_non_bifang(&agents);
+    assert_eq!(visible.len(), 5);
+    assert_eq!(visible[0].id, "ask-1");
+    assert_eq!(visible[1].id, "fail-1");
+
+    let mut placed = Vec::new();
+    let partners = std::collections::HashMap::new();
+    let mut work_desk_count = 0;
+    for agent in &visible {
+        let (x, z, uses_desk) = assign_agent_slot(agent, &mut placed, &partners);
+        if agent.activity == Activity::AwaitingApproval {
+            assert!(z > 0.8, "awaiting agent should stand in front row, got ({x}, {z})");
+        }
+        if uses_desk {
+            work_desk_count += 1;
+        }
+    }
+    assert_eq!(work_desk_count, 1, "only the first working agent should take the main desk");
+    for i in 0..placed.len() {
+        for j in i + 1..placed.len() {
+            let d = (placed[i].0 - placed[j].0).hypot(placed[i].1 - placed[j].1);
+            assert!(d >= 0.79, "slots {i} and {j} overlapped: dist={d}");
         }
     }
 }

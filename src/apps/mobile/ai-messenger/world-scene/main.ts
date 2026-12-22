@@ -2277,6 +2277,8 @@ function initDiorama() {
           activity,
           status: agent.speech ?? agent.focus ?? agent.statusLabel,
           progress: agent.progress ?? undefined,
+          targetAgentId: agent.targetAgentId,
+          updatedAt: agent.updatedAt,
           localPosition,
           waypoints: [
             localPosition,
@@ -3195,6 +3197,8 @@ function initDiorama() {
         jumpLift: Math.max(0, bifangGroup.position.y - (bfFloorY + 0.703)),
         moving: bifangCtrl.speed > 0.05 || !!crossing,
         working: snapshot.bifang.mood === "running" || life.action === "read" || life.action === "letter",
+        awaiting: snapshot.bifang.mood === "awaiting",
+        celebrating: snapshot.bifang.mood === "done" || bifangCtrl.celebrateTimer > 0,
       });
     }
 
