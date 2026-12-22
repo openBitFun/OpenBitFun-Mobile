@@ -19,6 +19,7 @@ import {
   resolveTimeOfDay,
   setActiveRoom,
   setRoomTheme,
+  setScenePreset,
   setTimeOverride,
   shouldPlayWakeUp,
   toggleWorldNote,
@@ -296,4 +297,33 @@ test("bedtime starts at 23 local time, ends at 5 and follows the explicit lighti
   assert.equal(bedtime(5), false);
   assert.equal(bedtime(15, "night"), true);
   assert.equal(bedtime(1, "afternoon"), false);
+});
+
+test("scenePreset switches cleanly and defaults to cozy-cabin for legacy archives", async () => {
+  const now = new Date(2026, 11, 22, 14, 0).getTime();
+  const base = createDefaultWorldState(now);
+  assert.equal(base.scenePreset, "cozy-cabin");
+  const office = setScenePreset(base, "ai-office");
+  assert.equal(office.scenePreset, "ai-office");
+  const snap = projectWorldSnapshot({
+    state: createCleanState(),
+    world: office,
+    wardrobe: defaultWardrobe,
+    activeTurn: false,
+    modelReady: true,
+    now,
+  });
+  assert.equal(snap.environment.scenePreset, "ai-office");
+  assert.deepEqual(snap.agents.map(a => a.id), ["bifang"]);
+
+  const mem = new Map<string, string>();
+  const archive = worldArchive({
+    getItem: async k => mem.get(k) ?? null,
+    setItem: async (k, v) => { mem.set(k, v); },
+  }, () => {});
+  const legacy = { ...base };
+  delete (legacy as { scenePreset?: string }).scenePreset;
+  mem.set("bifang.world.state.v1", JSON.stringify(legacy));
+  const restored = await archive.load();
+  assert.equal(restored?.scenePreset, "cozy-cabin");
 });

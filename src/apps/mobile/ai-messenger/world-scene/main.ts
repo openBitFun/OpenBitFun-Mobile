@@ -12,6 +12,7 @@ import type {
   CabinMarkers,
   RoomId,
   RoomTheme,
+  ScenePreset,
   TimeOfDay,
   WorldInteractTarget,
   WorldSnapshot,
@@ -25,6 +26,7 @@ import { drawWindow, furnishCabin, ginghamTexture, mirrorTexture, quiltGeometry 
 import { createBifangRig } from "./bifang.ts";
 import { createMorphologyAsset, type MorphologyVariant } from "./morphology.ts";
 import { createAgentNpcManager, createBifangChibiVisual, type AgentNpcDefinition } from "./npc.ts";
+import { buildAiOfficeScene } from "./office.ts";
 
 type MorphSceneId = "wind-platform" | "root-canopy" | "nest-cave" | "river-crossing" | "star-archipelago";
 
@@ -643,6 +645,7 @@ function defaultSnapshot(): WorldSnapshot {
     },
     environment: {
       activeRoom: "cabin",
+      scenePreset: "cozy-cabin",
       timeOfDay,
       bedtime: hour >= 23 || hour < 5,
       roomTheme: "warm-wood",
@@ -1576,6 +1579,12 @@ function initDiorama() {
   gardenRoot.position.set(0, 0, 0);
   const waterSurface = passage();
   scene.add(waterSurface);
+  const officeScene = buildAiOfficeScene({ glowTex, contactTex });
+  officeScene.officeRoot.visible = false;
+  scene.add(officeScene.officeRoot);
+  let activeScenePreset: ScenePreset = "cozy-cabin";
+  let showBifang = true;
+  let hasReceivedSnapshot = false;
   scene.add(gardenRoot);
 
   // Lush meadow turf strip + warm wooden lounge deck + curving stone path
@@ -2278,6 +2287,8 @@ function initDiorama() {
           status: agent.speech ?? agent.focus ?? agent.statusLabel,
           progress: agent.progress ?? undefined,
           targetAgentId: agent.targetAgentId,
+          isSubagent: agent.isSubagent,
+          parentNpcId: agent.parentNpcId,
           updatedAt: agent.updatedAt,
           localPosition,
           waypoints: [
@@ -2290,7 +2301,7 @@ function initDiorama() {
     // The projection can add or remove remote sessions. Refresh the raycast
     // registry together with the manager so newly arrived companions remain
     // tappable and removed ones cannot intercept taps.
-    const definitions = projected.length > 0 || window.nsh ? projected : defaultAgentNpcs;
+    const definitions = hasReceivedSnapshot || projected.length > 0 || window.nsh ? projected : defaultAgentNpcs;
     npcManager.sync(definitions, next.encounters ?? []);
     for (let index = interactiveMeshes.length - 1; index >= 0; index--) {
       if (interactiveMeshes[index].userData.npcId) interactiveMeshes.splice(index, 1);
@@ -2683,6 +2694,21 @@ function initDiorama() {
 
   function applySnapshot(next: WorldSnapshot) {
     snapshot = next;
+    hasReceivedSnapshot = true;
+    const nextPreset: ScenePreset = next.environment.scenePreset === "ai-office" ? "ai-office" : "cozy-cabin";
+    activeScenePreset = nextPreset;
+    const isOffice = nextPreset === "ai-office";
+    cabinRoot.visible = !isOffice && !morphMode && !fieldMode;
+    studioRoot.visible = !isOffice && !morphMode && !fieldMode;
+    gardenRoot.visible = !isOffice && !morphMode && !fieldMode;
+    waterSurface.visible = !isOffice && !morphMode;
+    officeScene.officeRoot.visible = isOffice && !morphMode && !fieldMode;
+    npcManager.setScenePreset(nextPreset);
+    officeScene.updateTimeOfDay(next.environment.timeOfDay);
+    showBifang =
+      (next.agents ?? []).length === 0 ||
+      (next.agents ?? []).some(a => a.id === "bifang" || a.avatar === "bifang");
+
     targetRoomX = ROOM_X[next.environment.activeRoom] ?? 0;
     syncProjectedNpcs(next);
 
@@ -2733,7 +2759,7 @@ function initDiorama() {
     bedsideLight.intensity = atm.lampIntensity * 1.1;
     gardenLampLight.intensity = atm.lampIntensity * 1.1;
     sunbeamMat.opacity = atm.sunbeamOpacity;
-    sunbeam.visible = atm.sunbeamOpacity > 0.01;
+    sunbeam.visible = activeScenePreset !== "ai-office" && atm.sunbeamOpacity > 0.01;
     ffMat.opacity = atm.fireflyOpacity;
     dustMat.opacity = next.environment.timeOfDay === "night" ? 0.06 : 0.28;
 
@@ -2747,9 +2773,9 @@ function initDiorama() {
 
     tuneStations(next.workstation);
     const { waitingCount, runningCount, draftCount } = next.workstation;
-    deskPost.visible = !!(waitingCount || runningCount || draftCount);
+    deskPost.visible = activeScenePreset !== "ai-office" && !!(waitingCount || runningCount || draftCount);
     sealMat.color.setHex(waitingCount ? 0xe04f2f : runningCount ? 0x007e73 : 0x8769be);
-    artifactGroup.visible = next.workstation.artifactCount > 0;
+    artifactGroup.visible = activeScenePreset !== "ai-office" && next.workstation.artifactCount > 0;
     rebuildPlant(next.environment.plantStage);
     rebuildStickyNotes();
     updateCalendarCanvas();
@@ -3089,10 +3115,16 @@ function initDiorama() {
     const pose = life.update(dt, cabin ? routine : null, cabin && snapshot.environment.bedtime, engaged, cabin && act === "resting");
     portraitGrip = life.action === "bed" ? 0 : Math.max(pose.left[3], pose.right[3]);
     const held = props.update(life.action, pose, STICKY_HEX[life.color as keyof typeof STICKY_HEX], snapshot.workstation.artifactCount > 0);
-    if (cabin) {
+    if (activeScenePreset === "ai-office") {
+      for (const r of props.roots) r.visible = false;
+      props.filed.visible = false;
+    }
+    if (cabin && activeScenePreset !== "ai-office") {
       const w = snapshot.workstation;
       deskPost.visible = !!(w.waitingCount || w.runningCount || w.draftCount) &&
         !((life.action === "letter" || life.action === "read") && pose.scale > 0.35);
+    } else if (activeScenePreset === "ai-office") {
+      deskPost.visible = false;
     }
     const quiet = cabin && !life.action && !engaged;
     bifangCtrl.idleTime = quiet ? bifangCtrl.idleTime + dt : 0;
@@ -3181,12 +3213,25 @@ function initDiorama() {
       bifangGroup.position.y += 0.12 * drift;
     }
     const exportingAssets = "lab" in window;
+    const bifangActive = exportingAssets || showBifang;
     bifangVisual.visible = exportingAssets;
-    bifangChibi.root.visible = !exportingAssets;
+    bifangChibi.root.visible = !exportingAssets && bifangActive && !morphMode && !fieldMode;
+    bifangShadow.visible = bifangActive && !morphMode && !fieldMode;
     for (const root of paws.roots) root.visible = exportingAssets;
 
-    const bfFloorY = cabin ? 0.032 + pose.floor : 0.032;
-    bifangShadow.position.set(bifangGroup.position.x, cabin ? 0.055 + pose.floor : 0.032, bifangGroup.position.z + 0.04);
+    if (activeScenePreset === "ai-office" && bifangChibi.root.visible) {
+      bifangGroup.position.set(-0.92, 0.735, 1.15);
+    }
+    if (activeScenePreset === "ai-office") {
+      officeScene.updateAnim(nowSec);
+    }
+
+    const bfFloorY = activeScenePreset === "ai-office" ? 0.032 : (cabin ? 0.032 + pose.floor : 0.032);
+    bifangShadow.position.set(
+      bifangGroup.position.x,
+      activeScenePreset === "ai-office" ? 0.034 : (cabin ? 0.055 + pose.floor : 0.032),
+      bifangGroup.position.z + 0.04,
+    );
     bifangShadow.scale.setScalar((bifangChibi.root.visible ? 0.65 : 1.0) * size * (1.16 + 0.3 * (hoverY - rest)));
     (bifangShadow.material as THREE.MeshBasicMaterial).opacity = Math.min(1, Math.max(0.28, 0.99 - (hoverY - rest - pose.floor)));
 
@@ -3467,6 +3512,7 @@ function initStandalonePreviewToolbar(
     <button data-act="close">看毕方</button>
     <button data-act="rest">打盹</button>
     <button data-act="cheer">庆祝</button>
+    <button data-act="preset">切换场景</button>
     <button data-act="live">联调会话</button>
   `;
   document.body.appendChild(bar);
@@ -3591,6 +3637,12 @@ function initStandalonePreviewToolbar(
 
   let liveEnabled = previewQuery.get("live") === "1";
   let liveScenario = previewQuery.get("scenario") || "live";
+  let previewPreset: ScenePreset = previewQuery.get("preset") === "ai-office" ? "ai-office" : "cozy-cabin";
+  if (previewPreset === "ai-office") {
+    const initialSnap = structuredClone(getSnap());
+    initialSnap.environment.scenePreset = "ai-office";
+    dispatch(JSON.stringify({ type: "sync_snapshot", snapshot: initialSnap }));
+  }
   let liveTimer: number | undefined;
   let lastLiveError = "";
 
@@ -3623,12 +3675,18 @@ function initStandalonePreviewToolbar(
     }
     liveOverlay.style.display = "flex";
     const remoteAgents = (payload?.snapshot?.agents ?? []).filter(a => a.id !== "bifang" && a.avatar !== "bifang");
+    const hasIdleBifang = (payload?.snapshot?.agents ?? []).some(a => a.id === "bifang" || a.avatar === "bifang");
+    const groundCount = remoteAgents.filter(a => !a.isSubagent).length;
+    const fairyCount = remoteAgents.filter(a => a.isSubagent).length;
     const statusDot = lastLiveError ? "#dc2626" : payload?.openbitfunRunning ? "#16a34a" : "#2e8c86";
     const headerText = lastLiveError
       ? `桥接未连接：${lastLiveError}`
-      : `OpenBitFun 实时联调 · ${payload?.sessionCount ?? remoteAgents.length} 个会话`;
+      : groundCount === 0
+        ? `OpenBitFun · 空闲（1 个待命）`
+        : `OpenBitFun · ${groundCount} 会话${fairyCount ? ` + ${fairyCount} 精灵` : ""}`;
     const scenarios = [
       ["live", "实时"],
+      ["idle", "空闲(0)"],
       ["busy", "并发态"],
       ["approval", "待确认"],
       ["night", "深夜"],
@@ -3679,10 +3737,39 @@ function initStandalonePreviewToolbar(
     }
     liveOverlay.appendChild(tabs);
 
-    if (remoteAgents.length > 0) {
+    const presetRow = document.createElement("div");
+    presetRow.style.cssText = "display:flex;gap:4px;";
+    for (const [pkey, plabel] of [["cozy-cabin", "毕方小屋"], ["ai-office", "公司大楼"]] as const) {
+      const pbtn = document.createElement("button");
+      pbtn.textContent = plabel;
+      const pactive = previewPreset === pkey;
+      pbtn.style.cssText = [
+        "flex:1",
+        "border:1px solid " + (pactive ? "#1e293b" : "rgba(30,41,59,0.20)"),
+        "background:" + (pactive ? "#1e293b" : "rgba(255,255,255,0.72)"),
+        "color:" + (pactive ? "#fff" : "#1e293b"),
+        "border-radius:8px",
+        "padding:3px 6px",
+        "font-size:11px",
+        "font-weight:600",
+        "cursor:pointer",
+      ].join(";");
+      pbtn.addEventListener("click", () => {
+        previewPreset = pkey;
+        const s = structuredClone(getSnap());
+        s.environment.scenePreset = pkey;
+        dispatch(JSON.stringify({ type: "sync_snapshot", snapshot: s }));
+        void pollLiveBridge();
+      });
+      presetRow.appendChild(pbtn);
+    }
+    liveOverlay.appendChild(presetRow);
+
+    if (remoteAgents.length > 0 || hasIdleBifang) {
       const list = document.createElement("div");
       list.style.cssText = "display:flex;flex-direction:column;gap:4px;max-height:190px;overflow-y:auto;padding-top:2px;";
-      for (const agent of remoteAgents.slice(0, 6)) {
+      const items = remoteAgents.length > 0 ? remoteAgents.slice(0, 8) : (payload?.snapshot?.agents ?? []);
+      for (const agent of items) {
         const row = document.createElement("button");
         row.style.cssText = [
           "display:flex",
@@ -3692,18 +3779,19 @@ function initStandalonePreviewToolbar(
           "width:100%",
           "text-align:left",
           "border:1px solid rgba(46,140,134,0.14)",
-          "background:rgba(255,255,255,0.72)",
+          "background:" + (agent.isSubagent ? "rgba(241,245,255,0.78)" : "rgba(255,255,255,0.72)"),
           "border-radius:10px",
           "padding:5px 8px",
           "cursor:pointer",
           "color:#24332d",
+          ...(agent.isSubagent ? ["padding-left:18px"] : []),
         ].join(";");
         const left = document.createElement("div");
         left.style.cssText = "display:flex;align-items:center;gap:6px;min-width:0;";
         const cDot = document.createElement("span");
         cDot.style.cssText = `width:7px;height:7px;border-radius:999px;background:${characterColor[agent.character ?? "generic"] ?? "#2e8c86"};flex-shrink:0;`;
         const nameEl = document.createElement("span");
-        nameEl.textContent = agent.name;
+        nameEl.textContent = agent.isSubagent ? `✦ ${agent.name}` : agent.name;
         nameEl.style.cssText = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;";
         left.append(cDot, nameEl);
 
@@ -3723,9 +3811,10 @@ function initStandalonePreviewToolbar(
   async function pollLiveBridge() {
     if (!liveEnabled) return;
     try {
-      const resp = await fetch(`/api/openbitfun/snapshot?scenario=${encodeURIComponent(liveScenario)}`, {
-        cache: "no-store",
-      });
+      const resp = await fetch(
+        `/api/openbitfun/snapshot?scenario=${encodeURIComponent(liveScenario)}&preset=${encodeURIComponent(previewPreset)}`,
+        { cache: "no-store" },
+      );
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json() as {
         openbitfunRunning?: boolean;
@@ -3784,6 +3873,13 @@ function initStandalonePreviewToolbar(
     }
     const snap = structuredClone(getSnap());
     const act = btn.getAttribute("data-act");
+    if (act === "preset") {
+      previewPreset = previewPreset === "cozy-cabin" ? "ai-office" : "cozy-cabin";
+      snap.environment.scenePreset = previewPreset;
+      dispatch(JSON.stringify({ type: "sync_snapshot", snapshot: snap }));
+      if (liveEnabled) void pollLiveBridge();
+      return;
+    }
     if (act === "live") {
       if (liveEnabled) {
         liveEnabled = false;

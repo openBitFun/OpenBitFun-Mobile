@@ -360,6 +360,7 @@ export function WorldScreen() {
     const desk = snap().workstation;
     return {
       place: env.activeRoom,
+      preset: env.scenePreset,
       reduce: reduceMotion(),
       stage: env.plantStage,
       online: desk.onlineDevicesCount > 0,

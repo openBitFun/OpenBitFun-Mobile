@@ -11,6 +11,7 @@ import { defaultWardrobe } from "../src/apps/mobile/ai-messenger/domain/appearan
 import {
   createDefaultWorldState,
   projectWorldSnapshot,
+  setScenePreset,
   setTimeOverride,
 } from "../src/apps/mobile/ai-messenger/domain/world.ts";
 
@@ -394,50 +395,110 @@ function getCachedScan(now) {
   return cachedScan;
 }
 
-function applyScenario(baseSessions, scenario, now) {
+function applyScenario(baseSessions, scenario, preset, now) {
   const cloned = baseSessions.map(s => ({ ...s }));
-  const world = createDefaultWorldState();
+  const world = setScenePreset(createDefaultWorldState(), preset);
   let effectiveNow = now;
   let effectiveWorld = world;
 
+  if (scenario === "idle") {
+    return { sessions: [], world: effectiveWorld, now: effectiveNow };
+  }
   if (scenario === "busy" && cloned.length > 0) {
-    // Showcase concurrent multi-agent states using the user's real session titles.
-    const parentId = cloned[0].id;
+    // Showcase concurrent multi-agent states using the user's real session titles,
+    // plus 2 active subagent floating fairies attached to their parent sessions.
+    const parentA = cloned[0];
+    const parentB = cloned[1] ?? cloned[0];
     const overlays = [
       { status: "running", headline: "正在分析仓库结构与依赖…" },
       { status: "awaiting_approval", headline: "等待确认：运行 cargo test --locked" },
       { status: "failed", headline: "最近一轮执行异常：测试断言失败" },
       { status: "completed", headline: "已完成架构图草稿整理", updatedAt: now - 45_000 },
-      { status: "running", headline: "子任务：核对接口兼容性", parentSessionId: parentId, relationshipKind: "subagent" },
     ];
-    for (let i = 0; i < Math.min(cloned.length, overlays.length); i++) {
-      Object.assign(cloned[i], {
-        ...overlays[i],
-        updatedAt: overlays[i].updatedAt ?? (now - i * 15_000),
-      });
-    }
+    const mainCount = Math.min(cloned.length, overlays.length);
+    const mains = cloned.slice(0, mainCount).map((session, i) => ({
+      ...session,
+      ...overlays[i],
+      updatedAt: overlays[i].updatedAt ?? (now - i * 15_000),
+    }));
+    mains.push(
+      {
+        id: "sub-review-fairy",
+        deviceId: DEVICE_ID,
+        workspaceName: parentA.workspaceName,
+        title: "CodeReview",
+        status: "running",
+        headline: "正在审阅 diff 与边界条件…",
+        recentSteps: ["子任务：代码审阅"],
+        updatedLabel: "刚刚",
+        agentType: "claude",
+        parentSessionId: parentA.id,
+        relationshipKind: "subagent",
+        updatedAt: now - 5_000,
+      },
+      {
+        id: "sub-test-fairy",
+        deviceId: DEVICE_ID,
+        workspaceName: parentB.workspaceName,
+        title: "TestRunner",
+        status: "running",
+        headline: "正在跑单元测试回归…",
+        recentSteps: ["子任务：测试验证"],
+        updatedLabel: "刚刚",
+        agentType: "deepseek",
+        parentSessionId: parentB.id,
+        relationshipKind: "subagent",
+        updatedAt: now - 4_000,
+      },
+    );
+    return { sessions: mains, world: effectiveWorld, now: effectiveNow };
   } else if (scenario === "approval" && cloned.length > 0) {
     Object.assign(cloned[0], {
       status: "awaiting_approval",
       headline: "等待确认：应用改动前需要你的许可",
       updatedAt: now - 5_000,
     });
+    return { sessions: [cloned[0]], world: effectiveWorld, now: effectiveNow };
   } else if (scenario === "night") {
     const nightDate = new Date(now);
     nightDate.setHours(23, 30, 0, 0);
     effectiveNow = nightDate.getTime();
     effectiveWorld = setTimeOverride(world, "night");
+    if (cloned.length > 0) {
+      const mains = cloned.slice(0, 3).map((s, i) => ({
+        ...s,
+        status: i === 0 ? "running" : i === 1 ? "awaiting_approval" : "completed",
+        headline: i === 0 ? "深夜加班构建中…" : i === 1 ? "等待你确认发布" : "刚刚完成",
+        updatedAt: effectiveNow - (i + 1) * 30_000,
+      }));
+      mains.push({
+        id: "sub-night-fairy",
+        deviceId: DEVICE_ID,
+        workspaceName: mains[0].workspaceName,
+        title: "NightAudit",
+        status: "running",
+        headline: "后台巡检日志中…",
+        recentSteps: ["子任务：夜间巡检"],
+        updatedLabel: "刚刚",
+        agentType: "gemini",
+        parentSessionId: mains[0].id,
+        relationshipKind: "subagent",
+        updatedAt: effectiveNow - 10_000,
+      });
+      return { sessions: mains, world: effectiveWorld, now: effectiveNow };
+    }
   }
 
   return { sessions: cloned, world: effectiveWorld, now: effectiveNow };
 }
 
-function buildPayload(scenarioRaw) {
-  const allowed = new Set(["live", "busy", "approval", "night"]);
+function buildPayload(scenarioRaw, presetRaw) {
+  const allowed = new Set(["live", "idle", "busy", "approval", "night"]);
   const scenario = allowed.has(scenarioRaw) ? scenarioRaw : "live";
+  const preset = presetRaw === "ai-office" ? "ai-office" : "cozy-cabin";
   const now = Date.now();
   const scan = getCachedScan(now);
-  const { sessions, world, now: effectiveNow } = applyScenario(scan.sessions, scenario, now);
+  const { sessions, world, now: effectiveNow } = applyScenario(scan.sessions, scenario, preset, now);
 
   const state = createCleanState();
   state.devices = [
@@ -452,7 +513,7 @@ function buildPayload(scenarioRaw) {
       compatible: true,
     },
   ];
-  const dioramaSessions = sessions.slice(0, MAX_DIORAMA_SESSIONS);
+  const dioramaSessions = sessions.slice(0, scenario === "busy" || scenario === "night" ? 8 : MAX_DIORAMA_SESSIONS);
   state.remoteSessions = dioramaSessions;
   state.runtime = {
     mobile: true,
@@ -472,9 +533,10 @@ function buildPayload(scenarioRaw) {
   return {
     source: "openbitfun-local",
     scenario,
+    preset,
     openbitfunRunning: scan.running,
     sessionCount: scan.sessions.length,
-    displayedCount: dioramaSessions.length,
+    displayedCount: snapshot.agents.length,
     rawSessions: dioramaSessions,
     snapshot,
   };
@@ -516,7 +578,8 @@ const server = http.createServer((req, res) => {
   if (url.pathname === "/api/openbitfun/snapshot") {
     try {
       const scenario = url.searchParams.get("scenario") || "live";
-      sendJson(res, 200, buildPayload(scenario));
+      const preset = url.searchParams.get("preset") || "cozy-cabin";
+      sendJson(res, 200, buildPayload(scenario, preset));
     } catch (error) {
       sendJson(res, 500, { error: String(error?.message || error) });
     }

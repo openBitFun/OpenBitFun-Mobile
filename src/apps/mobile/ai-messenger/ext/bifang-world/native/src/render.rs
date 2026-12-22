@@ -15,8 +15,8 @@ const TEXTURES: &[&[u8]] = include!("baked/textures.rs");
 const CHIBI_ATLAS: &[u8] = include_bytes!("sprites/chibi_atlas.png");
 const BIFANG_CHIBI: &[u8] = include_bytes!("sprites/bifang_chibi.png");
 
-// Activity-driven multi-agent slot pools (max 5 non-Bifang + Bifang = 6 on screen).
-const MAX_VISIBLE_NON_BIFANG: usize = 5;
+// Activity-driven multi-agent slot pools (max 6 active ground Agents).
+const MAX_VISIBLE_NON_BIFANG: usize = 6;
 
 const WORK_SLOTS: &[(f32, f32, bool)] = &[
     (2.18, -0.78, true),  // Studio main computer desk (clear of swivel chair)
@@ -56,6 +56,54 @@ const OFFLINE_SLOTS: &[(f32, f32)] = &[
     (-2.42, 0.15),
     (2.48, 2.48),
 ];
+
+const OFFICE_WORK_SLOTS: &[(f32, f32, bool)] = &[
+    (1.60, -0.18, true),
+    (1.52, 1.56, true),
+    (0.58, -1.62, true),
+    (1.86, -1.62, true),
+    (0.32, 0.25, false),
+    (0.38, 1.15, false),
+];
+const OFFICE_AWAITING_SLOTS: &[(f32, f32)] = &[
+    (-1.48, -0.38),
+    (-1.36, 0.35),
+    (-0.62, 0.12),
+    (-1.82, 0.35),
+];
+const OFFICE_CELEBRATING_SLOTS: &[(f32, f32)] = &[
+    (-0.88, 1.48),
+    (0.22, 1.62),
+    (-0.85, 2.40),
+    (0.65, 2.42),
+];
+const OFFICE_FAILED_SLOTS: &[(f32, f32)] = &[
+    (2.06, 2.18),
+    (-0.15, 2.38),
+    (0.62, 0.58),
+    (-1.52, -1.05),
+];
+const OFFICE_REST_SLOTS: &[(f32, f32)] = &[
+    (0.36, 1.48),
+    (-1.62, -1.08),
+    (-0.85, 2.42),
+    (0.52, 2.42),
+    (-0.88, 1.18),
+    (-0.22, 0.65),
+];
+const OFFICE_OFFLINE_SLOTS: &[(f32, f32)] = &[
+    (-2.32, 2.08),
+    (-2.32, 1.42),
+    (2.38, 2.46),
+    (-2.32, 2.48),
+];
+
+fn floor_y_at_preset(x: f32, z: f32, is_office: bool) -> f32 {
+    if is_office {
+        return 0.03;
+    }
+    floor_y_at(x, z)
+}
 
 fn floor_y_at(x: f32, z: f32) -> f32 {
     if z >= 1.18 {
@@ -351,7 +399,7 @@ fn activity_priority(activity: Activity) -> u32 {
 fn select_visible_non_bifang<'a>(agents: &'a [AgentNpc]) -> Vec<&'a AgentNpc> {
     let mut non_bifang: Vec<&AgentNpc> = agents
         .iter()
-        .filter(|agent| agent.id != "bifang" && agent.avatar != "bifang")
+        .filter(|agent| agent.id != "bifang" && agent.avatar != "bifang" && !agent.is_subagent)
         .collect();
     if non_bifang.iter().any(|a| a.focus.as_deref() == Some("lineup")) {
         return non_bifang;
@@ -366,16 +414,28 @@ fn select_visible_non_bifang<'a>(agents: &'a [AgentNpc]) -> Vec<&'a AgentNpc> {
     non_bifang
 }
 
-fn is_slot_clear(x: f32, z: f32, placed: &[(f32, f32)], min_dist: f32) -> bool {
+fn is_slot_clear(x: f32, z: f32, placed: &[(f32, f32)], min_dist: f32, is_office: bool) -> bool {
     if !(-2.85..=2.85).contains(&x) || !(-2.55..=2.75).contains(&z) {
         return false;
     }
-    // Keep away from Bifang's resting spot and central tea table
-    if (x - 0.62).hypot(z + 1.52) < 0.72 {
-        return false;
-    }
-    if (x + 0.35).hypot(z + 0.25) < 0.64 {
-        return false;
+    if is_office {
+        if (x + 2.02).hypot(z + 2.04) < 0.88 {
+            return false;
+        }
+        if x > -0.18 && x < 2.60 && z > -1.48 && z < -0.44 {
+            return false;
+        }
+        if (x + 2.32).hypot(z - 0.95) < 0.68 || (x + 1.38).hypot(z - 1.02) < 0.48 {
+            return false;
+        }
+    } else {
+        // Keep away from Bifang's resting spot and central tea table
+        if (x - 0.62).hypot(z + 1.52) < 0.72 {
+            return false;
+        }
+        if (x + 0.35).hypot(z + 0.25) < 0.64 {
+            return false;
+        }
     }
     placed.iter().all(|&(px, pz)| (x - px).hypot(z - pz) >= min_dist)
 }
@@ -385,8 +445,14 @@ fn assign_agent_slot(
     agent: &AgentNpc,
     placed: &mut Vec<(f32, f32)>,
     partner_positions: &std::collections::HashMap<&str, (f32, f32)>,
+    is_office: bool,
 ) -> (f32, f32, bool) {
-    let min_dist = 0.80_f32;
+    let min_dist = if is_office { 0.96_f32 } else { 0.80_f32 };
+    let (work_slots, awaiting_slots, celebrating_slots, rest_slots, offline_slots) = if is_office {
+        (OFFICE_WORK_SLOTS, OFFICE_AWAITING_SLOTS, OFFICE_CELEBRATING_SLOTS, OFFICE_REST_SLOTS, OFFICE_OFFLINE_SLOTS)
+    } else {
+        (WORK_SLOTS, AWAITING_SLOTS, CELEBRATING_SLOTS, REST_SLOTS, OFFLINE_SLOTS)
+    };
     // Dynamic pairing for delegating or agent-to-agent talking
     if matches!(agent.activity, Activity::Delegating | Activity::Talking)
         && let Some(target_id) = agent.target_agent_id.as_deref()
@@ -396,7 +462,7 @@ fn assign_agent_slot(
             let ang = i as f32 * (std::f32::consts::TAU / 8.0) + 0.35;
             let cx = tx + ang.cos() * 0.88;
             let cz = tz + ang.sin() * 0.88;
-            if is_slot_clear(cx, cz, placed, min_dist) {
+            if is_slot_clear(cx, cz, placed, min_dist, is_office) {
                 placed.push((cx, cz));
                 return (cx, cz, false);
             }
@@ -405,32 +471,40 @@ fn assign_agent_slot(
 
     match agent.activity {
         Activity::Working => {
-            for &(x, z, uses_desk) in WORK_SLOTS {
-                if is_slot_clear(x, z, placed, min_dist) {
+            for &(x, z, uses_desk) in work_slots {
+                if is_slot_clear(x, z, placed, min_dist, is_office) {
                     placed.push((x, z));
                     return (x, z, uses_desk);
                 }
             }
         }
         Activity::AwaitingApproval => {
-            for &(x, z) in AWAITING_SLOTS {
-                if is_slot_clear(x, z, placed, min_dist) {
+            for &(x, z) in awaiting_slots {
+                if is_slot_clear(x, z, placed, min_dist, is_office) {
                     placed.push((x, z));
                     return (x, z, false);
                 }
             }
         }
         Activity::Celebrating => {
-            for &(x, z) in CELEBRATING_SLOTS {
-                if is_slot_clear(x, z, placed, min_dist) {
+            for &(x, z) in celebrating_slots {
+                if is_slot_clear(x, z, placed, min_dist, is_office) {
+                    placed.push((x, z));
+                    return (x, z, false);
+                }
+            }
+        }
+        Activity::Failed if is_office => {
+            for &(x, z) in OFFICE_FAILED_SLOTS {
+                if is_slot_clear(x, z, placed, min_dist, is_office) {
                     placed.push((x, z));
                     return (x, z, false);
                 }
             }
         }
         Activity::Offline => {
-            for &(x, z) in OFFLINE_SLOTS {
-                if is_slot_clear(x, z, placed, min_dist) {
+            for &(x, z) in offline_slots {
+                if is_slot_clear(x, z, placed, min_dist, is_office) {
                     placed.push((x, z));
                     return (x, z, false);
                 }
@@ -439,30 +513,30 @@ fn assign_agent_slot(
         _ => {}
     }
 
-    // Fallback pool: prefer REST_SLOTS rotated by hash, then all other pools.
-    let start = ((npc_hash(&agent.id) * REST_SLOTS.len() as f32) as usize) % REST_SLOTS.len();
-    for offset in 0..REST_SLOTS.len() {
-        let (x, z) = REST_SLOTS[(start + offset) % REST_SLOTS.len()];
-        if is_slot_clear(x, z, placed, min_dist) {
+    // Fallback pool: prefer rest_slots rotated by hash, then all other pools.
+    let start = ((npc_hash(&agent.id) * rest_slots.len() as f32) as usize) % rest_slots.len();
+    for offset in 0..rest_slots.len() {
+        let (x, z) = rest_slots[(start + offset) % rest_slots.len()];
+        if is_slot_clear(x, z, placed, min_dist, is_office) {
             placed.push((x, z));
             return (x, z, false);
         }
     }
-    for &(x, z, uses_desk) in WORK_SLOTS {
-        if is_slot_clear(x, z, placed, min_dist) {
+    for &(x, z, uses_desk) in work_slots {
+        if is_slot_clear(x, z, placed, min_dist, is_office) {
             placed.push((x, z));
             return (x, z, uses_desk);
         }
     }
-    for list in [AWAITING_SLOTS, CELEBRATING_SLOTS, OFFLINE_SLOTS] {
+    for list in [awaiting_slots, celebrating_slots, offline_slots] {
         for &(x, z) in list {
-            if is_slot_clear(x, z, placed, min_dist) {
+            if is_slot_clear(x, z, placed, min_dist, is_office) {
                 placed.push((x, z));
                 return (x, z, false);
             }
         }
     }
-    let fallback = REST_SLOTS[start];
+    let fallback = rest_slots[start];
     placed.push(fallback);
     (fallback.0, fallback.1, false)
 }
@@ -1049,8 +1123,19 @@ impl Renderer {
         let mut sprite_draws = Vec::<SpriteDraw>::with_capacity(agents.len() + 1);
         let mut placed: Vec<(f32, f32)> = Vec::new();
         let mut centers = std::collections::HashMap::<&str, Vec3>::new();
-        let bifang_origin = vec3(bifang_pos.x, bifang_floor_y, bifang_pos.z);
-        centers.insert("bifang", bifang_origin);
+        let is_office = self.room.as_ref().is_some_and(|r| r.preset == "ai-office");
+        let show_bifang = agents.is_empty()
+            || agents
+                .iter()
+                .any(|a| a.id == "bifang" || a.avatar == "bifang");
+        let bifang_origin = if is_office {
+            vec3(-0.92, 0.03, 1.15)
+        } else {
+            vec3(bifang_pos.x, bifang_floor_y, bifang_pos.z)
+        };
+        if show_bifang {
+            centers.insert("bifang", bifang_origin);
+        }
 
         self.npc_centers.clear();
         self.npc_ids.clear();
@@ -1060,63 +1145,65 @@ impl Renderer {
         let camera_facing = vec3(az.sin(), 0., az.cos()).normalize();
         let plaza_center = vec3(0.0, 0.0, 0.15);
 
-        // Emit Bifang Chibi Steward in the same 2.5D depth-sorted pass as the 4 agents.
-        let bf_sleeping = motion.rest > 0.5 || motion.sleeping;
-        let bf_jump = (bifang_pos.y - (bifang_floor_y + 0.703)).clamp(0.0, 0.48);
-        let bf_idle_bob = if bf_sleeping {
-            -0.012
-        } else {
-            (motion.time * 2.1).sin() * 0.010
-        };
-        let bf_tilt = if motion.stroking || motion.pet > 0.0 {
-            (motion.time * 9.0).sin() * 0.075
-        } else if motion.life.action.is_some() {
-            (motion.time * 2.2).sin() * 0.05
-        } else {
-            (motion.time * 1.35).sin() * 0.032
-        };
-        let bf_pose = NpcPose {
-            bob: bf_jump + bf_idle_bob,
-            arm_swing: if bf_sleeping { 0.0 } else { (motion.time * 1.7).sin() * 0.12 },
-            head_tilt: bf_tilt,
-            head_nod: if motion.mood == crate::motion::Mood::Working {
-                (motion.time * 3.0).sin() * 0.055
+        if show_bifang {
+            // Emit Bifang Chibi Steward in the same 2.5D depth-sorted pass as the active agents.
+            let bf_sleeping = motion.rest > 0.5 || motion.sleeping;
+            let bf_jump = (bifang_pos.y - (bifang_floor_y + 0.703)).clamp(0.0, 0.48);
+            let bf_idle_bob = if bf_sleeping {
+                -0.012
             } else {
-                0.0
-            },
-            blink: 0.0,
-            happy_eyes: motion.pet > 0.0 || motion.mood == crate::motion::Mood::Done,
-            sleeping: bf_sleeping,
-            time: motion.time,
-            phase: 0.35,
-        };
-        let bf_tint = if bf_sleeping {
-            [0.86, 0.88, 0.96, 1.0]
-        } else {
-            [1.0, 1.0, 1.0, 1.0]
-        };
-        let bf_yaw = ((plaza_center - bifang_origin).dot(camera_right) * 0.06).clamp(-0.14, 0.14)
-            + (motion.time * 0.75).sin() * 0.04;
-        npc_mesh::append_chibi_ground_overlay(
-            &mut ground,
-            bifang_origin,
-            [0.22, 0.64, 0.54, 0.0],
-            Activity::Idle,
-            motion.time,
-            0.35,
-        );
-        let bf_frame = select_bifang_frame(motion);
-        sprite_draws.push(SpriteDraw {
-            depth_key: bifang_origin.dot(-camera_facing),
-            is_bifang: true,
-            character: Character::Generic,
-            frame: bf_frame,
-            origin: bifang_origin,
-            yaw_offset: bf_yaw,
-            flip_x: false,
-            tint: bf_tint,
-            pose: bf_pose,
-        });
+                (motion.time * 2.1).sin() * 0.010
+            };
+            let bf_tilt = if motion.stroking || motion.pet > 0.0 {
+                (motion.time * 9.0).sin() * 0.075
+            } else if motion.life.action.is_some() {
+                (motion.time * 2.2).sin() * 0.05
+            } else {
+                (motion.time * 1.35).sin() * 0.032
+            };
+            let bf_pose = NpcPose {
+                bob: bf_jump + bf_idle_bob,
+                arm_swing: if bf_sleeping { 0.0 } else { (motion.time * 1.7).sin() * 0.12 },
+                head_tilt: bf_tilt,
+                head_nod: if motion.mood == crate::motion::Mood::Working {
+                    (motion.time * 3.0).sin() * 0.055
+                } else {
+                    0.0
+                },
+                blink: 0.0,
+                happy_eyes: motion.pet > 0.0 || motion.mood == crate::motion::Mood::Done,
+                sleeping: bf_sleeping,
+                time: motion.time,
+                phase: 0.35,
+            };
+            let bf_tint = if bf_sleeping {
+                [0.86, 0.88, 0.96, 1.0]
+            } else {
+                [1.0, 1.0, 1.0, 1.0]
+            };
+            let bf_yaw = ((plaza_center - bifang_origin).dot(camera_right) * 0.06).clamp(-0.14, 0.14)
+                + (motion.time * 0.75).sin() * 0.04;
+            npc_mesh::append_chibi_ground_overlay(
+                &mut ground,
+                bifang_origin,
+                [0.22, 0.64, 0.54, 0.0],
+                Activity::Idle,
+                motion.time,
+                0.35,
+            );
+            let bf_frame = select_bifang_frame(motion);
+            sprite_draws.push(SpriteDraw {
+                depth_key: bifang_origin.dot(-camera_facing),
+                is_bifang: true,
+                character: Character::Generic,
+                frame: bf_frame,
+                origin: bifang_origin,
+                yaw_offset: bf_yaw,
+                flip_x: false,
+                tint: bf_tint,
+                pose: bf_pose,
+            });
+        }
 
         let dt = self
             .npc_last_time
@@ -1136,7 +1223,7 @@ impl Renderer {
                 placed.push((x, z));
                 (x, z, false)
             } else {
-                assign_agent_slot(agent, &mut placed, &partner_positions)
+                assign_agent_slot(agent, &mut placed, &partner_positions, is_office)
             };
             partner_positions.insert(agent.id.as_str(), (base_x, base_z));
             let uses_holo_terminal = agent.activity == Activity::Working && !uses_desk;
@@ -1145,7 +1232,7 @@ impl Renderer {
             let t = motion.time * 1.1 + phase;
             let goal_x = base_x + t.sin() * roam_amp;
             let goal_z = base_z + t.cos() * roam_amp * 0.45;
-            let goal = vec3(goal_x, floor_y_at(goal_x, goal_z), goal_z);
+            let goal = vec3(goal_x, floor_y_at_preset(goal_x, goal_z, is_office), goal_z);
 
             let (origin, is_moving, vx, vz) = if dt <= 0.0 || agent.focus.as_deref() == Some("lineup") {
                 self.npc_live_pos.insert(agent.id.clone(), goal);
@@ -1309,6 +1396,42 @@ impl Renderer {
                 motion.time,
                 phase,
             );
+        }
+
+        // Attach floating subagent fairies orbiting their visible parent NPC (Plan B)
+        let mut sib_counts = std::collections::HashMap::<&str, usize>::new();
+        for sub in agents.iter().filter(|a| a.is_subagent) {
+            let parent_key = sub
+                .parent_npc_id
+                .as_deref()
+                .or(sub.target_agent_id.as_deref())
+                .unwrap_or("bifang");
+            let Some(&parent_origin) = centers.get(parent_key) else {
+                continue;
+            };
+            let idx = sib_counts.entry(parent_key).or_insert(0);
+            let sib_idx = *idx;
+            *idx += 1;
+            let phase = npc_hash(&sub.id) * std::f32::consts::TAU;
+            let ang = motion.time * 1.15 + sib_idx as f32 * 2.094 + phase * 0.2;
+            let fairy_pos = vec3(
+                parent_origin.x + ang.cos() * 0.48,
+                parent_origin.y + 1.32 + (motion.time * 2.8 + phase).sin() * 0.065,
+                parent_origin.z + ang.sin() * 0.48,
+            );
+            let character = npc_character(sub);
+            npc_mesh::append_subagent_fairy(
+                &mut top,
+                fairy_pos,
+                parent_origin,
+                character,
+                camera_right,
+                camera_facing,
+                motion.time,
+                phase,
+            );
+            self.npc_centers.push(fairy_pos);
+            self.npc_ids.push(sub.id.clone());
         }
 
         // Back-to-front sorting so closer HD-2D sprites cleanly occlude farther ones.
@@ -1680,7 +1803,7 @@ fn multi_agent_slot_pools_cap_at_five_and_prioritize_awaiting() {
         make("ask-1", Activity::AwaitingApproval, 3),
     ];
     let visible = select_visible_non_bifang(&agents);
-    assert_eq!(visible.len(), 5);
+    assert_eq!(visible.len(), 6);
     assert_eq!(visible[0].id, "ask-1");
     assert_eq!(visible[1].id, "fail-1");
 
@@ -1688,7 +1811,7 @@ fn multi_agent_slot_pools_cap_at_five_and_prioritize_awaiting() {
     let partners = std::collections::HashMap::new();
     let mut work_desk_count = 0;
     for agent in &visible {
-        let (x, z, uses_desk) = assign_agent_slot(agent, &mut placed, &partners);
+        let (x, z, uses_desk) = assign_agent_slot(agent, &mut placed, &partners, false);
         if agent.activity == Activity::AwaitingApproval {
             assert!(z > 0.8, "awaiting agent should stand in front row, got ({x}, {z})");
         }
@@ -1703,6 +1826,34 @@ fn multi_agent_slot_pools_cap_at_five_and_prioritize_awaiting() {
             assert!(d >= 0.79, "slots {i} and {j} overlapped: dist={d}");
         }
     }
+
+    // Verify AI Office slots seat multiple working agents at separate desks
+    let mut office_placed = Vec::new();
+    let mut office_desks = 0;
+    for agent in [
+        make("w1", Activity::Working, 3),
+        make("w2", Activity::Working, 2),
+        make("w3", Activity::Working, 1),
+    ] {
+        let (_, _, uses_desk) = assign_agent_slot(&agent, &mut office_placed, &partners, true);
+        if uses_desk {
+            office_desks += 1;
+        }
+    }
+    assert_eq!(office_desks, 3, "ai-office should seat all 3 working agents at desks");
+
+    // Verify subagents do not consume ground slots
+    let mut with_sub = agents;
+    with_sub.push(AgentNpc {
+        id: "sub-1".into(),
+        agent_id: "sub-1".into(),
+        activity: Activity::Working,
+        is_subagent: true,
+        parent_npc_id: Some("work-1".into()),
+        updated_at: 99,
+        ..Default::default()
+    });
+    assert!(!select_visible_non_bifang(&with_sub).iter().any(|a| a.id == "sub-1"));
 }
 
 #[test]

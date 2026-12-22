@@ -20,6 +20,7 @@ type CabinProps = {
   encounters?: readonly WorldAgentEncounter[];
   room?: {
     place?: Place;
+    preset?: string;
     stage?: number;
     reduce?: boolean;
     online?: boolean;

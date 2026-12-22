@@ -6,6 +6,7 @@ use std::collections::HashMap;
 #[serde(default)]
 pub struct Room {
     pub place: crate::travel::Place,
+    pub preset: String,
     pub reduce: bool,
     stage: u8,
     online: bool,
@@ -43,6 +44,8 @@ struct Station {
 #[derive(Deserialize)]
 pub struct Mesh {
     pub zone: String,
+    #[serde(default)]
+    pub preset: Option<String>,
     stage: Option<u8>,
     #[serde(default)]
     led: bool,
@@ -137,6 +140,7 @@ impl Scene {
         self.draws.push(Mesh {
             station: None,
             zone: "pet".into(),
+            preset: None,
             stage: None,
             led: false,
             monitor: false,
@@ -300,6 +304,16 @@ impl Scene {
                 tex = v.texture;
             }
         }
+        let active_preset = if room.preset == "ai-office" {
+            "ai-office"
+        } else {
+            "cozy-cabin"
+        };
+        if let Some(p) = item.preset.as_deref()
+            && p != active_preset
+        {
+            visible = false;
+        }
         (
             visible.then_some((tex + 1) as usize),
             [item.mode as f32, tint[0], tint[1], tint[2]],
@@ -321,6 +335,32 @@ fn calendar_and_note_layers_follow_product_data() {
     assert_eq!(note_parts, 2);
     let date = scene.draws.iter().find(|m| m.mode == 10).unwrap();
     assert_eq!(scene.material(date, &room).1, [10., 8., 13., 0.]);
+}
+
+#[test]
+fn scene_preset_switches_mutually_exclusively_between_cabin_and_office() {
+    let scene: Scene = serde_json::from_str(include_str!("baked/scene.json")).unwrap();
+    let cabin_room: Room = serde_json::from_str(r#"{"preset":"cozy-cabin"}"#).unwrap();
+    let office_room: Room = serde_json::from_str(r#"{"preset":"ai-office"}"#).unwrap();
+
+    let cabin_office_visible = scene
+        .draws
+        .iter()
+        .filter(|m| m.preset.as_deref() == Some("ai-office") && scene.material(m, &cabin_room).0.is_some())
+        .count();
+    let office_visible = scene
+        .draws
+        .iter()
+        .filter(|m| m.preset.as_deref() == Some("ai-office") && scene.material(m, &office_room).0.is_some())
+        .count();
+    let office_cabin_visible = scene
+        .draws
+        .iter()
+        .filter(|m| m.preset.as_deref() == Some("cozy-cabin") && scene.material(m, &office_room).0.is_some())
+        .count();
+    assert_eq!(cabin_office_visible, 0);
+    assert!(office_visible > 0, "ai-office preset should render baked office meshes");
+    assert_eq!(office_cabin_visible, 0);
 }
 
 #[test]

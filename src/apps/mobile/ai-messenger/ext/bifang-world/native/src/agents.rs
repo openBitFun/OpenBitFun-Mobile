@@ -116,6 +116,10 @@ pub(crate) struct AgentNpc {
     pub progress: Option<f32>,
     #[serde(rename = "targetAgentId")]
     pub target_agent_id: Option<String>,
+    #[serde(default, rename = "isSubagent")]
+    pub is_subagent: bool,
+    #[serde(default, rename = "parentNpcId")]
+    pub parent_npc_id: Option<String>,
     #[serde(rename = "deviceId")]
     pub device_id: Option<String>,
     #[serde(rename = "sessionId")]

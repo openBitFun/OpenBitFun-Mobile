@@ -43,6 +43,8 @@ export interface WorldAgentNpc {
   speech: string | null;
   progress: number | null;
   targetAgentId: string | null;
+  isSubagent?: boolean;
+  parentNpcId?: string | null;
   deviceId: string | null;
   sessionId: string | null;
   updatedAt: number;
@@ -289,6 +291,8 @@ function npcForSession(state: State, session: RemoteSession, now: number, index:
     speech: session.headline.slice(0, 96),
     progress: progressFor(signals, session),
     targetAgentId: session.parentSessionId ? `session:${session.parentSessionId}` : null,
+    isSubagent: Boolean(session.parentSessionId),
+    parentNpcId: session.parentSessionId ? `session:${session.parentSessionId}` : null,
     deviceId: session.deviceId,
     sessionId: session.id,
     updatedAt: session.updatedAt ?? (now - index),
@@ -296,6 +300,15 @@ function npcForSession(state: State, session: RemoteSession, now: number, index:
 }
 
 export const MAX_VISIBLE_WORLD_AGENTS = 6;
+
+export const ACTIVE_WORLD_ACTIVITIES = new Set<WorldAgentActivity>([
+  "working",
+  "awaiting_approval",
+  "delegating",
+  "failed",
+  "celebrating",
+  "talking",
+]);
 
 export function worldAgentPriority(activity: WorldAgentActivity): number {
   switch (activity) {
@@ -330,6 +343,65 @@ export function selectVisibleWorldAgents(
   const limit = Math.max(0, maxVisible - (primary ? 1 : 0));
   const visible = primary ? [primary, ...others.slice(0, limit)] : others.slice(0, limit);
   return { visible, overflowCount: Math.max(0, agents.length - visible.length) };
+}
+
+/**
+ * Selects the scene roster from all projected NPCs:
+ * - 0 active sessions/workers -> exactly 1 idle primary Agent (Bifang).
+ * - N active sessions/workers -> those N active Agents (no extra idle clutter),
+ *   plus active subagents attached as floating fairies orbiting their visible
+ *   parent (up to `maxSubagentsPerParent` per parent, without consuming ground slots).
+ */
+export function selectActiveWorldRoster(
+  agents: readonly WorldAgentNpc[],
+  options: { maxPrimary?: number; maxSubagentsPerParent?: number } = {},
+): { visible: WorldAgentNpc[]; overflowCount: number } {
+  const maxPrimary = options.maxPrimary ?? MAX_VISIBLE_WORLD_AGENTS;
+  const maxSubagentsPerParent = options.maxSubagentsPerParent ?? 3;
+  const primaryBifang = agents.find(agent => agent.id === "bifang" || agent.avatar === "bifang");
+  const groundCandidates = agents.filter(agent => !agent.isSubagent && agent !== primaryBifang);
+  const subagentCandidates = agents.filter(agent => agent.isSubagent);
+
+  const byUrgency = (a: WorldAgentNpc, b: WorldAgentNpc) => {
+    const pDiff = worldAgentPriority(b.activity) - worldAgentPriority(a.activity);
+    if (pDiff !== 0) return pDiff;
+    const uDiff = b.updatedAt - a.updatedAt;
+    if (uDiff !== 0) return uDiff;
+    return a.id.localeCompare(b.id);
+  };
+
+  const activeGround = groundCandidates
+    .filter(agent => ACTIVE_WORLD_ACTIVITIES.has(agent.activity))
+    .sort(byUrgency);
+
+  if (activeGround.length === 0) {
+    return { visible: primaryBifang ? [primaryBifang] : [], overflowCount: 0 };
+  }
+
+  const visibleGround = activeGround.slice(0, maxPrimary);
+  const overflowCount = Math.max(0, activeGround.length - visibleGround.length);
+  if (
+    primaryBifang &&
+    ACTIVE_WORLD_ACTIVITIES.has(primaryBifang.activity) &&
+    visibleGround.length < maxPrimary
+  ) {
+    visibleGround.unshift(primaryBifang);
+  }
+
+  const visibleParentIds = new Set(visibleGround.map(agent => agent.id));
+  const attachedByParent = new Map<string, number>();
+  const attachedSubagents: WorldAgentNpc[] = [];
+  for (const sub of [...subagentCandidates].sort(byUrgency)) {
+    if (!ACTIVE_WORLD_ACTIVITIES.has(sub.activity)) continue;
+    const parentId = sub.parentNpcId ?? sub.targetAgentId;
+    if (!parentId || !visibleParentIds.has(parentId)) continue;
+    const used = attachedByParent.get(parentId) ?? 0;
+    if (used >= maxSubagentsPerParent) continue;
+    attachedByParent.set(parentId, used + 1);
+    attachedSubagents.push(sub);
+  }
+
+  return { visible: [...visibleGround, ...attachedSubagents], overflowCount };
 }
 
 /**

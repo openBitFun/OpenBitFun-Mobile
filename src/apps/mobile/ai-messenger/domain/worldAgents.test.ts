@@ -6,6 +6,7 @@ import {
   projectWorldAgentEncounterViews,
   projectWorldAgentEncounters,
   projectWorldAgents,
+  selectActiveWorldRoster,
   selectVisibleWorldAgents,
   worldAgentActivityFor,
   worldAgentEncounterLabel,
@@ -378,5 +379,41 @@ test("maps OpenBitFun remote sessions to illustrated chibis, states and encounte
   assert.ok(encounters.some(item => item.id === "session-approval:sess-claude" && item.kind === "approval" && item.fromAgentId === "session:sess-claude"));
   assert.ok(encounters.some(item => item.id === "session-delivery:sess-claw-recent" && item.kind === "delivery" && item.toAgentId === "bifang"));
   assert.ok(!encounters.some(item => item.id === "session-delivery:sess-std-stale"));
+});
+
+test("selectActiveWorldRoster shows 1 idle primary when quiet and N active plus orbiting subagents when busy", () => {
+  const quiet = createCleanState();
+  quiet.remoteSessions.push(
+    { id: "idle-1", deviceId: "mac", workspaceName: "Repo", title: "空闲", status: "idle", headline: "", recentSteps: [], updatedLabel: "" },
+    { id: "off-1", deviceId: "mac", workspaceName: "Repo", title: "离线", status: "offline", headline: "", recentSteps: [], updatedLabel: "" },
+    { id: "old-1", deviceId: "mac", workspaceName: "Repo", title: "旧完成", status: "completed", headline: "", recentSteps: [], updatedLabel: "", updatedAt: now - 3 * 60 * 60 * 1000 },
+  );
+  const quietRoster = selectActiveWorldRoster(projectWorldAgents(quiet, now));
+  assert.deepEqual(quietRoster.visible.map(a => a.id), ["bifang"]);
+  assert.equal(quietRoster.overflowCount, 0);
+
+  const busy = createCleanState();
+  busy.remoteSessions.push(
+    { id: "p-1", deviceId: "mac", workspaceName: "Repo", title: "主任务 1", status: "running", headline: "", recentSteps: [], updatedLabel: "", updatedAt: now - 1000 },
+    { id: "p-2", deviceId: "mac", workspaceName: "Repo", title: "主任务 2", status: "awaiting_approval", headline: "", recentSteps: [], updatedLabel: "", updatedAt: now - 2000 },
+    { id: "p-3", deviceId: "mac", workspaceName: "Repo", title: "主任务 3", status: "failed", headline: "", recentSteps: [], updatedLabel: "", updatedAt: now - 3000 },
+    { id: "idle-2", deviceId: "mac", workspaceName: "Repo", title: "闲置会话", status: "idle", headline: "", recentSteps: [], updatedLabel: "" },
+    { id: "sub-1", deviceId: "mac", workspaceName: "Repo", title: "子1", status: "running", headline: "", recentSteps: [], updatedLabel: "", parentSessionId: "p-1", updatedAt: now - 100 },
+    { id: "sub-2", deviceId: "mac", workspaceName: "Repo", title: "子2", status: "running", headline: "", recentSteps: [], updatedLabel: "", parentSessionId: "p-1", updatedAt: now - 200 },
+    { id: "sub-3", deviceId: "mac", workspaceName: "Repo", title: "子3", status: "running", headline: "", recentSteps: [], updatedLabel: "", parentSessionId: "p-1", updatedAt: now - 300 },
+    { id: "sub-4", deviceId: "mac", workspaceName: "Repo", title: "子4超出", status: "running", headline: "", recentSteps: [], updatedLabel: "", parentSessionId: "p-1", updatedAt: now - 400 },
+    { id: "sub-idle", deviceId: "mac", workspaceName: "Repo", title: "子空闲", status: "idle", headline: "", recentSteps: [], updatedLabel: "", parentSessionId: "p-1" },
+  );
+  const busyProjected = projectWorldAgents(busy, now);
+  const sub1 = busyProjected.find(a => a.id === "session:sub-1");
+  assert.equal(sub1?.isSubagent, true);
+  assert.equal(sub1?.parentNpcId, "session:p-1");
+
+  const busyRoster = selectActiveWorldRoster(busyProjected, { maxPrimary: 6, maxSubagentsPerParent: 3 });
+  assert.deepEqual(
+    busyRoster.visible.map(a => a.id),
+    ["session:p-2", "session:p-3", "session:p-1", "session:sub-1", "session:sub-2", "session:sub-3"],
+  );
+  assert.equal(busyRoster.overflowCount, 0);
 });
 

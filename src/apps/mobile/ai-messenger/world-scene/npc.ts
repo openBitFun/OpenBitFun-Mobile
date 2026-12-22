@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { RoomId } from "../domain/world.ts";
+import type { RoomId, ScenePreset } from "../domain/world.ts";
 import type { WorldAgentCharacter, WorldAgentEncounter } from "../domain/worldAgents.ts";
 import chibiAtlasUrl from "./assets/chibi_atlas.webp";
 import bifangChibiUrl from "./assets/bifang_chibi.webp";
@@ -27,6 +27,8 @@ export interface AgentNpcDefinition {
   progress?: number;
   character?: WorldAgentCharacter;
   targetAgentId?: string | null;
+  isSubagent?: boolean;
+  parentNpcId?: string | null;
   updatedAt?: number;
   localPosition: [number, number];
   waypoints?: Array<[number, number]>;
@@ -169,47 +171,110 @@ const STATUS_COLOR: Record<AgentNpcActivity, string> = {
   offline: "#64748b",
 };
 
-// Activity-driven multi-agent slot pools (max 5 non-Bifang + Bifang = 6 on screen).
-const MAX_VISIBLE_NON_BIFANG = 5;
+// Activity-driven multi-agent slot pools (max 6 active ground Agents on screen).
+const MAX_VISIBLE_GROUND = 6;
 
-const WORK_SLOTS: ReadonlyArray<readonly [number, number, boolean]> = [
-  [2.18, -0.78, true],   // Studio main computer desk (clear of swivel chair)
-  [1.56, -0.56, false],  // Studio aux left
-  [2.34, 0.14, false],   // Studio aux front
-  [2.46, -0.34, false],  // Studio bookshelf side
-  [-1.02, -0.22, false], // Cabin tea table left
-  [0.36, -0.35, false],  // Cabin tea table right
-  [-2.38, -0.42, false], // Cabin corkboard / calendar
-  [-1.55, 2.02, false],  // Garden veranda deck
-];
-const AWAITING_SLOTS: ReadonlyArray<readonly [number, number]> = [
-  [-0.56, 1.98],
-  [0.18, 1.92],
-  [1.02, 1.84],
-  [0.42, 0.86],
-];
-const CELEBRATING_SLOTS: ReadonlyArray<readonly [number, number]> = [
-  [1.42, 1.92],
-  [0.68, 2.26],
-  [-0.42, 2.24],
-  [0.05, 0.72],
-];
-const REST_SLOTS: ReadonlyArray<readonly [number, number]> = [
-  [-1.48, -0.28],
-  [-0.22, -1.28],
-  [1.12, -0.05],
-  [-1.05, 0.22],
-  [-1.25, 1.88],
-  [0.68, 2.26],
-  [-0.42, 2.24],
-  [1.56, 0.24],
-];
-const OFFLINE_SLOTS: ReadonlyArray<readonly [number, number]> = [
-  [-2.55, 1.48],
-  [2.52, 0.88],
-  [-2.42, 0.15],
-  [2.48, 2.48],
-];
+type SceneSlots = {
+  work: ReadonlyArray<readonly [number, number, boolean]>;
+  awaiting: ReadonlyArray<readonly [number, number]>;
+  celebrating: ReadonlyArray<readonly [number, number]>;
+  failed: ReadonlyArray<readonly [number, number]>;
+  rest: ReadonlyArray<readonly [number, number]>;
+  offline: ReadonlyArray<readonly [number, number]>;
+  avoidTable: boolean;
+};
+
+const CABIN_SLOTS: SceneSlots = {
+  work: [
+    [2.18, -0.78, true],   // Studio main computer desk (clear of swivel chair)
+    [1.56, -0.56, false],  // Studio aux left
+    [2.34, 0.14, false],   // Studio aux front
+    [2.46, -0.34, false],  // Studio bookshelf side
+    [-1.02, -0.22, false], // Cabin tea table left
+    [0.36, -0.35, false],  // Cabin tea table right
+    [-2.38, -0.42, false], // Cabin corkboard / calendar
+    [-1.55, 2.02, false],  // Garden veranda deck
+  ],
+  awaiting: [
+    [-0.56, 1.98],
+    [0.18, 1.92],
+    [1.02, 1.84],
+    [0.42, 0.86],
+  ],
+  celebrating: [
+    [1.42, 1.92],
+    [0.68, 2.26],
+    [-0.42, 2.24],
+    [0.05, 0.72],
+  ],
+  failed: [
+    [-1.25, 1.88],
+    [0.68, 2.26],
+    [-0.42, 2.24],
+    [1.56, 0.24],
+  ],
+  rest: [
+    [-1.48, -0.28],
+    [-0.22, -1.28],
+    [1.12, -0.05],
+    [-1.05, 0.22],
+    [-1.25, 1.88],
+    [0.68, 2.26],
+    [-0.42, 2.24],
+    [1.56, 0.24],
+  ],
+  offline: [
+    [-2.55, 1.48],
+    [2.52, 0.88],
+    [-2.42, 0.15],
+    [2.48, 2.48],
+  ],
+  avoidTable: true,
+};
+
+const OFFICE_SLOTS: SceneSlots = {
+  work: [
+    [1.60, -0.18, true],   // Collaborative island front-center (unobstructed!)
+    [1.52, 1.56, true],    // Deep-focus dual-monitor sprint desk (front-right)
+    [0.58, -1.62, true],   // Island back-left
+    [1.86, -1.62, true],   // Island back-right
+    [0.32, 0.25, false],   // Open collab spot
+    [0.38, 1.15, false],   // Studio open mid
+  ],
+  awaiting: [
+    [-1.48, -0.38],        // Briefing tablet stand beside Kanban board
+    [-1.36, 0.35],
+    [-0.62, 0.12],
+    [-1.82, 0.35],
+  ],
+  celebrating: [
+    [-0.88, 1.48],         // Sage-teal kilim lounge rug, unobstructed (u = -2.36)!
+    [0.22, 1.62],
+    [-0.85, 2.40],         // Sky-terrace teak balcony deck!
+    [0.65, 2.42],
+  ],
+  failed: [
+    [2.06, 2.18],          // Wide-open front-right corner (u = -0.12, zero overlap!)
+    [-0.15, 2.38],
+    [0.62, 0.58],
+    [-1.52, -1.05],
+  ],
+  rest: [
+    [0.36, 1.48],
+    [-1.62, -1.08],
+    [-0.85, 2.42],
+    [0.52, 2.42],
+    [-0.88, 1.18],
+    [-0.22, 0.65],
+  ],
+  offline: [
+    [-2.32, 2.08],
+    [-2.32, 1.42],
+    [2.38, 2.46],
+    [-2.32, 2.48],
+  ],
+  avoidTable: false,
+};
 
 function activityPriority(activity: AgentNpcActivity): number {
   switch (activity) {
@@ -236,7 +301,8 @@ function resolveCharacter(def: AgentNpcDefinition): WorldAgentCharacter {
   return "generic";
 }
 
-function floorYAt(x: number, z: number): number {
+function floorYAt(x: number, z: number, preset: ScenePreset = "cozy-cabin"): number {
+  if (preset === "ai-office") return 0.03;
   return z >= 1.18 ? 0.015 : 0.03 + (x > -1.58 && x < 0.68 && z > -1.18 && z < 0.68 ? 0.026 : 0);
 }
 
@@ -499,6 +565,16 @@ type NpcRecord = AgentNpcDefinition & {
   celebrateStars: THREE.Group;
   sleepZzz: THREE.Group;
   usesHoloTerminal: boolean;
+  isFairy: boolean;
+  fairyCore?: THREE.Mesh;
+  fairyWingL?: THREE.Mesh;
+  fairyWingR?: THREE.Mesh;
+  fairyRing?: THREE.Mesh;
+  fairyTrail?: THREE.Mesh[];
+  tetherLine?: THREE.Line;
+  tetherGeom?: THREE.BufferGeometry;
+  tetherMat?: THREE.LineBasicMaterial;
+  slotIndex: number;
   target: THREE.Vector3;
   waypointIndex: number;
   pause: number;
@@ -515,26 +591,178 @@ type EncounterRecord = WorldAgentEncounter & {
   bubbleTexture: THREE.CanvasTexture;
 };
 
-function makeLabelTexture(name: string, role: string, activity: AgentNpcActivity, status: string) {
+const FAIRY_GEM_COLORS: Record<WorldAgentCharacter, number> = {
+  deepseek: 0x67d4f8, // luminous sky-aqua
+  gpt: 0x5eead4,      // luminous mint-jade
+  claude: 0xfdba74,   // luminous peach-amber
+  gemini: 0xc4b5fd,   // luminous starlight-lilac
+  generic: 0x7de0cf,  // luminous teal-pearl
+};
+
+function makeFairyLabelTexture(name: string, activity: AgentNpcActivity) {
   const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 112;
+  canvas.width = 320;
+  canvas.height = 64;
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = "rgba(24, 32, 37, .82)";
+  ctx.fillStyle = "rgba(255, 252, 246, 0.96)";
   ctx.beginPath();
-  ctx.roundRect(6, 6, 500, 100, 26);
+  ctx.roundRect(5, 7, 310, 50, 25);
   ctx.fill();
+  ctx.strokeStyle = STATUS_COLOR[activity];
+  ctx.lineWidth = 4;
+  ctx.stroke();
+  ctx.fillStyle = STATUS_COLOR[activity];
+  ctx.font = "700 24px -apple-system, sans-serif";
+  ctx.fillText("✦", 18, 41);
+  ctx.fillStyle = "#2b211a";
+  ctx.font = "700 24px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  ctx.fillText(name.slice(0, 10), 46, 41);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function buildSubagentFairyVisual(character: WorldAgentCharacter): {
+  group: THREE.Group;
+  core: THREE.Mesh;
+  wingL: THREE.Mesh;
+  wingR: THREE.Mesh;
+  ring: THREE.Mesh;
+  trail: THREE.Mesh[];
+  hitBox: THREE.Mesh;
+  accentHex: number;
+} {
+  const accentHex = FAIRY_GEM_COLORS[character] ?? FAIRY_GEM_COLORS.generic;
+  const group = new THREE.Group();
+
+  // Jewel-toned luminous round chibi-spirit orb body
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(0.138, 16, 12),
+    new THREE.MeshStandardMaterial({
+      color: accentHex,
+      emissive: accentHex,
+      emissiveIntensity: 0.48,
+      roughness: 0.22,
+      metalness: 0.08,
+    }),
+  );
+  core.scale.set(1.0, 0.92, 1.0);
+
+  // Soft translucent outer aura shell
+  const glowShell = new THREE.Mesh(
+    new THREE.SphereGeometry(0.178, 14, 10),
+    new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+    }),
+  );
+  group.add(core, glowShell);
+
+  // Cute camera-facing glossy eyes + pink blush cheeks
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x221c2c });
+  const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const blushMat = new THREE.MeshBasicMaterial({ color: 0xff8fab, transparent: true, opacity: 0.85 });
+  for (const side of [-1, 1] as const) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), eyeMat);
+    eye.position.set(side * 0.045, 0.008, 0.126);
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 6, 4), glintMat);
+    glint.position.set(side * 0.045 + 0.006, 0.016, 0.144);
+    const blush = new THREE.Mesh(new THREE.SphereGeometry(0.019, 8, 6), blushMat);
+    blush.scale.set(1.3, 0.65, 0.35);
+    blush.position.set(side * 0.075, -0.024, 0.116);
+    core.add(eye, glint, blush);
+  }
+
+  // Double-pair translucent pixie wings
+  const upperShape = new THREE.Shape();
+  upperShape.moveTo(0, 0);
+  upperShape.quadraticCurveTo(0.14, 0.15, 0.21, 0.07);
+  upperShape.quadraticCurveTo(0.22, -0.02, 0.04, -0.02);
+  upperShape.closePath();
+  const lowerShape = new THREE.Shape();
+  lowerShape.moveTo(0, -0.02);
+  lowerShape.quadraticCurveTo(0.12, -0.04, 0.12, -0.12);
+  lowerShape.quadraticCurveTo(0.04, -0.14, 0, -0.05);
+  lowerShape.closePath();
+  const wingMat = new THREE.MeshBasicMaterial({
+    color: 0xfffaf2,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const wingL = new THREE.Mesh(new THREE.ShapeGeometry(upperShape), wingMat);
+  wingL.add(new THREE.Mesh(new THREE.ShapeGeometry(lowerShape), wingMat));
+  wingL.position.set(-0.085, 0.02, -0.04);
+  wingL.scale.x = -1;
+  const wingR = new THREE.Mesh(new THREE.ShapeGeometry(upperShape), wingMat);
+  wingR.add(new THREE.Mesh(new THREE.ShapeGeometry(lowerShape), wingMat));
+  wingR.position.set(0.085, 0.02, -0.04);
+  group.add(wingL, wingR);
+
+  // Floating golden halo ring above head
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(0.115, 0.014, 6, 20),
+    new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.92 }),
+  );
+  ring.rotation.x = Math.PI * 0.5;
+  ring.position.y = 0.195;
+  group.add(ring);
+
+  // 3 trailing starlight sparkle orbs positioned along orbit in update()
+  const trail: THREE.Mesh[] = [0, 1, 2].map(i =>
+    new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.036 - i * 0.008, 0),
+      new THREE.MeshBasicMaterial({
+        color: i === 0 ? 0xfff3b0 : accentHex,
+        transparent: true,
+        opacity: 0.88 - i * 0.22,
+      }),
+    ),
+  );
+
+  const hitBox = new THREE.Mesh(
+    new THREE.SphereGeometry(0.24, 10, 8),
+    new THREE.MeshBasicMaterial({ visible: false }),
+  );
+  group.add(hitBox);
+
+  return { group, core, wingL, wingR, ring, trail, hitBox, accentHex };
+}
+
+function makeLabelTexture(name: string, _role: string, activity: AgentNpcActivity, _status: string) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 440;
+  canvas.height = 80;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle soft drop shadow + crisp warm frosted-cream pill
+  ctx.fillStyle = "rgba(52, 38, 28, 0.16)";
+  ctx.beginPath();
+  ctx.roundRect(8, 12, 424, 58, 29);
+  ctx.fill();
+
+  ctx.fillStyle = "rgba(255, 251, 244, 0.96)";
+  ctx.beginPath();
+  ctx.roundRect(6, 8, 424, 58, 29);
+  ctx.fill();
+  ctx.strokeStyle = STATUS_COLOR[activity];
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
   ctx.fillStyle = STATUS_COLOR[activity];
   ctx.beginPath();
-  ctx.arc(32, 38, 10, 0, Math.PI * 2);
+  ctx.arc(36, 37, 10, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = "#f7fafc";
-  ctx.font = "700 26px system-ui, sans-serif";
-  ctx.fillText(name.slice(0, 12), 54, 46);
-  ctx.fillStyle = "#c9d6dc";
-  ctx.font = "500 18px system-ui, sans-serif";
-  ctx.fillText(`${(status.trim() || ACTIVITY_LABEL[activity]).slice(0, 18)} · ${role.slice(0, 10)}`, 54, 79);
+
+  ctx.fillStyle = "#2b211a";
+  ctx.font = "700 28px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  ctx.fillText(name.slice(0, 11), 58, 47);
+
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
@@ -671,22 +899,38 @@ function makeStateVfx() {
   return { holoTerminal, awaitBadge, failCloud, celebrateStars, sleepZzz };
 }
 
-function isSlotClear(x: number, z: number, placed: ReadonlyArray<readonly [number, number]>, minDist: number): boolean {
+function isSlotClear(
+  x: number,
+  z: number,
+  placed: ReadonlyArray<readonly [number, number]>,
+  minDist: number,
+  preset: ScenePreset,
+): boolean {
   if (x < -2.85 || x > 2.85 || z < -2.55 || z > 2.75) return false;
-  if (Math.hypot(x - 0.62, z + 1.52) < 0.72) return false;
-  if (Math.hypot(x + 0.35, z + 0.25) < 0.64) return false;
+  if (preset === "cozy-cabin") {
+    if (Math.hypot(x - 0.62, z + 1.52) < 0.72) return false;
+    if (Math.hypot(x + 0.35, z + 0.25) < 0.64) return false;
+  } else {
+    // Keep clear of espresso bar, collaborative island, sofa & coffee table
+    if (Math.hypot(x + 2.02, z + 2.04) < 0.88) return false;
+    if (x > -0.18 && x < 2.60 && z > -1.48 && z < -0.44) return false;
+    if (Math.hypot(x + 2.32, z - 0.95) < 0.68) return false;
+    if (Math.hypot(x + 1.38, z - 1.02) < 0.48) return false;
+  }
   return placed.every(([px, pz]) => Math.hypot(x - px, z - pz) >= minDist);
 }
 
 function allocateSlots(
   definitions: readonly AgentNpcDefinition[],
+  preset: ScenePreset,
   bifangAnchor?: THREE.Vector3,
 ): Map<string, { pos: [number, number]; usesDesk: boolean }> {
+  const pool = preset === "ai-office" ? OFFICE_SLOTS : CABIN_SLOTS;
   const placed: Array<[number, number]> = [];
   const partners = new Map<string, [number, number]>();
   if (bifangAnchor) partners.set("bifang", [bifangAnchor.x, bifangAnchor.z]);
   const result = new Map<string, { pos: [number, number]; usesDesk: boolean }>();
-  const minDist = 0.80;
+  const minDist = preset === "ai-office" ? 0.96 : 0.80;
 
   for (const def of definitions) {
     let chosen: [number, number] | null = null;
@@ -697,9 +941,9 @@ function allocateSlots(
       if (targetPos) {
         for (let i = 0; i < 8; i++) {
           const ang = (i / 8) * Math.PI * 2 + 0.35;
-          const cx = targetPos[0] + Math.cos(ang) * 0.88;
-          const cz = targetPos[1] + Math.sin(ang) * 0.88;
-          if (isSlotClear(cx, cz, placed, minDist)) {
+          const cx = targetPos[0] + Math.cos(ang) * 0.90;
+          const cz = targetPos[1] + Math.sin(ang) * 0.90;
+          if (isSlotClear(cx, cz, placed, minDist, preset)) {
             chosen = [cx, cz];
             break;
           }
@@ -709,30 +953,37 @@ function allocateSlots(
 
     if (!chosen) {
       if (def.activity === "working") {
-        for (const [x, z, desk] of WORK_SLOTS) {
-          if (isSlotClear(x, z, placed, minDist)) {
+        for (const [x, z, desk] of pool.work) {
+          if (isSlotClear(x, z, placed, minDist, preset)) {
             chosen = [x, z];
             usesDesk = desk;
             break;
           }
         }
       } else if (def.activity === "awaiting") {
-        for (const [x, z] of AWAITING_SLOTS) {
-          if (isSlotClear(x, z, placed, minDist)) {
+        for (const [x, z] of pool.awaiting) {
+          if (isSlotClear(x, z, placed, minDist, preset)) {
             chosen = [x, z];
             break;
           }
         }
       } else if (def.activity === "celebrating") {
-        for (const [x, z] of CELEBRATING_SLOTS) {
-          if (isSlotClear(x, z, placed, minDist)) {
+        for (const [x, z] of pool.celebrating) {
+          if (isSlotClear(x, z, placed, minDist, preset)) {
+            chosen = [x, z];
+            break;
+          }
+        }
+      } else if (def.activity === "failed") {
+        for (const [x, z] of pool.failed) {
+          if (isSlotClear(x, z, placed, minDist, preset)) {
             chosen = [x, z];
             break;
           }
         }
       } else if (def.activity === "offline") {
-        for (const [x, z] of OFFLINE_SLOTS) {
-          if (isSlotClear(x, z, placed, minDist)) {
+        for (const [x, z] of pool.offline) {
+          if (isSlotClear(x, z, placed, minDist, preset)) {
             chosen = [x, z];
             break;
           }
@@ -741,25 +992,25 @@ function allocateSlots(
     }
 
     if (!chosen) {
-      const start = hash(def.id) % REST_SLOTS.length;
-      for (let off = 0; off < REST_SLOTS.length; off++) {
-        const [x, z] = REST_SLOTS[(start + off) % REST_SLOTS.length];
-        if (isSlotClear(x, z, placed, minDist)) {
+      const start = hash(def.id) % pool.rest.length;
+      for (let off = 0; off < pool.rest.length; off++) {
+        const [x, z] = pool.rest[(start + off) % pool.rest.length];
+        if (isSlotClear(x, z, placed, minDist, preset)) {
           chosen = [x, z];
           break;
         }
       }
     }
     if (!chosen) {
-      for (const [x, z, desk] of WORK_SLOTS) {
-        if (isSlotClear(x, z, placed, minDist)) {
+      for (const [x, z, desk] of pool.work) {
+        if (isSlotClear(x, z, placed, minDist, preset)) {
           chosen = [x, z];
           usesDesk = desk;
           break;
         }
       }
     }
-    if (!chosen) chosen = [REST_SLOTS[hash(def.id) % REST_SLOTS.length][0], REST_SLOTS[hash(def.id) % REST_SLOTS.length][1]];
+    if (!chosen) chosen = [pool.rest[hash(def.id) % pool.rest.length][0], pool.rest[hash(def.id) % pool.rest.length][1]];
 
     placed.push(chosen);
     partners.set(def.id, chosen);
@@ -773,6 +1024,9 @@ export class AgentNpcManager {
   private readonly options: AgentNpcManagerOptions;
   private readonly records = new Map<string, NpcRecord>();
   private readonly encounters = new Map<string, EncounterRecord>();
+  private scenePreset: ScenePreset = "cozy-cabin";
+  private lastDefinitions: readonly AgentNpcDefinition[] = [];
+  private lastEncounters: readonly WorldAgentEncounter[] = [];
 
   constructor(options: AgentNpcManagerOptions) {
     this.options = options;
@@ -780,45 +1034,66 @@ export class AgentNpcManager {
     options.scene.add(this.root);
   }
 
+  setScenePreset(preset: ScenePreset) {
+    if (this.scenePreset === preset) return;
+    this.scenePreset = preset;
+    this.sync(this.lastDefinitions, this.lastEncounters);
+  }
+
+  private removeRecord(id: string, record: NpcRecord) {
+    record.root.removeFromParent();
+    record.labelTex.dispose();
+    record.labelMaterial.dispose();
+    if (record.tetherLine) record.tetherLine.removeFromParent();
+    if (record.fairyTrail) for (const orb of record.fairyTrail) orb.removeFromParent();
+    record.tetherGeom?.dispose();
+    record.tetherMat?.dispose();
+    this.records.delete(id);
+  }
+
   sync(definitions: readonly AgentNpcDefinition[], encounters: readonly WorldAgentEncounter[] = []) {
-    const sorted = [...definitions].sort((a, b) => {
+    this.lastDefinitions = definitions;
+    this.lastEncounters = encounters;
+
+    const groundDefs = definitions.filter(d => !d.isSubagent);
+    const fairyDefs = definitions.filter(d => d.isSubagent);
+
+    const sortedGround = [...groundDefs].sort((a, b) => {
       const pDiff = activityPriority(b.activity) - activityPriority(a.activity);
       if (pDiff !== 0) return pDiff;
       const uDiff = (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
       if (uDiff !== 0) return uDiff;
       return a.id.localeCompare(b.id);
     });
-    const visible = sorted.slice(0, MAX_VISIBLE_NON_BIFANG);
-    const wanted = new Set(visible.map(d => d.id));
+    const visibleGround = sortedGround.slice(0, MAX_VISIBLE_GROUND);
+    const visibleGroundIds = new Set(visibleGround.map(d => d.id));
+    const visibleFairies = fairyDefs.filter(
+      f => !f.parentNpcId || visibleGroundIds.has(f.parentNpcId) || f.parentNpcId === "bifang",
+    );
+    const wanted = new Set([...visibleGround, ...visibleFairies].map(d => d.id));
+
     for (const [id, record] of this.records) {
       if (wanted.has(id)) continue;
-      record.root.removeFromParent();
-      record.labelTex.dispose();
-      record.labelMaterial.dispose();
-      this.records.delete(id);
+      this.removeRecord(id, record);
     }
 
-    const slots = allocateSlots(visible, this.options.anchorFor?.("bifang"));
-    for (const definition of visible) {
+    const slots = allocateSlots(visibleGround, this.scenePreset, this.options.anchorFor?.("bifang"));
+    visibleGround.forEach((definition, slotIndex) => {
       const character = resolveCharacter(definition);
       const assigned = slots.get(definition.id) ?? { pos: definition.localPosition, usesDesk: false };
       const [sx, sz] = assigned.pos;
-      const sy = floorYAt(sx, sz);
+      const sy = floorYAt(sx, sz, this.scenePreset);
       const usesHoloTerminal = definition.activity === "working" && !assigned.usesDesk;
       const existing = this.records.get(definition.id);
-      if (existing && existing.character === character) {
+      if (existing && !existing.isFairy && existing.character === character) {
         Object.assign(existing, definition);
         existing.usesHoloTerminal = usesHoloTerminal;
+        existing.slotIndex = slotIndex;
         existing.target.set(sx, sy, sz);
         setLabel(existing);
-        continue;
+        return;
       }
-      if (existing) {
-        existing.root.removeFromParent();
-        existing.labelTex.dispose();
-        existing.labelMaterial.dispose();
-        this.records.delete(definition.id);
-      }
+      if (existing) this.removeRecord(definition.id, existing);
 
       const root = new THREE.Group();
       root.name = `agent-npc-${definition.id}`;
@@ -859,8 +1134,8 @@ export class AgentNpcManager {
         depthTest: false,
       });
       const label = new THREE.Sprite(labelMaterial);
-      label.position.set(0, 1.18, 0);
-      label.scale.set(1.06, 0.23, 1);
+      label.position.set(0, 1.16 + (slotIndex % 2) * 0.08, 0);
+      label.scale.set(0.74, 0.135, 1);
       root.add(label);
 
       const vfx = makeStateVfx();
@@ -899,10 +1174,129 @@ export class AgentNpcManager {
         celebrateStars: vfx.celebrateStars,
         sleepZzz: vfx.sleepZzz,
         usesHoloTerminal,
+        isFairy: false,
+        slotIndex,
         target,
         waypointIndex: 0,
         pause: 1.5 + (hash(definition.id) % 120) / 100,
         lastLabel: `${definition.name}|${definition.role}|${definition.activity}|${definition.status}`,
+        previousActivity: null,
+        restoreAt: 0,
+      });
+    });
+
+    // Attach floating subagent fairies (Plan B) orbiting their parent NPC
+    const siblingIndexByParent = new Map<string, number>();
+    for (const definition of visibleFairies) {
+      const parentKey = definition.parentNpcId ?? "bifang";
+      const sibIdx = siblingIndexByParent.get(parentKey) ?? 0;
+      siblingIndexByParent.set(parentKey, sibIdx + 1);
+      const character = resolveCharacter(definition);
+      const existing = this.records.get(definition.id);
+      if (existing && existing.isFairy && existing.character === character) {
+        Object.assign(existing, definition);
+        existing.slotIndex = sibIdx;
+        const nextKey = `${definition.name}|${definition.activity}`;
+        if (existing.lastLabel !== nextKey) {
+          existing.labelTex.dispose();
+          existing.labelTex = makeFairyLabelTexture(definition.name, definition.activity);
+          existing.labelMaterial.map = existing.labelTex;
+          existing.labelMaterial.needsUpdate = true;
+          existing.lastLabel = nextKey;
+        }
+        continue;
+      }
+      if (existing) this.removeRecord(definition.id, existing);
+
+      const root = new THREE.Group();
+      root.name = `agent-fairy-${definition.id}`;
+      const fairy = buildSubagentFairyVisual(character);
+      root.add(fairy.group);
+
+      const shadow = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.18, 0.18),
+        new THREE.MeshBasicMaterial({ map: this.options.contactTex, transparent: true, opacity: 0.16, depthWrite: false }),
+      );
+      shadow.visible = false;
+      root.add(shadow);
+
+      const halo = new THREE.Mesh(
+        new THREE.TorusGeometry(0.16, 0.008, 4, 16),
+        new THREE.MeshBasicMaterial({ color: STATUS_COLOR[definition.activity], transparent: true, opacity: 0, depthWrite: false }),
+      );
+      halo.visible = false;
+      root.add(halo);
+
+      const labelTex = makeFairyLabelTexture(definition.name, definition.activity);
+      const labelMaterial = new THREE.SpriteMaterial({
+        map: labelTex,
+        transparent: true,
+        depthWrite: false,
+        depthTest: false,
+      });
+      const label = new THREE.Sprite(labelMaterial);
+      label.position.set(0, 0.30, 0);
+      label.scale.set(0.58, 0.115, 1);
+      root.add(label);
+
+      const vfx = makeStateVfx();
+      vfx.holoTerminal.visible = false;
+      vfx.awaitBadge.visible = false;
+      vfx.failCloud.visible = false;
+      vfx.celebrateStars.visible = false;
+      vfx.sleepZzz.visible = false;
+
+      const tetherGeom = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+      const tetherMat = new THREE.LineBasicMaterial({
+        color: fairy.accentHex,
+        transparent: true,
+        opacity: 0.48,
+        depthWrite: false,
+      });
+      const tetherLine = new THREE.Line(tetherGeom, tetherMat);
+      this.root.add(tetherLine);
+      for (const orb of fairy.trail) this.root.add(orb);
+
+      fairy.hitBox.userData.npcId = definition.id;
+      root.position.set(0, 1.25, 0);
+      this.root.add(root);
+
+      this.records.set(definition.id, {
+        ...definition,
+        character,
+        root,
+        body: fairy.group,
+        isSprite: false,
+        currentFrame: 0,
+        eyes: [],
+        hitBox: fairy.hitBox,
+        flipX: false,
+        flipBlend: 0,
+        label,
+        labelMaterial,
+        labelTex,
+        shadow,
+        halo,
+        holoTerminal: vfx.holoTerminal,
+        awaitBadge: vfx.awaitBadge,
+        failCloud: vfx.failCloud,
+        celebrateStars: vfx.celebrateStars,
+        sleepZzz: vfx.sleepZzz,
+        usesHoloTerminal: false,
+        isFairy: true,
+        fairyCore: fairy.core,
+        fairyWingL: fairy.wingL,
+        fairyWingR: fairy.wingR,
+        fairyRing: fairy.ring,
+        fairyTrail: fairy.trail,
+        tetherLine,
+        tetherGeom,
+        tetherMat,
+        slotIndex: sibIdx,
+        target: new THREE.Vector3(0, 1.25, 0),
+        waypointIndex: 0,
+        pause: 0,
+        lastLabel: `${definition.name}|${definition.activity}`,
         previousActivity: null,
         restoreAt: 0,
       });
@@ -973,7 +1367,10 @@ export class AgentNpcManager {
     const hidden = !!context.morphMode || !!context.fieldMode;
     this.root.visible = !hidden;
     if (hidden) {
-      for (const record of this.records.values()) record.hitBox.visible = false;
+      for (const record of this.records.values()) {
+        record.hitBox.visible = false;
+        if (record.tetherLine) record.tetherLine.visible = false;
+      }
       return;
     }
 
@@ -990,6 +1387,55 @@ export class AgentNpcManager {
         setLabel(record);
       }
 
+      if (record.isFairy) {
+        const parentRec = record.parentNpcId ? this.records.get(record.parentNpcId) : undefined;
+        const parentPos = parentRec?.root.position ?? this.options.anchorFor?.(record.parentNpcId ?? "bifang");
+        if (!parentPos) {
+          record.root.visible = false;
+          if (record.tetherLine) record.tetherLine.visible = false;
+          continue;
+        }
+        const orbitAng = t * 1.10 + record.slotIndex * 2.094 + phase * 0.2;
+        const orbitR = 0.48;
+        const fx = parentPos.x + Math.cos(orbitAng) * orbitR;
+        const fz = parentPos.z + Math.sin(orbitAng) * orbitR;
+        const fy = parentPos.y + 1.38 + Math.sin(t * 2.6 + phase) * 0.055;
+        record.root.position.set(fx, fy, fz);
+        const flap = Math.sin(t * 12.0 + phase) * 0.42;
+        if (record.fairyWingL) record.fairyWingL.rotation.y = 0.25 + flap;
+        if (record.fairyWingR) record.fairyWingR.rotation.y = -0.25 - flap;
+        if (record.fairyCore && this.options.camera) {
+          const cam = this.options.camera;
+          record.fairyCore.rotation.y = Math.atan2(cam.position.x - fx, cam.position.z - fz);
+          record.body.rotation.y = Math.sin(t * 1.2 + phase) * 0.08;
+        }
+        if (record.fairyRing) {
+          record.fairyRing.position.y = 0.195 + Math.sin(t * 3.4 + phase) * 0.015;
+          record.fairyRing.scale.setScalar(1 + Math.sin(t * 3.2 + phase) * 0.06);
+        }
+        if (record.fairyTrail) {
+          record.fairyTrail.forEach((orb, ti) => {
+            orb.visible = true;
+            const lag = orbitAng - (ti + 1) * 0.18;
+            orb.position.set(
+              parentPos.x + Math.cos(lag) * orbitR,
+              parentPos.y + 1.28 + Math.sin(t * 2.6 + phase - (ti + 1) * 0.4) * 0.06,
+              parentPos.z + Math.sin(lag) * orbitR,
+            );
+            orb.rotation.y = t * 3 + ti;
+          });
+        }
+        if (record.tetherLine && record.tetherGeom) {
+          record.tetherLine.visible = true;
+          const p0 = new THREE.Vector3(parentPos.x, parentPos.y + 0.72, parentPos.z);
+          const p2 = new THREE.Vector3(fx, fy - 0.10, fz);
+          const mid = p0.clone().lerp(p2, 0.5).add(new THREE.Vector3(0, 0.22, 0));
+          const curve = new THREE.QuadraticBezierCurve3(p0, mid, p2);
+          record.tetherGeom.setFromPoints(curve.getPoints(12));
+        }
+        continue;
+      }
+
       let moveDirX = 0;
       let moveDirZ = 0;
       let isMoving = false;
@@ -997,18 +1443,20 @@ export class AgentNpcManager {
       const targetDist = toTarget.length();
       if (targetDist > 0.08) {
         toTarget.divideScalar(targetDist);
-        // Gently detour around the central coffee table at (-0.35, -0.25)
-        const toTable = new THREE.Vector3(record.root.position.x + 0.35, 0, record.root.position.z + 0.25);
-        if (toTable.length() < 0.72 && toTable.dot(toTarget) < 0) {
-          const tangent = new THREE.Vector3(-toTarget.z, 0, toTarget.x);
-          if (tangent.dot(toTable) < 0) tangent.negate();
-          toTarget.addScaledVector(tangent, 0.85).normalize();
+        if (this.scenePreset === "cozy-cabin") {
+          // Gently detour around the central coffee table at (-0.35, -0.25)
+          const toTable = new THREE.Vector3(record.root.position.x + 0.35, 0, record.root.position.z + 0.25);
+          if (toTable.length() < 0.72 && toTable.dot(toTarget) < 0) {
+            const tangent = new THREE.Vector3(-toTarget.z, 0, toTarget.x);
+            if (tangent.dot(toTable) < 0) tangent.negate();
+            toTarget.addScaledVector(tangent, 0.85).normalize();
+          }
         }
         moveDirX = toTarget.x;
         moveDirZ = toTarget.z;
         isMoving = true;
         record.root.position.addScaledVector(toTarget, Math.min(targetDist, dt * 0.78));
-        record.root.position.y = floorYAt(record.root.position.x, record.root.position.z);
+        record.root.position.y = floorYAt(record.root.position.x, record.root.position.z, this.scenePreset);
         if (!record.isSprite) {
           record.body.rotation.y = Math.atan2(toTarget.x, toTarget.z);
         }
@@ -1028,7 +1476,7 @@ export class AgentNpcManager {
           moveDirZ = delta.z;
           isMoving = true;
           record.root.position.addScaledVector(delta, Math.min(dist, dt * 0.34));
-          record.root.position.y = floorYAt(record.root.position.x, record.root.position.z);
+          record.root.position.y = floorYAt(record.root.position.x, record.root.position.z, this.scenePreset);
           if (!record.isSprite) {
             record.body.rotation.y = Math.atan2(delta.x, delta.z);
           }
@@ -1171,27 +1619,34 @@ export class AgentNpcManager {
       record.halo.scale.setScalar(pulse);
       (record.halo.material as THREE.MeshBasicMaterial).opacity =
         record.activity === "offline" ? 0.18 : record.activity === "awaiting" ? 0.78 : 0.44;
-      record.label.position.y = 1.18 + Math.sin(t * 1.7 + phase) * 0.012;
+      record.label.position.y = 1.16 + (record.slotIndex % 2) * 0.08 + Math.sin(t * 1.7 + phase) * 0.01;
       setLabel(record);
     }
 
     for (const encounter of this.encounters.values()) {
       const from = this.records.get(encounter.fromAgentId);
       const to = encounter.toAgentId ? this.records.get(encounter.toAgentId) : undefined;
-      const fromAnchor = from?.root.position ?? this.options.anchorFor?.(encounter.fromAgentId);
-      const toAnchor = to?.root.position ?? (encounter.toAgentId ? this.options.anchorFor?.(encounter.toAgentId) : undefined);
-      if (!fromAnchor) {
+      // Hide redundant encounter lines/bubbles when target is already a floating fairy
+      // (its arched tether curve + pastel pill already shows the link cleanly) and keep
+      // the scene free of giant overlapping black bubble rectangles.
+      if (encounter.kind === "delegation" && to?.isFairy) {
         encounter.line.visible = false;
         encounter.bubble.visible = false;
         continue;
       }
-      const start = fromAnchor.clone().add(new THREE.Vector3(0, 1.04, 0));
-      const finish = toAnchor ? toAnchor.clone().add(new THREE.Vector3(0, 1.04, 0)) : new THREE.Vector3(0, 1.08, 1.5);
+      const fromAnchor = from?.root.position ?? this.options.anchorFor?.(encounter.fromAgentId);
+      const toAnchor = to?.root.position ?? (encounter.toAgentId ? this.options.anchorFor?.(encounter.toAgentId) : undefined);
+      if (!fromAnchor || !toAnchor) {
+        encounter.line.visible = false;
+        encounter.bubble.visible = false;
+        continue;
+      }
+      const start = fromAnchor.clone().add(new THREE.Vector3(0, 0.85, 0));
+      const finish = toAnchor.clone().add(new THREE.Vector3(0, 0.85, 0));
       encounter.lineGeometry.setFromPoints([start, finish]);
+      encounter.lineMaterial.opacity = 0.36;
       encounter.line.visible = true;
-      encounter.bubble.position.copy(start).lerp(finish, 0.5);
-      encounter.bubble.position.y += 0.28;
-      encounter.bubble.visible = true;
+      encounter.bubble.visible = false;
     }
   }
 

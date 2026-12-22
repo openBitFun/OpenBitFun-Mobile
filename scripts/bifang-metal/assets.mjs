@@ -36,7 +36,7 @@ const harness = inject(
   fixed,
   "window.__worldDebug = {",
   `
-  window.lab = {THREE,cabinRoot,studioRoot,gardenRoot,waterSurface,artifactGroup,foliageGroup,
+  window.lab = {THREE,cabinRoot,studioRoot,gardenRoot,waterSurface,officeRoot:officeScene.officeRoot,artifactGroup,foliageGroup,
     rebuildPlant,monitorScreen,macLed,updateMonitorCanvas,bifangVisual,bifangShadow,sunLight,winSkyMat,shade:lightCabin, camera,
     calTex,calCanvas,stickyGroup,postcard,STICKY_HEX,cabinPins,tuneStations,deskPost,seal,sealMat,props,paws,bakeLife,
     themed:[wallMat,wainscotMat,capMat,trimMat,plinthMat,quiltMat,quiltAccentMat,throwMat,deskWoodMat,curtainMat,floorMat,rugMat]};
@@ -150,6 +150,7 @@ try {
       return textures.get(tex);
     }
     let zone = "cabin";
+    let preset = "cozy-cabin";
     let roots;
     function add(mesh, character = false) {
       if (!mesh.isMesh) return;
@@ -189,7 +190,7 @@ try {
           else mode = 8;
         }
         const texture = indexOfTexture(mat.map);
-        const options = native ? {zone} : {};
+        const options = native ? {zone, preset} : {};
         if (native && mesh.parent === window.lab.artifactGroup) options.filed = true;
         if (native && mesh === window.lab.macLed) options.led = true;
         if (native && mesh === window.lab.monitorScreen) options.monitor = true;
@@ -273,7 +274,7 @@ try {
     }
     cabinRoot.traverseVisible((m) => add(m));
     if (native) {
-      const {studioRoot, gardenRoot, waterSurface, artifactGroup, foliageGroup, rebuildPlant, updateMonitorCanvas} = window.lab;
+      const {studioRoot, gardenRoot, waterSurface, officeRoot, artifactGroup, foliageGroup, rebuildPlant, updateMonitorCanvas} = window.lab;
       artifactGroup.visible = true;
       updateMonitorCanvas(0);
       foliageGroup.visible = false;
@@ -290,6 +291,16 @@ try {
           m.userData.stage = stage;
           add(m);
         });
+      }
+      if (officeRoot) {
+        const prevVis = officeRoot.visible;
+        officeRoot.visible = true;
+        officeRoot.updateMatrixWorld(true);
+        zone = "office";
+        preset = "ai-office";
+        officeRoot.traverseVisible(m => add(m));
+        officeRoot.visible = prevVis;
+        preset = "cozy-cabin";
       }
       zone = "pet";
     }

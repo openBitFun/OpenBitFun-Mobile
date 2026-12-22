@@ -4,6 +4,7 @@ import { BIFANG_COLORS } from "../assets";
 import {
   computePlantStage,
   type RoomTheme,
+  type ScenePreset,
   type TimeOverride,
   type WorldInteractTarget,
 } from "../domain/world.ts";
@@ -14,6 +15,7 @@ import {
   bifangColor,
   bifangFinish,
   changeRoomTheme,
+  changeScenePreset,
   changeTimeOverride,
   setBifangColor,
   setBifangFinish,
@@ -21,6 +23,11 @@ import {
   worldState,
 } from "../store";
 import { Action, ControlIcon, Copy, FormField } from "../ui";
+
+const SCENE_PRESETS: readonly { key: ScenePreset; label: string; desc: string }[] = [
+  { key: "cozy-cabin", label: "毕方小屋", desc: "暖木绘本小屋与露天花园" },
+  { key: "ai-office", label: "AI 公司大楼", desc: "2.5D 现代开放办公层、多工位与城市全景窗" },
+];
 
 const ROOM_THEMES: readonly { key: RoomTheme; label: string; desc: string }[] = [
   { key: "warm-wood", label: "暖木小屋", desc: "松木地板与赤陶暖调" },
@@ -116,6 +123,23 @@ export function WorldInteractSheet(p: {
                 style={{ width: "31%" }}>
                 <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: opt.hex }}/>
                 <Copy size={12} bold={active()} lines={1} class="flex-1">{opt.name}</Copy>
+              </Button>;
+            })}
+          </View>
+        </View>
+
+        <View class="gap-2">
+          <Copy size={13} bold muted>箱庭场景</Copy>
+          <View class="gap-2">
+            {SCENE_PRESETS.map(s => {
+              const active = () => (world.scenePreset ?? "cozy-cabin") === s.key;
+              return <Button onPress={() => changeScenePreset(s.key)}
+                class={`flex-row items-center justify-between rounded-2xl border px-3.5 py-2.5 ${active() ? "border-primary bg-accent/50" : "border-border bg-card"}`}>
+                <View class="gap-0.5">
+                  <Copy size={14} bold={active()}>{s.label}</Copy>
+                  <Copy size={12} muted>{s.desc}</Copy>
+                </View>
+                {active() ? <ControlIcon name="check" size={18} tone="link"/> : null}
               </Button>;
             })}
           </View>

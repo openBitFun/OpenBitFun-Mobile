@@ -22,12 +22,14 @@ import {
   recordWorldVisit,
   setActiveRoom,
   setRoomTheme,
+  setScenePreset,
   setTimeOverride,
   shouldPlayWakeUp,
   toggleWorldNote,
   worldArchive,
   type RoomId,
   type RoomTheme,
+  type ScenePreset,
   type StageDetent,
   type TimeOverride,
   type WorldDialogueMode,
@@ -1631,6 +1633,11 @@ export function stepGoal(id: string) {
 
 export function changeRoomTheme(theme: RoomTheme) {
   updateWorldState(current => setRoomTheme(current, theme));
+  hapticSelection();
+}
+
+export function changeScenePreset(preset: ScenePreset) {
+  updateWorldState(current => setScenePreset(current, preset));
   hapticSelection();
 }
 

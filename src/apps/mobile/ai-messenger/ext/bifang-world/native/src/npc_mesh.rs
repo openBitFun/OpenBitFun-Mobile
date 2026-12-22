@@ -1996,6 +1996,97 @@ pub(crate) fn append_ambient_motes(
     }
 }
 
+/// Append a cute floating subagent chibi-spirit (pastel luminous orb body,
+/// glossy eyes + blush cheeks, fluttering pixie wings, golden halo ring,
+/// and soft arched tether curve to `parent_origin`).
+pub(crate) fn append_subagent_fairy(
+    out: &mut Vec<f32>,
+    origin: Vec3,
+    parent_origin: Vec3,
+    character: Character,
+    camera_right: Vec3,
+    camera_facing: Vec3,
+    time: f32,
+    phase: f32,
+) {
+    let pastel = match character {
+        Character::Deepseek => [0.40, 0.83, 0.97, 1.0],
+        Character::Gpt => [0.37, 0.92, 0.83, 1.0],
+        Character::Claude => [0.99, 0.73, 0.45, 1.0],
+        Character::Gemini => [0.77, 0.71, 0.99, 1.0],
+        _ => [0.49, 0.88, 0.81, 1.0],
+    };
+    let white = [1.0, 0.98, 0.95, 0.85];
+    let gold = [0.99, 0.90, 0.54, 0.92];
+    let up = Vec3::Y;
+
+    // Soft pastel round spirit disc facing camera
+    let segs = 12;
+    let r = 0.125_f32;
+    let center = origin;
+    for i in 0..segs {
+        let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+        let p0 = center + (camera_right * a0.cos() + up * (a0.sin() * 0.92)) * r;
+        let p1 = center + (camera_right * a1.cos() + up * (a1.sin() * 0.92)) * r;
+        push_flat_tri(out, center, p0, p1, pastel);
+    }
+    // Cute dark eyes + pink blush dots slightly in front of disc
+    let eye_col = [0.16, 0.13, 0.21, 1.0];
+    let blush_col = [1.0, 0.65, 0.72, 0.88];
+    for side in [-1.0_f32, 1.0_f32] {
+        let ec = origin + camera_right * (side * 0.042) + up * 0.01 + camera_facing * 0.025;
+        let er = 0.019_f32;
+        push_flat_tri(out, ec + up * er, ec - camera_right * er - up * er * 0.5, ec + camera_right * er - up * er * 0.5, eye_col);
+        push_flat_tri(out, ec - up * er, ec + camera_right * er + up * er * 0.5, ec - camera_right * er + up * er * 0.5, eye_col);
+        let bc = origin + camera_right * (side * 0.068) - up * 0.022 + camera_facing * 0.022;
+        push_flat_tri(out, bc + up * 0.010, bc - camera_right * 0.018 - up * 0.008, bc + camera_right * 0.018 - up * 0.008, blush_col);
+    }
+
+    // Fluttering rounded double pixie wings
+    let flap = (time * 12.0 + phase).sin() * 0.035;
+    for side in [-1.0_f32, 1.0_f32] {
+        let root = origin + camera_right * (side * 0.085) - camera_facing * 0.015;
+        let top = root + camera_right * (side * 0.15) + up * (0.10 + flap);
+        let mid = root + camera_right * (side * 0.17) + up * 0.01;
+        let low = root + camera_right * (side * 0.10) - up * 0.09;
+        push_flat_tri(out, root, top, mid, white);
+        push_flat_tri(out, root, mid, low, white);
+    }
+
+    // Tiny golden halo bar floating above head
+    let h_y = 0.18 + (time * 3.2 + phase).sin() * 0.012;
+    let hc = origin + up * h_y;
+    for i in 0..8 {
+        let a0 = (i as f32 / 8.0) * std::f32::consts::TAU;
+        let a1 = ((i + 1) as f32 / 8.0) * std::f32::consts::TAU;
+        let p0 = hc + camera_right * (a0.cos() * 0.095) + camera_facing * (a0.sin() * 0.035);
+        let p1 = hc + camera_right * (a1.cos() * 0.095) + camera_facing * (a1.sin() * 0.035);
+        push_flat_tri(out, p0 + up * 0.008, p1 + up * 0.008, p1 - up * 0.008, gold);
+        push_flat_tri(out, p0 + up * 0.008, p1 - up * 0.008, p0 - up * 0.008, gold);
+    }
+
+    // Soft arched energy tether curve linking parent -> spirit
+    let p0 = parent_origin + up * 0.72;
+    let p2 = origin - up * 0.10;
+    let p1 = p0.lerp(p2, 0.5) + up * 0.22;
+    let tether_col = [pastel[0], pastel[1], pastel[2], 0.52];
+    let steps = 8;
+    for i in 0..steps {
+        let t0 = i as f32 / steps as f32;
+        let t1 = (i + 1) as f32 / steps as f32;
+        let q = |t: f32| {
+            let u = 1.0 - t;
+            p0 * (u * u) + p1 * (2.0 * u * t) + p2 * (t * t)
+        };
+        let a = q(t0);
+        let b = q(t1);
+        let perp = (b - a).normalize_or_zero().cross(camera_facing).normalize_or_zero() * 0.010;
+        push_flat_tri(out, a - perp, a + perp, b + perp, tether_col);
+        push_flat_tri(out, a - perp, b + perp, b - perp, tether_col);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

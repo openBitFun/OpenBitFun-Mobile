@@ -2,13 +2,20 @@ import type { BifangColor, BifangFinish, Wardrobe } from "./appearance.ts";
 import { cabinRadio, type Cartridge, type RadioLight } from "./cabinStations.ts";
 import { cabinWork, shelfArtifacts } from "./cabinWork.ts";
 import type { State } from "./types.ts";
-import { projectWorldAgentEncounters, projectWorldAgents, type WorldAgentEncounter, type WorldAgentNpc } from "./worldAgents.ts";
+import {
+  projectWorldAgentEncounters,
+  projectWorldAgents,
+  selectActiveWorldRoster,
+  type WorldAgentEncounter,
+  type WorldAgentNpc,
+} from "./worldAgents.ts";
 
 export type BifangMood = "idle" | "running" | "awaiting" | "done" | "sleeping";
 export type RoomId = "cabin" | "studio" | "garden";
 export type StageDetent = "compact" | "split" | "expanded";
 export type WorldDialogueMode = "ambient" | "veil" | "clean";
 export type RoomTheme = "warm-wood" | "nordic-mist" | "midnight-studio";
+export type ScenePreset = "cozy-cabin" | "ai-office";
 export type TimeOfDay = "morning" | "afternoon" | "evening" | "night";
 export type TimeOverride = "auto" | TimeOfDay;
 export type WorldInteractTarget =
@@ -50,6 +57,7 @@ export interface WorldGoal {
 export interface WorldState {
   version: 1;
   activeRoom: RoomId;
+  scenePreset?: ScenePreset;
   roomTheme: RoomTheme;
   timeOverride: TimeOverride;
   lastVisitedAt: number | null;
@@ -85,6 +93,7 @@ export interface WorldSnapshot {
   };
   environment: {
     activeRoom: RoomId;
+    scenePreset: ScenePreset;
     timeOfDay: TimeOfDay;
     bedtime: boolean;
     roomTheme: RoomTheme;
@@ -137,6 +146,7 @@ export function createDefaultWorldState(now = Date.now()): WorldState {
   return {
     version: 1,
     activeRoom: "cabin",
+    scenePreset: "cozy-cabin",
     roomTheme: "warm-wood",
     timeOverride: "auto",
     lastVisitedAt: null,
@@ -264,6 +274,10 @@ export function setRoomTheme(world: WorldState, roomTheme: RoomTheme): WorldStat
   return world.roomTheme === roomTheme ? world : { ...world, roomTheme };
 }
 
+export function setScenePreset(world: WorldState, scenePreset: ScenePreset): WorldState {
+  return (world.scenePreset ?? "cozy-cabin") === scenePreset ? world : { ...world, scenePreset };
+}
+
 export function setTimeOverride(world: WorldState, timeOverride: TimeOverride): WorldState {
   return world.timeOverride === timeOverride ? world : { ...world, timeOverride };
 }
@@ -324,7 +338,7 @@ export function projectWorldSnapshot(input: {
   const bedtime = timeOfDay === "night" && (world.timeOverride === "night" || date.getHours() >= 23 || date.getHours() < 5);
 
   return {
-    agents: projectWorldAgents(state, now, { bedtime }),
+    agents: selectActiveWorldRoster(projectWorldAgents(state, now, { bedtime })).visible,
     encounters: projectWorldAgentEncounters(state, now),
     bifang: {
       color: wardrobe.color,
@@ -349,6 +363,7 @@ export function projectWorldSnapshot(input: {
     },
     environment: {
       activeRoom: world.activeRoom,
+      scenePreset: world.scenePreset ?? "cozy-cabin",
       timeOfDay,
       bedtime,
       roomTheme: world.roomTheme,
@@ -366,6 +381,7 @@ interface LocalStorage {
 }
 
 const VALID_ROOMS = new Set<RoomId>(["cabin", "studio", "garden"]);
+const VALID_SCENE_PRESETS = new Set<ScenePreset>(["cozy-cabin", "ai-office"]);
 const VALID_THEMES = new Set<RoomTheme>(["warm-wood", "nordic-mist", "midnight-studio"]);
 const VALID_TIME_OVERRIDES = new Set<TimeOverride>(["auto", "morning", "afternoon", "evening", "night"]);
 const VALID_NOTE_COLORS = new Set<WorldNote["color"]>(["amber", "teal", "coral", "lavender"]);
@@ -436,9 +452,12 @@ function readWorldState(raw: string): WorldState {
   });
   const activeRoom: RoomId =
     obj.activeRoom && VALID_ROOMS.has(obj.activeRoom) ? obj.activeRoom : "cabin";
+  const scenePreset: ScenePreset =
+    obj.scenePreset && VALID_SCENE_PRESETS.has(obj.scenePreset) ? obj.scenePreset : "cozy-cabin";
   return {
     version: 1,
     activeRoom,
+    scenePreset,
     roomTheme: obj.roomTheme,
     timeOverride: obj.timeOverride,
     lastVisitedAt: obj.lastVisitedAt ?? null,
