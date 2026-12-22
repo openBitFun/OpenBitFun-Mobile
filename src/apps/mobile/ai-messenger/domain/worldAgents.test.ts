@@ -273,3 +273,110 @@ test("selectVisibleWorldAgents caps at 6 including primary and prioritizes urgen
   );
 });
 
+test("maps OpenBitFun remote sessions to illustrated chibis, states and encounters", () => {
+  const state = createCleanState();
+  state.remoteSessions.push(
+    {
+      id: "sess-codex",
+      deviceId: "mac",
+      workspaceName: "OpenBitFun-Mobile",
+      title: "检查单元测试",
+      status: "running",
+      headline: "正在运行",
+      recentSteps: [],
+      updatedLabel: "刚刚",
+      agentType: "acp:codex",
+      parentSessionId: "sess-parent",
+      relationshipKind: "btw",
+      updatedAt: now - 10_000,
+    },
+    {
+      id: "sess-gemini",
+      deviceId: "mac",
+      workspaceName: "OpenBitFun-Mobile",
+      title: "新会话",
+      status: "idle",
+      headline: "空闲中",
+      recentSteps: [],
+      updatedLabel: "刚刚",
+      agentType: "acp:antigravity",
+      updatedAt: now - 20_000,
+    },
+    {
+      id: "sess-claude",
+      deviceId: "mac",
+      workspaceName: "OpenBitFun-Mobile",
+      title: "代码审阅",
+      status: "awaiting_approval",
+      headline: "等待确认 run_tests",
+      recentSteps: [],
+      updatedLabel: "刚刚",
+      modelName: "claude-sonnet-4",
+      updatedAt: now - 5_000,
+    },
+    {
+      id: "sess-ds",
+      deviceId: "mac",
+      workspaceName: "OpenBitFun-Mobile",
+      title: "Recovered Session",
+      status: "failed",
+      headline: "最近一轮执行异常",
+      recentSteps: [],
+      updatedLabel: "刚刚",
+      modelName: "deepseek-r1",
+      updatedAt: now - 3_000,
+    },
+    {
+      id: "sess-claw-recent",
+      deviceId: "mac",
+      workspaceName: "OpenBitFun-Mobile",
+      title: "整理架构图",
+      status: "completed",
+      headline: "已完成",
+      recentSteps: [],
+      updatedLabel: "1 分钟前",
+      agentType: "Claw",
+      updatedAt: now - 60_000,
+    },
+    {
+      id: "sess-std-stale",
+      deviceId: "mac",
+      workspaceName: "OpenBitFun-Mobile",
+      title: "昨天的会话",
+      status: "completed",
+      headline: "已完成",
+      recentSteps: [],
+      updatedLabel: "昨天",
+      agentType: "Standard",
+      updatedAt: now - 2 * 60 * 60 * 1000,
+    },
+  );
+
+  const npcs = projectWorldAgents(state, now);
+  const byId = new Map(npcs.map(item => [item.id, item]));
+  assert.equal(byId.get("session:sess-codex")?.character, "gpt");
+  assert.equal(byId.get("session:sess-codex")?.activity, "working");
+  assert.equal(byId.get("session:sess-codex")?.targetAgentId, "session:sess-parent");
+  assert.equal(byId.get("session:sess-gemini")?.character, "gemini");
+  assert.equal(byId.get("session:sess-gemini")?.activity, "idle");
+  assert.equal(byId.get("session:sess-claude")?.character, "claude");
+  assert.equal(byId.get("session:sess-claude")?.activity, "awaiting_approval");
+  assert.equal(byId.get("session:sess-ds")?.character, "deepseek");
+  assert.equal(byId.get("session:sess-ds")?.activity, "failed");
+  assert.notEqual(byId.get("session:sess-claw-recent")?.character, "generic");
+  assert.equal(byId.get("session:sess-claw-recent")?.activity, "celebrating");
+  assert.notEqual(byId.get("session:sess-std-stale")?.character, "generic");
+  assert.equal(byId.get("session:sess-std-stale")?.activity, "idle");
+
+  const night = projectWorldAgents(state, now, { bedtime: true });
+  assert.equal(night.find(item => item.id === "session:sess-gemini")?.activity, "sleeping");
+  assert.equal(night.find(item => item.id === "session:sess-std-stale")?.activity, "sleeping");
+  assert.equal(night.find(item => item.id === "session:sess-codex")?.activity, "working");
+
+  const encounters = projectWorldAgentEncounters(state, now);
+  assert.ok(encounters.some(item => item.id === "session-delegation:sess-codex" && item.kind === "delegation" && item.fromAgentId === "session:sess-parent" && item.toAgentId === "session:sess-codex"));
+  assert.ok(encounters.some(item => item.id === "session-approval:sess-claude" && item.kind === "approval" && item.fromAgentId === "session:sess-claude"));
+  assert.ok(encounters.some(item => item.id === "session-delivery:sess-claw-recent" && item.kind === "delivery" && item.toAgentId === "bifang"));
+  assert.ok(!encounters.some(item => item.id === "session-delivery:sess-std-stale"));
+});
+

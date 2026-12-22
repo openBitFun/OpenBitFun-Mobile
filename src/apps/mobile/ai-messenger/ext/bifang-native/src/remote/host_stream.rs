@@ -75,11 +75,21 @@ pub struct ProjectedRemoteSession {
     pub device_id: String,
     pub workspace_name: String,
     pub title: String,
-    /// One of: "running" | "awaiting_approval" | "completed" | "idle" | "offline"
+    /// One of: "running" | "awaiting_approval" | "completed" | "failed" | "idle" | "offline"
     pub status: String,
     pub headline: String,
     pub recent_steps: Vec<String>,
     pub updated_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relationship_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,9 +302,110 @@ fn normalize_session_status(raw: &str) -> String {
         "awaiting_approval" | "waiting_approval" | "needs_approval" | "waiting_input"
         | "pending_permission" => "awaiting_approval".to_string(),
         "completed" | "done" | "succeeded" => "completed".to_string(),
+        "failed" | "error" | "errored" | "cancelled" | "canceled" | "interrupted" => {
+            "failed".to_string()
+        }
         "offline" => "offline".to_string(),
         _ => "idle".to_string(),
     }
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400; // [0, 399]
+    let m = month as i64;
+    let d = day as i64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn parse_iso_timestamp_ms(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if s.len() < 19 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' || (bytes[10] != b'T' && bytes[10] != b' ') {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: u32 = s.get(5..7)?.parse().ok()?;
+    let day: u32 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let min: i64 = s.get(14..16)?.parse().ok()?;
+    let sec: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    let mut millis: i64 = 0;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits: String = after_dot.chars().take_while(|c| c.is_ascii_digit()).collect();
+        rest = &after_dot[digits.len()..];
+        if !digits.is_empty() {
+            let mut padded = digits.chars().take(3).collect::<String>();
+            while padded.len() < 3 {
+                padded.push('0');
+            }
+            millis = padded.parse().unwrap_or(0);
+        }
+    }
+    let tz_offset_secs: i64 = if rest.is_empty() || rest == "Z" || rest == "z" {
+        0
+    } else if (rest.starts_with('+') || rest.starts_with('-')) && rest.len() >= 6 {
+        let sign = if rest.starts_with('-') { -1 } else { 1 };
+        let th: i64 = rest.get(1..3)?.parse().ok()?;
+        let tm: i64 = rest.get(4..6)?.parse().ok()?;
+        sign * (th * 3600 + tm * 60)
+    } else {
+        0
+    };
+    let days = days_from_civil(year, month, day);
+    let secs = days * 86_400 + hour * 3600 + min * 60 + sec - tz_offset_secs;
+    if secs < 0 {
+        return None;
+    }
+    Some((secs as u64).saturating_mul(1000).saturating_add(millis as u64))
+}
+
+fn parse_timestamp_ms(value: &Value) -> Option<u64> {
+    let normalize = |raw: u64| {
+        if raw == 0 {
+            None
+        } else if raw < 10_000_000_000 {
+            Some(raw.saturating_mul(1000))
+        } else {
+            Some(raw)
+        }
+    };
+    if let Some(u) = value.as_u64() {
+        return normalize(u);
+    }
+    if let Some(i) = value.as_i64() {
+        return (i > 0).then(|| i as u64).and_then(normalize);
+    }
+    if let Some(s) = value.as_str() {
+        let trimmed = s.trim();
+        if let Ok(u) = trimmed.parse::<u64>() {
+            return normalize(u);
+        }
+        return parse_iso_timestamp_ms(trimmed);
+    }
+    None
+}
+
+fn non_empty_string<'a>(item: &'a Value, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(val) = item.get(*key).and_then(Value::as_str) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn short_clip(text: &str, max_chars: usize) -> String {
@@ -407,11 +518,44 @@ fn project_single_session_value(device_id: &str, item: &Value) -> Option<Project
         .get("status")
         .or_else(|| item.get("state"))
         .and_then(Value::as_str)
-        .unwrap_or("idle");
+        .map(str::trim)
+        .unwrap_or("");
+    let raw_lower = raw_status.to_ascii_lowercase();
+    let last_turn_status = item
+        .get("lastTurn")
+        .or_else(|| item.get("last_turn"))
+        .and_then(|t| t.get("status"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let unread_completion = item
+        .get("unreadCompletion")
+        .or_else(|| item.get("unread_completion"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let status = if item.get("has_pending_permission").and_then(Value::as_bool) == Some(true)
         || item.get("awaitingApproval").and_then(Value::as_bool) == Some(true)
     {
         "awaiting_approval".to_string()
+    } else if raw_lower.is_empty() || raw_lower == "active" {
+        // In OpenBitFun Desktop metadata.json, top-level status "active" means
+        // "not archived", not "currently streaming". Prefer lastTurn.status /
+        // unreadCompletion when present so completed or errored turns don't
+        // falsely appear as running.
+        if let Some(turn_st) = last_turn_status {
+            normalize_session_status(turn_st)
+        } else if let Some(unread) = unread_completion {
+            match unread.to_ascii_lowercase().as_str() {
+                "error" | "failed" | "errored" | "cancelled" | "canceled" => "failed".to_string(),
+                "completed" | "done" | "succeeded" => "completed".to_string(),
+                _ => normalize_session_status(raw_status),
+            }
+        } else if raw_lower == "active" {
+            "running".to_string()
+        } else {
+            "idle".to_string()
+        }
     } else {
         normalize_session_status(raw_status)
     };
@@ -426,6 +570,7 @@ fn project_single_session_value(device_id: &str, item: &Value) -> Option<Project
             "running" => "主机正在执行会话任务…".to_string(),
             "awaiting_approval" => "存在待确认的工具调用，等待决定".to_string(),
             "completed" => "最近一轮已完成".to_string(),
+            "failed" => "最近一轮执行异常".to_string(),
             _ => "空闲中".to_string(),
         });
     let updated_label = item
@@ -434,6 +579,13 @@ fn project_single_session_value(device_id: &str, item: &Value) -> Option<Project
         .and_then(Value::as_str)
         .unwrap_or("实时同步")
         .to_string();
+    let agent_type = non_empty_string(item, &["agent_type", "agentType", "agent_id", "agentId"]);
+    let model_name = non_empty_string(item, &["model_name", "modelName", "model"]);
+    let parent_session_id = non_empty_string(item, &["parent_session_id", "parentSessionId"]);
+    let relationship_kind = non_empty_string(item, &["relationship_kind", "relationshipKind"]);
+    let updated_at = ["updated_at", "updatedAt", "lastActiveAt", "last_active_at", "last_message_at"]
+        .iter()
+        .find_map(|key| item.get(*key).and_then(parse_timestamp_ms));
 
     Some(ProjectedRemoteSession {
         id: id.to_string(),
@@ -444,6 +596,11 @@ fn project_single_session_value(device_id: &str, item: &Value) -> Option<Project
         headline,
         recent_steps: Vec::new(),
         updated_label,
+        agent_type,
+        model_name,
+        parent_session_id,
+        relationship_kind,
+        updated_at,
     })
 }
 
@@ -490,6 +647,13 @@ pub fn summarize_session_page(
                         awaiting_approval_summary = Some(summary.clone());
                         latest_headline = Some(summary.clone());
                         steps.push(summary);
+                    } else if matches!(t_status, "error" | "failed") {
+                        if awaiting_approval_summary.is_none() {
+                            status = "failed".to_string();
+                        }
+                        let summary = format!("工具 {name} 执行异常");
+                        latest_headline = Some(summary.clone());
+                        steps.push(summary);
                     } else if !t_status.is_empty() {
                         steps.push(format!("工具 {name}：{t_status}"));
                     }
@@ -516,6 +680,23 @@ pub fn summarize_session_page(
                     status = "completed".to_string();
                 }
             }
+            "turn-failed" | "turn-error" | "session-error" | "session-failed" => {
+                if awaiting_approval_summary.is_none() {
+                    status = "failed".to_string();
+                }
+                if let Some(msg) = ev
+                    .payload
+                    .get("error")
+                    .or_else(|| ev.payload.get("message"))
+                    .and_then(Value::as_str)
+                {
+                    let clipped = short_clip(msg, 120);
+                    if !clipped.is_empty() {
+                        latest_headline = Some(clipped.clone());
+                        steps.push(clipped);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -536,6 +717,7 @@ pub fn summarize_session_page(
         "running" => "远端会话正在运行中".to_string(),
         "awaiting_approval" => "远端会话正在等待确认".to_string(),
         "completed" => "远端会话最近一轮已完成".to_string(),
+        "failed" => "远端会话最近一轮执行异常".to_string(),
         _ => "远端会话当前空闲".to_string(),
     });
 
@@ -663,6 +845,56 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].workspace_name, "OpenBitFun-Mobile");
         assert_eq!(list[0].status, "running");
+    }
+
+    #[test]
+    fn projects_openbitfun_desktop_metadata_status_and_lineage() {
+        let events = vec![StreamEvent {
+            seq: 1,
+            event: "catalog-snapshot".into(),
+            payload: serde_json::json!({
+                "sessions": [
+                    {
+                        "sessionId": "s-done",
+                        "title": "绘制架构图",
+                        "workspaceName": "OpenBitFun-Mobile",
+                        "status": "active",
+                        "lastTurn": { "status": "completed" }
+                    },
+                    {
+                        "sessionId": "s-err",
+                        "title": "Recovered Session",
+                        "workspaceName": "OpenBitFun-Mobile",
+                        "status": "active",
+                        "lastTurn": { "status": "error" }
+                    },
+                    {
+                        "sessionId": "s-sub",
+                        "title": "检查测试覆盖",
+                        "workspaceName": "OpenBitFun-Mobile",
+                        "status": "active",
+                        "agentType": "acp:codex",
+                        "modelName": "gpt-5",
+                        "parentSessionId": "sess-parent",
+                        "relationshipKind": "btw",
+                        "lastActiveAt": 1776000000000_u64
+                    }
+                ]
+            }),
+        }];
+        let list = project_sessions_from_catalog("mac-1", &events);
+        let done = list.iter().find(|s| s.id == "s-done").unwrap();
+        let err = list.iter().find(|s| s.id == "s-err").unwrap();
+        let sub = list.iter().find(|s| s.id == "s-sub").unwrap();
+        assert_eq!(done.status, "completed");
+        assert_eq!(err.status, "failed");
+        assert_eq!(err.headline, "最近一轮执行异常");
+        assert_eq!(sub.status, "running");
+        assert_eq!(sub.agent_type.as_deref(), Some("acp:codex"));
+        assert_eq!(sub.model_name.as_deref(), Some("gpt-5"));
+        assert_eq!(sub.parent_session_id.as_deref(), Some("sess-parent"));
+        assert_eq!(sub.relationship_kind.as_deref(), Some("btw"));
+        assert_eq!(sub.updated_at, Some(1776000000000));
     }
 }
 

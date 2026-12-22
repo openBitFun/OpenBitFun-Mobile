@@ -3418,7 +3418,7 @@ function initDiorama() {
   };
 
   if (window.__BIFANG_WORLD_PREVIEW__) {
-    initStandalonePreviewToolbar(handleMessage, () => snapshot);
+    initStandalonePreviewToolbar(handleMessage, () => snapshot, showBubble);
   }
 
   rafId = requestAnimationFrame(tick);
@@ -3428,6 +3428,7 @@ function initDiorama() {
 function initStandalonePreviewToolbar(
   dispatch: (raw: string) => void,
   getSnap: () => WorldSnapshot,
+  showPreviewBubble?: (text: string, durationSec?: number) => void,
 ) {
   if (window.nsh) return;
   const bar = document.createElement("div");
@@ -3466,6 +3467,7 @@ function initStandalonePreviewToolbar(
     <button data-act="close">看毕方</button>
     <button data-act="rest">打盹</button>
     <button data-act="cheer">庆祝</button>
+    <button data-act="live">联调会话</button>
   `;
   document.body.appendChild(bar);
   const previewQuery = new URLSearchParams(window.location.search);
@@ -3563,6 +3565,197 @@ function initStandalonePreviewToolbar(
       }
     }
   }
+  const liveOverlay = document.createElement("div");
+  liveOverlay.id = "openbitfun-live-panel";
+  liveOverlay.style.cssText = [
+    "position:fixed",
+    "top:12px",
+    "left:12px",
+    "z-index:40",
+    "display:none",
+    "flex-direction:column",
+    "gap:6px",
+    "max-width:290px",
+    "padding:10px 12px",
+    "border-radius:14px",
+    "background:rgba(255,252,247,0.88)",
+    "backdrop-filter:blur(12px)",
+    "-webkit-backdrop-filter:blur(12px)",
+    "border:1px solid rgba(46,140,134,0.22)",
+    "box-shadow:0 8px 24px rgba(32,48,42,0.12)",
+    "font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif",
+    "font-size:12px",
+    "color:#24332d",
+  ].join(";");
+  document.body.appendChild(liveOverlay);
+
+  let liveEnabled = previewQuery.get("live") === "1";
+  let liveScenario = previewQuery.get("scenario") || "live";
+  let liveTimer: number | undefined;
+  let lastLiveError = "";
+
+  const characterColor: Record<string, string> = {
+    deepseek: "#3b82c4",
+    gpt: "#22a06b",
+    claude: "#d97745",
+    gemini: "#7c6cf0",
+    generic: "#2e8c86",
+  };
+  const activityColor: Record<string, string> = {
+    awaiting_approval: "#d97706",
+    failed: "#dc2626",
+    working: "#2e8c86",
+    celebrating: "#16a34a",
+    delegating: "#2563eb",
+    sleeping: "#64748b",
+    offline: "#94a3b8",
+    idle: "#475569",
+  };
+
+  function renderLivePanel(payload?: {
+    openbitfunRunning?: boolean;
+    sessionCount?: number;
+    snapshot?: WorldSnapshot;
+  }) {
+    if (!liveEnabled) {
+      liveOverlay.style.display = "none";
+      return;
+    }
+    liveOverlay.style.display = "flex";
+    const remoteAgents = (payload?.snapshot?.agents ?? []).filter(a => a.id !== "bifang" && a.avatar !== "bifang");
+    const statusDot = lastLiveError ? "#dc2626" : payload?.openbitfunRunning ? "#16a34a" : "#2e8c86";
+    const headerText = lastLiveError
+      ? `桥接未连接：${lastLiveError}`
+      : `OpenBitFun 实时联调 · ${payload?.sessionCount ?? remoteAgents.length} 个会话`;
+    const scenarios = [
+      ["live", "实时"],
+      ["busy", "并发态"],
+      ["approval", "待确认"],
+      ["night", "深夜"],
+    ] as const;
+
+    liveOverlay.innerHTML = "";
+    const head = document.createElement("div");
+    head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;";
+    const headLeft = document.createElement("div");
+    headLeft.style.cssText = "display:flex;align-items:center;gap:6px;";
+    const dot = document.createElement("span");
+    dot.style.cssText = `width:8px;height:8px;border-radius:999px;background:${statusDot};flex-shrink:0;`;
+    const title = document.createElement("span");
+    title.textContent = headerText;
+    headLeft.append(dot, title);
+    const closeBtn = document.createElement("button");
+    closeBtn.textContent = "×";
+    closeBtn.style.cssText = "border:none;background:transparent;font-size:15px;cursor:pointer;color:#556660;padding:0 2px;";
+    closeBtn.addEventListener("click", () => {
+      liveEnabled = false;
+      if (liveTimer !== undefined) window.clearInterval(liveTimer);
+      liveTimer = undefined;
+      renderLivePanel();
+    });
+    head.append(headLeft, closeBtn);
+    liveOverlay.appendChild(head);
+
+    const tabs = document.createElement("div");
+    tabs.style.cssText = "display:flex;gap:4px;flex-wrap:wrap;";
+    for (const [key, label] of scenarios) {
+      const btn = document.createElement("button");
+      btn.textContent = label;
+      const active = liveScenario === key;
+      btn.style.cssText = [
+        "border:1px solid " + (active ? "#2e8c86" : "rgba(46,140,134,0.22)"),
+        "background:" + (active ? "#2e8c86" : "rgba(255,255,255,0.75)"),
+        "color:" + (active ? "#fff" : "#2f443c"),
+        "border-radius:999px",
+        "padding:2px 8px",
+        "font-size:11px",
+        "cursor:pointer",
+      ].join(";");
+      btn.addEventListener("click", () => {
+        liveScenario = key;
+        void pollLiveBridge();
+      });
+      tabs.appendChild(btn);
+    }
+    liveOverlay.appendChild(tabs);
+
+    if (remoteAgents.length > 0) {
+      const list = document.createElement("div");
+      list.style.cssText = "display:flex;flex-direction:column;gap:4px;max-height:190px;overflow-y:auto;padding-top:2px;";
+      for (const agent of remoteAgents.slice(0, 6)) {
+        const row = document.createElement("button");
+        row.style.cssText = [
+          "display:flex",
+          "align-items:center",
+          "justify-content:space-between",
+          "gap:6px",
+          "width:100%",
+          "text-align:left",
+          "border:1px solid rgba(46,140,134,0.14)",
+          "background:rgba(255,255,255,0.72)",
+          "border-radius:10px",
+          "padding:5px 8px",
+          "cursor:pointer",
+          "color:#24332d",
+        ].join(";");
+        const left = document.createElement("div");
+        left.style.cssText = "display:flex;align-items:center;gap:6px;min-width:0;";
+        const cDot = document.createElement("span");
+        cDot.style.cssText = `width:7px;height:7px;border-radius:999px;background:${characterColor[agent.character ?? "generic"] ?? "#2e8c86"};flex-shrink:0;`;
+        const nameEl = document.createElement("span");
+        nameEl.textContent = agent.name;
+        nameEl.style.cssText = "white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;";
+        left.append(cDot, nameEl);
+
+        const badge = document.createElement("span");
+        badge.textContent = agent.statusLabel;
+        badge.style.cssText = `font-size:10px;white-space:nowrap;color:${activityColor[agent.activity] ?? "#475569"};font-weight:600;`;
+        row.append(left, badge);
+        row.addEventListener("click", () => {
+          showPreviewBubble?.(`${agent.name}：${agent.speech ?? agent.statusLabel}`, 3.0);
+        });
+        list.appendChild(row);
+      }
+      liveOverlay.appendChild(list);
+    }
+  }
+
+  async function pollLiveBridge() {
+    if (!liveEnabled) return;
+    try {
+      const resp = await fetch(`/api/openbitfun/snapshot?scenario=${encodeURIComponent(liveScenario)}`, {
+        cache: "no-store",
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json() as {
+        openbitfunRunning?: boolean;
+        sessionCount?: number;
+        snapshot?: WorldSnapshot;
+      };
+      if (!data.snapshot) throw new Error("缺少 snapshot");
+      lastLiveError = "";
+      dispatch(JSON.stringify({ type: "sync_snapshot", snapshot: data.snapshot }));
+      renderLivePanel(data);
+    } catch (err) {
+      lastLiveError = err instanceof Error ? err.message : String(err);
+      renderLivePanel();
+    }
+  }
+
+  function startLiveBridge() {
+    liveEnabled = true;
+    renderLivePanel();
+    void pollLiveBridge();
+    if (liveTimer !== undefined) window.clearInterval(liveTimer);
+    liveTimer = window.setInterval(() => {
+      void pollLiveBridge();
+    }, 2000);
+  }
+
+  if (liveEnabled && !morphologyOnly) {
+    startLiveBridge();
+  }
+
   const times: TimeOfDay[] = ["morning", "afternoon", "evening", "night"];
   bar.addEventListener("click", e => {
     const btn = (e.target as HTMLElement).closest("button");
@@ -3591,6 +3784,17 @@ function initStandalonePreviewToolbar(
     }
     const snap = structuredClone(getSnap());
     const act = btn.getAttribute("data-act");
+    if (act === "live") {
+      if (liveEnabled) {
+        liveEnabled = false;
+        if (liveTimer !== undefined) window.clearInterval(liveTimer);
+        liveTimer = undefined;
+        renderLivePanel();
+      } else {
+        startLiveBridge();
+      }
+      return;
+    }
     if (act === "field") {
       return dispatch(JSON.stringify({ type: "set_field_mode", enabled: true }));
     }

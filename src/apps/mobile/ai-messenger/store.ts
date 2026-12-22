@@ -45,6 +45,7 @@ import {
   detachConversationMiniApps,
   flushImOutbox,
   forgetNativeMemory,
+  listComputerSessions,
   listNativeMemories,
   loadMiniApps,
   loadModelConfig,
@@ -629,6 +630,7 @@ function handleNativeEvent(ev: NativeEvent) {
           type: "sync_remote_devices",
           devices: withSavedAccess(ev.devices.map(toConnectedDevice)),
           sessions: ev.sessions.map(toRemoteSession),
+          preserveSessions: ev.sessions.length === 0,
           now,
         });
       }
@@ -1064,11 +1066,64 @@ export async function refreshAccountDevices(): Promise<void> {
   try {
     const { devices, sessions } = await deviceSource.refresh();
     if (!authState().signedIn || accessKey("") !== account) return;
-    dispatch({ type: "sync_remote_devices", devices: withSavedAccess(devices), sessions, now: Date.now() });
+    dispatch({
+      type: "sync_remote_devices",
+      devices: withSavedAccess(devices),
+      sessions,
+      preserveSessions: sessions.length === 0,
+      now: Date.now(),
+    });
     deviceListStatus.set("ready");
   } catch (error) {
     if (authState().signedIn && accessKey("") === account) deviceListStatus.set("failed");
     throw error;
+  }
+}
+
+let worldSessionSyncInFlight = false;
+
+export async function syncWorldRemoteSessions(): Promise<void> {
+  const auth = authState();
+  if (worldSessionSyncInFlight || !auth.signedIn || auth.requiresDeviceAuthorization || deviceListStatus() !== "ready") {
+    return;
+  }
+  const account = accessKey("");
+  const eligible = appState().devices.filter(
+    device => device.online && device.awarenessEnabled !== false && device.compatible !== false,
+  );
+  if (!eligible.length) return;
+  worldSessionSyncInFlight = true;
+  try {
+    await Promise.all(
+      eligible.map(async device => {
+        try {
+          const sessions = await listComputerSessions(device.id);
+          const currentAuth = authState();
+          const currentDevice = appState().devices.find(item => item.id === device.id);
+          if (
+            !currentAuth.signedIn ||
+            currentAuth.requiresDeviceAuthorization ||
+            accessKey("") !== account ||
+            !currentDevice ||
+            !currentDevice.online ||
+            currentDevice.awarenessEnabled === false ||
+            accessState(device.id)?.saved === false
+          ) {
+            return;
+          }
+          dispatch({
+            type: "sync_remote_sessions",
+            deviceId: device.id,
+            sessions,
+            now: Date.now(),
+          });
+        } catch {
+          // Transient host disconnects or unsupported streams must not crash the world view.
+        }
+      }),
+    );
+  } finally {
+    worldSessionSyncInFlight = false;
   }
 }
 

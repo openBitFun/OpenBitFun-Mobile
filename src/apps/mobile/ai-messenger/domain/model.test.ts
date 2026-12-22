@@ -648,3 +648,48 @@ test("rename_topic and delete_topic only affect topic conversations and keep mem
   assert.equal(deleted.messages.some(m => m.conversationId === "topic-sprint"), false);
   assert.equal(deleted.memories.some(m => m.id === "mem-global"), true);
 });
+
+test("sync_remote_sessions isolates updates per device and respects pause/offline privacy", () => {
+  const base = reduce(initialState(), {
+    type: "sync_remote_devices",
+    devices: [
+      { id: "mac", name: "MacBook", platform: "macOS", online: true, summary: "", awarenessEnabled: true },
+      { id: "linux", name: "DevBox", platform: "Linux", online: true, summary: "", awarenessEnabled: true },
+      { id: "paused", name: "Home PC", platform: "Windows", online: true, summary: "", awarenessEnabled: false },
+      { id: "off", name: "Old PC", platform: "Windows", online: false, summary: "", awarenessEnabled: true },
+    ],
+    sessions: [
+      { id: "s-mac-1", deviceId: "mac", workspaceName: "Repo", title: "旧会话", status: "idle", headline: "", recentSteps: [], updatedLabel: "" },
+      { id: "s-linux-1", deviceId: "linux", workspaceName: "API", title: "Linux 会话", status: "running", headline: "", recentSteps: [], updatedLabel: "" },
+    ],
+    now: 100,
+  });
+
+  const updated = reduce(base, {
+    type: "sync_remote_sessions",
+    deviceId: "mac",
+    sessions: [
+      { id: "s-mac-2", deviceId: "mac", workspaceName: "Repo", title: "新会话", status: "running", headline: "进行中", recentSteps: [], updatedLabel: "刚刚" },
+      { id: "spoof", deviceId: "linux", workspaceName: "Bad", title: "不应写入", status: "idle", headline: "", recentSteps: [], updatedLabel: "" },
+    ],
+    now: 200,
+  });
+  assert.deepEqual(updated.remoteSessions.map(s => s.id).sort(), ["s-linux-1", "s-mac-2"]);
+
+  const preserved = reduce(updated, {
+    type: "sync_remote_devices",
+    devices: updated.devices.map(d => d.id === "linux" ? { ...d, online: false } : d),
+    sessions: [],
+    preserveSessions: true,
+    now: 300,
+  });
+  assert.deepEqual(preserved.remoteSessions.map(s => s.id), ["s-mac-2"]);
+
+  const refusedPaused = reduce(preserved, {
+    type: "sync_remote_sessions",
+    deviceId: "paused",
+    sessions: [{ id: "p-1", deviceId: "paused", workspaceName: "Private", title: "秘密", status: "running", headline: "", recentSteps: [], updatedLabel: "" }],
+    now: 400,
+  });
+  assert.deepEqual(refusedPaused.remoteSessions.map(s => s.id), ["s-mac-2"]);
+});

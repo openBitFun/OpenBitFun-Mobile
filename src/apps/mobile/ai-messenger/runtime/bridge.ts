@@ -116,10 +116,15 @@ export interface ProjectedRemoteSession {
   deviceId: string;
   workspaceName: string;
   title: string;
-  status: RemoteSession["status"];
+  status: RemoteSession["status"] | string;
   headline: string;
   recentSteps: string[];
   updatedLabel: string;
+  agentType?: string;
+  modelName?: string;
+  parentSessionId?: string;
+  relationshipKind?: string;
+  updatedAt?: number;
 }
 
 export interface StoredImThread {
@@ -324,16 +329,35 @@ export function toConnectedDevice(d: PublicConnectedDevice): ConnectedDevice {
   };
 }
 
+function toRemoteSessionStatus(raw: string): RemoteSession["status"] {
+  switch (raw) {
+    case "running":
+    case "awaiting_approval":
+    case "completed":
+    case "failed":
+    case "idle":
+    case "offline":
+      return raw;
+    default:
+      return "idle";
+  }
+}
+
 export function toRemoteSession(s: ProjectedRemoteSession): RemoteSession {
   return {
     id: s.id,
     deviceId: s.deviceId,
     workspaceName: s.workspaceName,
     title: s.title,
-    status: s.status,
+    status: toRemoteSessionStatus(s.status),
     headline: s.headline,
     recentSteps: s.recentSteps,
     updatedLabel: s.updatedLabel,
+    ...(s.agentType ? { agentType: s.agentType } : {}),
+    ...(s.modelName ? { modelName: s.modelName } : {}),
+    ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
+    ...(s.relationshipKind ? { relationshipKind: s.relationshipKind } : {}),
+    ...(typeof s.updatedAt === "number" ? { updatedAt: s.updatedAt } : {}),
   };
 }
 

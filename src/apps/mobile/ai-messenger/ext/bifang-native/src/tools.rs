@@ -1499,6 +1499,11 @@ fn goal_lookup_returns_only_relevant_titles_and_safe_workspace_names() {
         headline: "hidden preview".into(),
         recent_steps: vec!["private activity".into()],
         updated_label: "now".into(),
+        agent_type: None,
+        model_name: None,
+        parent_session_id: None,
+        relationship_kind: None,
+        updated_at: None,
     }).collect::<Vec<_>>();
     for query in [" ", "访谈 release", "private", "hidden"] {
         assert!(session_references(rows.clone(), Some(query)).sessions.is_empty());

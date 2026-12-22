@@ -35,13 +35,16 @@ import {
 } from "../domain/world.ts";
 import {
   appState,
+  authState,
   cabinCue,
   changeActiveRoom,
   currentWorldSnapshot,
+  deviceListStatus,
   hapticSelection,
   modelConfig,
   petBifangInWorld,
   setWorldDialogueMode,
+  syncWorldRemoteSessions,
   worldDialogueMode,
   worldGreetingDue,
   worldState,
@@ -126,9 +129,34 @@ export function WorldScreen() {
 
   const state = () => appState();
   const snap = computed(() => currentWorldSnapshot(Math.max(Date.now(), attentionClock()), cartridgeArt()));
+  const eligibleDeviceIds = computed(() =>
+    state().devices
+      .filter(device => device.online && device.awarenessEnabled !== false && device.compatible !== false)
+      .map(device => device.id)
+      .sort()
+      .join(","),
+  );
   const approvals = computed(() => pendingApprovals(state(), Math.max(Date.now(), attentionClock())));
   const unreadDirectCount = () =>
     state().conversations.reduce((sum, c) => (c.kind === "direct" ? sum + (c.unreadCount || 0) : sum), 0);
+
+  effect(() => {
+    const auth = authState();
+    if (
+      lifecycle() !== "active" ||
+      !auth.signedIn ||
+      auth.requiresDeviceAuthorization ||
+      deviceListStatus() !== "ready" ||
+      !eligibleDeviceIds()
+    ) {
+      return;
+    }
+    void syncWorldRemoteSessions();
+    const timer = setInterval(() => {
+      void syncWorldRemoteSessions();
+    }, 12_000);
+    return () => clearInterval(timer);
+  });
 
   effect(() => {
     if (lifecycle() !== "active") return;
@@ -360,7 +388,7 @@ export function WorldScreen() {
   const agentMarkerDotClass = (activity: string) => {
     if (activity === "awaiting_approval") return "bg-obf-warning-ink";
     if (activity === "failed") return "bg-obf-warning-ink";
-    if (activity === "offline") return "bg-secondary";
+    if (activity === "offline" || activity === "sleeping") return "bg-secondary";
     if (activity === "celebrating") return "bg-obf-success";
     if (activity === "working" || activity === "delegating") return "bg-obf-brand-dot";
     return "bg-obf-link";

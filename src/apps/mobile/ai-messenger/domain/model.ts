@@ -64,7 +64,8 @@ export type Action =
   | { type: "suggest_outbound_draft"; conversationId: string; recipient: string; body: string; note?: string; now: number }
   | { type: "clear_stale_streaming" }
   | { type: "device_access_saved"; deviceId: string; enabled: boolean }
-  | { type: "sync_remote_devices"; devices: ConnectedDevice[]; sessions: RemoteSession[]; now: number }
+  | { type: "sync_remote_devices"; devices: ConnectedDevice[]; sessions: RemoteSession[]; now: number; preserveSessions?: boolean }
+  | { type: "sync_remote_sessions"; deviceId: string; sessions: RemoteSession[]; now: number }
   | {
       type: "live_approval_requested";
       toolCallId?: string;
@@ -1044,6 +1045,17 @@ export function reduce(state: State, action: Action): State {
         devices: state.devices.map(d => d.id === action.deviceId ? { ...d, awarenessEnabled: action.enabled } : d),
         remoteSessions: action.enabled ? state.remoteSessions : state.remoteSessions.filter(s => s.deviceId !== action.deviceId),
       };
+    case "sync_remote_sessions": {
+      const device = state.devices.find(d => d.id === action.deviceId);
+      const other = state.remoteSessions.filter(s => s.deviceId !== action.deviceId);
+      if (!device || !device.online || device.awarenessEnabled === false) {
+        return other.length === state.remoteSessions.length
+          ? state
+          : { ...state, remoteSessions: other };
+      }
+      const nextForDevice = action.sessions.filter(s => s.deviceId === action.deviceId);
+      return { ...state, remoteSessions: [...other, ...nextForDevice] };
+    }
     case "sync_remote_devices": {
       const paused = new Set(action.devices.filter(d => d.awarenessEnabled === false).map(d => d.id));
       const onlineIds = new Set(action.devices.filter(d => d.online).map(d => d.id));
@@ -1055,10 +1067,13 @@ export function reduce(state: State, action: Action): State {
           ? primaryOnline.name
           : action.devices[0]?.name ?? "未连接在线设备",
       };
+      const nextSessions = action.preserveSessions && action.sessions.length === 0
+        ? state.remoteSessions.filter(s => onlineIds.has(s.deviceId) && !paused.has(s.deviceId))
+        : action.sessions.filter(s => !paused.has(s.deviceId));
       let next: State = {
         ...state,
         devices: action.devices,
-        remoteSessions: action.sessions.filter(s => !paused.has(s.deviceId)),
+        remoteSessions: nextSessions,
         runtime: nextRuntime,
       };
       // Honestly interrupt any connected task whose host went offline.

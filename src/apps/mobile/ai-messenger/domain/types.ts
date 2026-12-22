@@ -16,7 +16,7 @@ export type TaskStatus =
 export type RunStatus = "queued" | "running" | "waiting_approval" | "paused" | "interrupted" | "succeeded" | "failed" | "cancelled";
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "cancelled";
 export type ProposalStatus = "pending" | "accepted" | "dismissed";
-export type RemoteSessionStatus = "running" | "awaiting_approval" | "completed" | "idle" | "offline";
+export type RemoteSessionStatus = "running" | "awaiting_approval" | "completed" | "failed" | "idle" | "offline";
 
 export interface Agent {
   id: string;
@@ -49,6 +49,11 @@ export interface RemoteSession {
   recentSteps: string[];
   updatedLabel: string;
   linkedTaskId?: string;
+  agentType?: string;
+  modelName?: string;
+  parentSessionId?: string;
+  relationshipKind?: string;
+  updatedAt?: number;
 }
 export interface MemoryItem {
   nativeConfirmed?: boolean;

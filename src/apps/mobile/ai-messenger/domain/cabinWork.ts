@@ -36,7 +36,7 @@ export function cabinWork(state: State, now: number) {
       destination: { kind: "chat", id: turn.thread },
     });
   }
-  const sessions = state.remoteSessions.filter(s => s.status === "running" || s.status === "awaiting_approval");
+  const sessions = state.remoteSessions.filter(s => s.status === "running" || s.status === "awaiting_approval" || s.status === "failed");
   const tasks = state.tasks.filter(t => t.archivedAt === undefined).sort((a, b) => b.updatedAt - a.updatedAt);
   const pending = new Map(state.approvals.filter(a => a.status === "pending" && a.expiresAt > now)
     .map(a => [a.taskId, a]));
@@ -44,12 +44,17 @@ export function cabinWork(state: State, now: number) {
   for (const session of sessions) {
     const task = tasks.find(t => t.id === session.linkedTaskId || t.sessionId === session.id);
     const needsInput = session.status === "awaiting_approval";
+    const failed = session.status === "failed";
     // A local approval is actionable even if the session still says running.
-    if (task && !needsInput && pending.has(task.id) && task.status !== "cancelled" && task.status !== "completed") continue;
+    if (task && !needsInput && !failed && pending.has(task.id) && task.status !== "cancelled" && task.status !== "completed") continue;
     if (task) linked.add(task.id);
-    (needsInput ? waiting : running).push({
+    (needsInput || failed ? waiting : running).push({
       key: session.id, approval: needsInput, title: session.title,
-      detail: needsInput ? "电脑上有操作待确认" : session.headline || session.workspaceName || "电脑正在处理",
+      detail: needsInput
+        ? "电脑上有操作待确认"
+        : failed
+          ? (session.headline || "电脑会话执行异常")
+          : (session.headline || session.workspaceName || "电脑正在处理"),
       destination: { kind: "session", id: session.id },
     });
   }

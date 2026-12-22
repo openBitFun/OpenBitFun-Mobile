@@ -97,13 +97,30 @@ function hash(value: string): number {
   return result;
 }
 
-function characterFor(id: string, name: string, role: string): WorldAgentCharacter {
-  const key = `${id} ${name} ${role}`.toLowerCase();
-  if (/(deepseek|鲸|小鲸)/.test(key)) return "deepseek";
-  if (/(claude|克劳德|大小姐)/.test(key)) return "claude";
-  if (/(gemini|双子|星娘)/.test(key)) return "gemini";
-  if (/(chatgpt|openai|\bgpt\b|龙娘)/.test(key)) return "gpt";
+const ILLUSTRATED_CHIBIS: readonly WorldAgentCharacter[] = ["deepseek", "gpt", "claude", "gemini"];
+
+function characterFor(id: string, name: string, role: string, extra = ""): WorldAgentCharacter {
+  const key = `${id} ${name} ${role} ${extra}`.toLowerCase();
+  if (/(deepseek|鲸|小鲸|\br1\b|\bv3\b)/.test(key)) return "deepseek";
+  if (/(claude|anthropic|sonnet|opus|haiku|克劳德|大小姐)/.test(key)) return "claude";
+  if (/(gemini|antigravity|google|双子|星娘)/.test(key)) return "gemini";
+  if (/(chatgpt|openai|codex|\bgpt\b|\bo[134]\b|龙娘)/.test(key)) return "gpt";
   return "generic";
+}
+
+function sessionCharacterFor(session: RemoteSession): WorldAgentCharacter {
+  const detected = characterFor(
+    session.id,
+    session.title,
+    session.headline,
+    `${session.agentType ?? ""} ${session.modelName ?? ""} ${session.workspaceName ?? ""}`,
+  );
+  if (detected !== "generic") return detected;
+  return ILLUSTRATED_CHIBIS[hash(session.id) % ILLUSTRATED_CHIBIS.length]!;
+}
+
+function isRecentCompletion(updatedAt: number | undefined, now: number): boolean {
+  return updatedAt === undefined || (now - updatedAt >= 0 && now - updatedAt <= RECENT_COMPLETION_MS);
 }
 
 function taskSignals(state: State, agentId: string, now: number): AgentSignals {
@@ -151,15 +168,16 @@ function activityFor(
   availability: Agent["availability"],
   remote?: RemoteSession,
   bedtime = false,
+  now = Date.now(),
 ): WorldAgentActivity {
   if (availability === "offline" || remote?.status === "offline") return "offline";
   if (signals.approval || remote?.status === "awaiting_approval" || signals.task?.status === "needs_input" || signals.run?.status === "waiting_approval") return "awaiting_approval";
   if (signals.proposal) return "delegating";
-  if (signals.task?.status === "failed" || signals.task?.status === "cancelled" || signals.run?.status === "failed" || signals.run?.status === "cancelled" || signals.run?.status === "interrupted") return "failed";
+  if (remote?.status === "failed" || signals.task?.status === "failed" || signals.task?.status === "cancelled" || signals.run?.status === "failed" || signals.run?.status === "cancelled" || signals.run?.status === "interrupted") return "failed";
   if (remote?.status === "running" || signals.run?.status === "running" || ["running", "queued", "waiting_resource"].includes(signals.task?.status ?? "")) return "working";
   if (signals.recentIncoming) return "talking";
   if (signals.recentMessage) return "talking";
-  if (signals.recentCompleted || remote?.status === "completed") return "celebrating";
+  if (signals.recentCompleted || (remote?.status === "completed" && isRecentCompletion(remote.updatedAt, now))) return "celebrating";
   if (signals.task?.status === "paused" || signals.run?.status === "paused") return "sleeping";
   // A connected Agent can be busy before its task/run record reaches this
   // device. Preserve that presence instead of showing it as idle while the
@@ -213,7 +231,7 @@ function progressFor(signals: AgentSignals, remote?: RemoteSession): number | nu
 
 function npcForAgent(state: State, agent: Agent, now: number, index: number, bedtime = false): WorldAgentNpc {
   const signals = taskSignals(state, agent.id, now);
-  const activity = activityFor(signals, agent.availability, undefined, bedtime);
+  const activity = activityFor(signals, agent.availability, undefined, bedtime, now);
   const room = roomFor(agent.id, activity, !!agent.isPrimary);
   const recent = [signals.recentMessage, signals.recentIncoming]
     .filter((message): message is Message => !!message)
@@ -243,29 +261,37 @@ function npcForAgent(state: State, agent: Agent, now: number, index: number, bed
 
 function npcForSession(state: State, session: RemoteSession, now: number, index: number, bedtime = false): WorldAgentNpc {
   const signals = sessionSignals(state, session);
-  const activity = activityFor(signals, session.status === "offline" ? "offline" : "busy", session, bedtime);
+  const availability: Agent["availability"] =
+    session.status === "offline"
+      ? "offline"
+      : session.status === "running" || session.status === "awaiting_approval"
+        ? "busy"
+        : "available";
+  const activity = activityFor(signals, availability, session, bedtime, now);
   const room = roomFor(`session:${session.id}`, activity, false);
   const agent = state.agents.find(item => item.id === state.tasks.find(task => task.id === session.linkedTaskId)?.ownerAgentId);
+  const roleParts = [session.workspaceName, session.agentType || session.modelName, session.headline]
+    .filter((part): part is string => !!part && part.trim().length > 0);
   return {
     id: `session:${session.id}`,
     agentId: agent?.id ?? `session:${session.id}`,
     source: "remote_session",
     name: session.title,
-    role: `${session.workspaceName} · ${session.headline}`,
+    role: roleParts.slice(0, 2).join(" · ") || session.workspaceName,
     avatar: "plush",
-    character: characterFor(session.id, session.title, session.headline),
+    character: sessionCharacterFor(session),
     room,
     position: positionFor(`session:${session.id}`, room),
     activity,
-    availability: session.status === "offline" ? "offline" : "busy",
+    availability,
     statusLabel: statusLabel(activity),
     focus: session.title,
     speech: session.headline.slice(0, 96),
     progress: progressFor(signals, session),
-    targetAgentId: null,
+    targetAgentId: session.parentSessionId ? `session:${session.parentSessionId}` : null,
     deviceId: session.deviceId,
     sessionId: session.id,
-    updatedAt: now - index,
+    updatedAt: session.updatedAt ?? (now - index),
   };
 }
 
@@ -401,6 +427,56 @@ export function projectWorldAgentEncounters(state: State, now = Date.now()): Wor
       expiresAt: task.updatedAt + RECENT_COMPLETION_MS,
     });
   }
+  const pendingApprovalTaskIds = new Set(
+    state.approvals
+      .filter(approval => approval.status === "pending" && approval.expiresAt > now)
+      .map(approval => approval.taskId),
+  );
+  for (const session of state.remoteSessions) {
+    const startedAt = session.updatedAt ?? now;
+    const expiresAt = startedAt + RECENT_COMPLETION_MS;
+    if (session.parentSessionId && (session.status === "running" || session.status === "awaiting_approval") && expiresAt > now) {
+      encounters.push({
+        id: `session-delegation:${session.id}`,
+        kind: "delegation",
+        fromAgentId: `session:${session.parentSessionId}`,
+        toAgentId: `session:${session.id}`,
+        text: session.title.slice(0, 96),
+        room: "studio",
+        startedAt,
+        expiresAt,
+      });
+    }
+    if (session.status === "awaiting_approval" && (!session.linkedTaskId || !pendingApprovalTaskIds.has(session.linkedTaskId))) {
+      encounters.push({
+        id: `session-approval:${session.id}`,
+        kind: "approval",
+        fromAgentId: `session:${session.id}`,
+        toAgentId: null,
+        text: (session.headline || session.title).slice(0, 96),
+        room: "cabin",
+        startedAt,
+        expiresAt: now + RECENT_COMPLETION_MS,
+      });
+    }
+    if (
+      session.status === "completed" &&
+      session.updatedAt !== undefined &&
+      now - session.updatedAt >= 0 &&
+      now - session.updatedAt <= RECENT_COMPLETION_MS
+    ) {
+      encounters.push({
+        id: `session-delivery:${session.id}`,
+        kind: "delivery",
+        fromAgentId: `session:${session.id}`,
+        toAgentId: "bifang",
+        text: session.title.slice(0, 96),
+        room: "garden",
+        startedAt: session.updatedAt,
+        expiresAt: session.updatedAt + RECENT_COMPLETION_MS,
+      });
+    }
+  }
   return encounters.sort((a, b) => b.startedAt - a.startedAt);
 }
 
@@ -432,7 +508,7 @@ export function worldAgentEncounterLabel(encounter: WorldAgentEncounter): string
 export function worldAgentActivityFor(state: State, agentId: string, now = Date.now()): WorldAgentActivity {
   const agent = state.agents.find(item => item.id === agentId);
   if (!agent) return "offline";
-  return activityFor(taskSignals(state, agentId, now), agent.availability);
+  return activityFor(taskSignals(state, agentId, now), agent.availability, undefined, false, now);
 }
 
 export function worldAgentEventLabel(activity: WorldAgentActivity): string {
