@@ -38,10 +38,10 @@ import {
   authState,
   cabinCue,
   changeActiveRoom,
+  chatReady,
   currentWorldSnapshot,
   deviceListStatus,
   hapticSelection,
-  modelConfig,
   petBifangInWorld,
   setWorldDialogueMode,
   syncWorldRemoteSessions,
@@ -238,10 +238,10 @@ export function WorldScreen() {
     sendToWorld({ type: "set_paused", paused: lifecycle() !== "active" });
   });
 
-  // Celebrate when AI model connects
-  let wasModelReady = modelConfig().ready;
+  // Celebrate when AI model or remote host connects
+  let wasModelReady = chatReady("primary");
   effect(() => {
-    const ready = modelConfig().ready;
+    const ready = chatReady("primary");
     if (ready && !wasModelReady && sceneReady()) {
       sendToWorld({ type: "trigger_celebrate", speech: "模型接通啦！现在直接在下面和我聊天吧～" });
     }

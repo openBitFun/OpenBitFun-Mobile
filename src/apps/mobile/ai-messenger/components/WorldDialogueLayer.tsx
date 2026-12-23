@@ -6,6 +6,7 @@ import {
   Keyboard,
   keyboardFrame,
   List,
+  openUrl,
   Picker,
   platform,
   safeArea,
@@ -20,10 +21,15 @@ import { AlertDialog, Button } from "nsh/base";
 import { ApprovalCard } from "./ApprovalCard";
 import { DeliveryPreview } from "./DeliveryPreview";
 import { GenUICard } from "./GenUICard";
+import { HostCard } from "./HostCard";
+import { MiniAppMessageCard } from "./MiniAppMessageCard";
 import { ProposalCard } from "./ProposalCard";
 import { RecoveryCard } from "./RecoveryCard";
 import { RichText } from "./RichText";
 import { TaskCard } from "./TaskCard";
+import { chatRows, type ChatRow } from "../domain/hostChat";
+import { hostSession } from "../runtime/host";
+import { VoiceComposer } from "../ui/VoiceComposer";
 import {
   arrayBufferToBase64,
   extractPublicHttpUrl,
@@ -46,9 +52,11 @@ import {
   attachmentsFor,
   authState,
   cancelBifangTurn,
+  cancelVoiceInput,
   changeMemory,
   chatDrafts,
   chatReadingPositions,
+  chatReady,
   clearChatAttachments,
   clearDiscussion,
   directSendState,
@@ -67,10 +75,13 @@ import {
   runtimeNotice,
   saveChatReadingPosition,
   sendToBifang,
+  speechSource,
   speechState,
+  startVoiceInput,
   stopVoiceInput,
   submitDirectDraft,
-  toggleVoiceInput,
+  usesHost,
+  voiceDraft,
 } from "../store";
 import { Action, ControlIcon, Copy, MessageComposer } from "../ui";
 
@@ -115,10 +126,13 @@ export function WorldDialogueLayer(p: {
     p.state.conversations.find(c => c.id === activeConversationId()) ?? p.state.conversations[0];
   const direct = () => conversation().kind === "direct";
   const threadId = computed(() => conversation().id);
+  const remote = () => usesHost(threadId());
+  const ready = () => chatReady(threadId());
   const interruptions = computed(() =>
-    recoveryItems().filter(item => item.conversationId === threadId() && !direct()),
+    remote() ? [] : recoveryItems().filter(item => item.conversationId === threadId() && !direct()),
   );
-  const messages = computed(() => {
+  const messages = computed((): ChatRow[] => {
+    if (remote()) return chatRows(hostSession.items());
     const history = latestMessages(p.state, threadId());
     if (!interruptions().length) return history;
     const approvals = interruptions().map(item => recoveryApproval(p.state, item));
@@ -133,7 +147,7 @@ export function WorldDialogueLayer(p: {
   const draft = () => chatDrafts()[conversation().id] ?? "";
   const stagedAttachments = () => attachmentsFor(conversation().id);
   const showSetup = () =>
-    !direct() && !modelConfig().ready && blockedDraft() === conversation().id;
+    !direct() && !ready() && blockedDraft() === conversation().id;
   const isStreamingHere = () => activeTurnFor(conversation().id) !== null;
   const showVeil = () => (!p.sheetOpen && keyboardFrame().height > 0) || p.mode === "veil";
 
@@ -229,7 +243,7 @@ export function WorldDialogueLayer(p: {
   }
 
   function regenerateReply(message: Message) {
-    if (direct() || isStreamingHere() || !modelConfig().ready) return;
+    if (remote() || direct() || isStreamingHere() || !modelConfig().ready) return;
     const source = findSourceUserMessage(message);
     if (!source) return;
     hapticSelection();
@@ -339,7 +353,7 @@ export function WorldDialogueLayer(p: {
     const id = conversation().id;
     const staged = direct() ? [] : attachmentsFor(id);
     if (!text && !staged.length) return;
-    if (!direct() && !modelConfig().ready) {
+    if (!direct() && !ready()) {
       blockedDraft.set(id);
       Keyboard.dismiss();
       if (p.mode === "clean") switchMode("ambient");
@@ -379,7 +393,10 @@ export function WorldDialogueLayer(p: {
     const discussionOnly = !!discussions()[id];
     editDraft("");
     clearChatAttachments(id);
-    void sendToBifang(id, text, discussionOnly, staged);
+    await sendToBifang(id, text, discussionOnly, staged);
+    if (usesHost(id)) requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (id === threadId() && usesHost(id)) jumpToLatest();
+    }));
   }
 
   function replyRecovery(message: Message) {
@@ -419,7 +436,19 @@ export function WorldDialogueLayer(p: {
     </View>;
   }
 
-  function renderFullMessage(message: Message) {
+  function renderFullMessage(message: ChatRow) {
+    const item = message.hostItem;
+    if (item?.job || item?.digest || item?.update) return <HostCard item={item}/>;
+    if (message.streaming && item?.turn && hostSession.latest()?.chat?.concurrent) {
+      const turn = item.turn;
+      return <View class="flex-row gap-4 items-center px-1">
+        <Copy size={14} muted>{turn.status === "queued" ? "等待回复" : "正在回复"}</Copy>
+        <Button testID={"host-stop-" + turn.id} accessibilityLabel={"停止回复 " + turn.message.slice(0, 24)}
+          class="min-h-11 justify-center" onPress={() => void hostSession.cancel(turn.id)}>
+          <Copy size={14} class="text-obf-link">停止</Copy>
+        </Button>
+      </View>;
+    }
     const mine = message.authorId === "user";
     const linkedTask = message.taskId ? taskById(p.state, message.taskId) : undefined;
     const linkedProposal = () => message.proposalId ? proposalById(p.state, message.proposalId) : undefined;
@@ -523,12 +552,18 @@ export function WorldDialogueLayer(p: {
       </View>;
     }
 
+    if (message.kind === "miniapp" && message.miniAppCard) {
+      return <View class="items-start w-full">
+        <MiniAppMessageCard conversationId={conversation().id} card={message.miniAppCard}/>
+      </View>;
+    }
+
     if (message.kind === "artifact" && message.artifactId) {
       const item = p.state.artifacts.find(a => a.id === message.artifactId && a.conversationId === message.conversationId);
       if (item) return <View class="items-start w-full"><DeliveryPreview state={p.state} item={item} inChat/></View>;
     }
 
-    const editable = !direct() && mine && message.kind === "text";
+    const editable = !message.hostItem && !direct() && mine && message.kind === "text";
     const liveImQuotable = direct() && !mine && message.kind === "text";
     const hasActions = editable || liveImQuotable;
     const isAssistantProse = !direct() && !mine && message.kind === "text";
@@ -689,8 +724,23 @@ export function WorldDialogueLayer(p: {
     </View>;
   }
 
-  function renderAmbientMessage(message: Message) {
+  function renderAmbientMessage(message: ChatRow) {
+    const item = message.hostItem;
+    if (item?.job || item?.digest || item?.update) {
+      return <View class="items-start w-full">
+        <View class="w-full max-w-[348px] rounded-[22px] overflow-hidden" style={glassPillStyle}>
+          <HostCard item={item}/>
+        </View>
+      </View>;
+    }
     const mine = message.authorId === "user";
+    if (message.kind === "miniapp" && message.miniAppCard) {
+      return <View class="items-start w-full">
+        <View class="w-full max-w-[348px] rounded-[22px] overflow-hidden" style={glassPillStyle}>
+          <MiniAppMessageCard conversationId={conversation().id} card={message.miniAppCard}/>
+        </View>
+      </View>;
+    }
     if (message.kind === "artifact" && message.artifactId) {
       const item = p.state.artifacts.find(a => a.id === message.artifactId && a.conversationId === message.conversationId);
       if (item) {
@@ -912,7 +962,7 @@ export function WorldDialogueLayer(p: {
             <View class="rounded-full bg-card/85 border border-border px-4 py-2">
               <Copy size={14} muted>{"和" + conversation().title + "的私聊"}</Copy>
             </View>
-          </View> : !modelConfig().ready ? <View class="my-3 rounded-3xl border border-border bg-card/90 p-5 gap-3">
+          </View> : !ready() ? <View class="my-3 rounded-3xl border border-border bg-card/90 p-5 gap-3">
             <View class="flex-row items-center gap-2">
               <View class="h-8 w-8 rounded-xl bg-accent items-center justify-center">
                 <ControlIcon name="cpu" size={17} tone="accent"/>
@@ -1011,7 +1061,11 @@ export function WorldDialogueLayer(p: {
 
       {!direct() && speechErrorHere() ? <View class="px-3 py-2 rounded-2xl bg-obf-warning/95 flex-row items-center justify-between gap-2">
         <Copy size={12} class="text-obf-warning-ink flex-1">{speechErrorHere()}</Copy>
-        <Button onPress={() => stopVoiceInput()} class="min-h-8 px-1 justify-center">
+        {speechErrorHere()?.includes("权限") ? <Button class="min-h-8 px-1.5 justify-center"
+          onPress={() => void openUrl("app-settings:").catch(() => {})}>
+          <Copy size={12} bold class="text-obf-link">去设置</Copy>
+        </Button> : null}
+        <Button onPress={cancelVoiceInput} class="min-h-8 px-1.5 justify-center">
           <Copy size={12} bold class="text-obf-warning-ink">关闭</Copy>
         </Button>
       </View> : null}
@@ -1101,15 +1155,26 @@ export function WorldDialogueLayer(p: {
           class="h-11 w-11 items-center justify-center rounded-full active:bg-secondary/60">
           <ControlIcon name={attachMenuOpen() ? "close" : "plus"} size={19} tone={attachMenuOpen() ? "link" : "default"}/>
         </Button> : null}
-        trailingAction={!direct() && !isStreamingHere() && isIOS ? <Button testID="chat-voice"
-          accessibilityLabel={listeningHere() ? "停止语音输入" : "语音输入"}
+        onVoice={isIOS && !direct() && !isStreamingHere() ? () => {
+          hapticSelection();
+          Keyboard.dismiss();
+          attachMenuOpen.set(false);
+          attachNotice.set(null);
+          void startVoiceInput(id);
+        } : undefined}
+        voicePreview={listeningHere() ? <VoiceComposer value={voiceDraft()} startedAt={speechState().startedAt}
+          readLevel={speechSource.level}
+          onCancel={() => { hapticSelection(); cancelVoiceInput(); }}
+          onFinish={() => { hapticSelection(); stopVoiceInput(); }}/> : null}
+        trailingAction={!direct() && !isStreamingHere() && !remote() ? <Button testID="chat-attach-extra" accessibilityLabel="更多操作与附件"
+          expanded={attachMenuOpen()}
           onPress={() => {
             hapticSelection();
-            attachMenuOpen.set(false);
-            void toggleVoiceInput(id);
+            attachNotice.set(null);
+            attachMenuOpen.set(!attachMenuOpen());
           }}
-          class={`h-11 w-10 items-center justify-center rounded-full active:bg-secondary/60 ${listeningHere() ? "bg-destructive" : ""}`}>
-          <ControlIcon name={listeningHere() ? "stop" : "mic"} size={listeningHere() ? 14 : 18} tone={listeningHere() ? "inverted" : "muted"}/>
+          class="h-11 w-10 items-center justify-center rounded-full active:bg-secondary/60">
+          <ControlIcon name={attachMenuOpen() ? "close" : "plus"} size={18} tone={attachMenuOpen() ? "link" : "muted"}/>
         </Button> : null}
       />
     </View>;
@@ -1179,7 +1244,7 @@ export function WorldDialogueLayer(p: {
 
           {messages().length > 0 ? <View class="gap-2" style={{ pointerEvents: "box-none" }}>
             {messages().slice(-2).map(msg => renderAmbientMessage(msg))}
-          </View> : (!direct() && modelConfig().ready ? <View class="flex-row flex-wrap gap-1.5">
+          </View> : (!direct() && ready() ? <View class="flex-row flex-wrap gap-1.5">
             {STARTER_PROMPTS.map(starter => <Button
               onPress={() => { hapticSelection(); editDraft(starter.prompt); }}
               class={`min-h-8 rounded-full px-3 flex-row items-center gap-1 active:opacity-75 ${glassPillClass}`}

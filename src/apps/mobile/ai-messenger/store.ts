@@ -1584,6 +1584,7 @@ export async function requestMiniAppEdit(appId: string, instruction: string): Pr
   } finally {
     miniAppEditingIds.set({ ...miniAppEditingIds(), [appId]: false });
   }
+}
 
 function updateWorldState(updater: (current: WorldState) => WorldState): WorldState {
   const next = updater(worldState());

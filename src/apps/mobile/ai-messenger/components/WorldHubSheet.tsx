@@ -9,9 +9,12 @@ import {
   appState,
   authState,
   chatDrafts,
+  chatReady,
   dispatch,
   hapticSelection,
+  miniAppCatalog,
   modelConfig,
+  usesHost,
 } from "../store";
 import { ControlIcon, Copy } from "../ui";
 
@@ -81,7 +84,11 @@ export function WorldHubSheet(p: {
         <View class="gap-0.5">
           <Copy bold size={18}>毕方世界 · 总览</Copy>
           <Copy size={12} muted>
-            {cfg().ready ? `当前智能：${cfg().activeLabel}` : "基础陪伴模式（可随时连接模型）"}
+            {usesHost("primary")
+              ? "已连接远端主机 · 毕方远端对话"
+              : cfg().ready
+                ? `当前智能：${cfg().activeLabel}`
+                : "基础陪伴模式（可随时连接模型）"}
           </Copy>
         </View>
         <Button accessibilityLabel="关闭" onPress={p.onClose}
@@ -240,6 +247,22 @@ export function WorldHubSheet(p: {
               <Copy size={14} bold>{place === "radio" ? "设备电台" : "小应用卡带机"}</Copy>
               <Copy size={11} muted>{place === "radio" ? "电脑连接与会话" : "挑选卡带，切换图案"}</Copy>
             </Button>)}
+            <Button testID="hub-miniapps" onPress={() => pushRoute({ name: "miniapp_list" })} class={tileClass}>
+              <View class="flex-row items-center justify-between">
+                <ControlIcon name="apps" size={16} tone="link"/>
+                <Copy size={11} muted>{miniAppCatalog().length} 个</Copy>
+              </View>
+              <Copy size={14} bold>小应用中心</Copy>
+              <Copy size={11} muted lines={1}>内置与生成式小应用</Copy>
+            </Button>
+            <Button testID="hub-plugins" onPress={() => pushRoute({ name: "settings_plugins" })} class={tileClass}>
+              <View class="flex-row items-center justify-between">
+                <ControlIcon name="server" size={16} tone="link"/>
+                <ControlIcon name="chevron" size={13} tone="muted"/>
+              </View>
+              <Copy size={14} bold>连接器与自动化</Copy>
+              <Copy size={11} muted lines={1}>GitHub · Gmail · 活动</Copy>
+            </Button>
             <Button onPress={() => pushRoute({ name: "settings_memory" })} class={tileClass}>
               <View class="flex-row items-center justify-between">
                 <ControlIcon name="memory" size={16} tone="link"/>
@@ -251,13 +274,13 @@ export function WorldHubSheet(p: {
 
             <Button onPress={() => pushRoute({ name: "settings_model" })} class={tileClass}>
               <View class="flex-row items-center justify-between">
-                <ControlIcon name="cpu" size={16} tone={cfg().ready ? "link" : "warning"}/>
-                <Copy size={11} class={cfg().ready ? "text-obf-link" : "text-obf-warning-ink"}>
-                  {cfg().ready ? "已连接" : "待配置"}
+                <ControlIcon name="cpu" size={16} tone={chatReady("primary") ? "link" : "warning"}/>
+                <Copy size={11} class={chatReady("primary") ? "text-obf-link" : "text-obf-warning-ink"}>
+                  {usesHost("primary") ? "远端" : cfg().ready ? "已连接" : "待配置"}
                 </Copy>
               </View>
               <Copy size={14} bold>模型与智能</Copy>
-              <Copy size={11} muted lines={1}>{cfg().ready ? cfg().activeLabel : "连接 AI 模型"}</Copy>
+              <Copy size={11} muted lines={1}>{cfg().ready ? cfg().activeLabel : usesHost("primary") ? "使用远端主机模型" : "连接 AI 模型"}</Copy>
             </Button>
 
             <Button onPress={() => pushRoute({ name: "settings_account" })} class={tileClass}>
