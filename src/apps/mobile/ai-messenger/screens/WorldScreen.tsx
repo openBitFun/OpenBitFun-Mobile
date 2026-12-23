@@ -191,6 +191,7 @@ export function WorldScreen() {
   }
 
   function targetVisibleRatio(): number {
+    if (isLandscape()) return 0.96;
     if ((!activeSheet() && keyboardFrame().height > 0) || worldDialogueMode() === "veil") return 0.34;
     if (worldDialogueMode() === "ambient") {
       const available = 1 - ambientHeight() / Math.max(1, windowSize().height);
@@ -225,6 +226,10 @@ export function WorldScreen() {
     const ratio = targetVisibleRatio();
     if (!webReady()) return;
     sendToWorld({ type: "set_stage_framing", visibleRatio: ratio });
+  });
+
+  effect(() => {
+    if (isLandscape() && keyboardFrame().height > 0) Keyboard.dismiss();
   });
 
   // Pause 3D render loop only when app is backgrounded
@@ -386,6 +391,9 @@ export function WorldScreen() {
   const activeRoom = () => worldState().activeRoom;
   const isAiOffice = () => (worldState().scenePreset ?? "cozy-cabin") === "ai-office";
   const isIOS = platform.os === "ios";
+  const isLandscape = computed(
+    () => (platform.os === "ios" || platform.os === "android") && windowSize().width > windowSize().height,
+  );
   const glassFallbackClass = isIOS ? "" : "bg-card/85 border border-border/70";
   const glassStyle = isIOS ? { glassEffect: "regular" as const, overflow: "hidden" as const } : undefined;
   const moodDotClass = () => {
@@ -522,7 +530,14 @@ export function WorldScreen() {
 
     {traveling() ? <View testID="world-passage" class="absolute inset-0"/> : null}
     {/* Native iOS 26 Liquid Glass floating top chrome */}
-    <View class="absolute left-0 right-0 px-4" style={{ top: safeArea().top + 8, pointerEvents: "box-none" }}>
+    <View
+      class="absolute left-0 right-0"
+      style={{
+        top: Math.max(12, safeArea().top + 8),
+        paddingLeft: Math.max(16, safeArea().left + 8),
+        paddingRight: Math.max(16, safeArea().right + 8),
+        pointerEvents: "box-none",
+      }}>
       <View class="flex-row items-center justify-between gap-2" style={{ pointerEvents: "box-none" }}>
         {isAiOffice() ? (
           <Button
@@ -605,27 +620,29 @@ export function WorldScreen() {
       </View>
     </View>
 
-    {/* World-native floating dialogue & frosted veil overlay */}
-    <WorldDialogueLayer
-      clock={attentionClock()}
-      state={state()}
-      mode={worldDialogueMode()}
-      sheetOpen={!!activeSheet()}
-      onAmbientHeight={height => ambientHeight.set(height)}
-      onModeChange={(next: WorldDialogueMode) => setWorldDialogueMode(next)}
-      onModelMissingPrompt={() => {
-        triggerPet("我现在还是基础陪伴模式，去工作室工作台连上模型就能自由聊天啦～");
-      }}
-      onOpenStudioModel={() => {
-        handleRoomSelect("studio");
-        activeSheet.set("workbench");
-      }}
-      onOpenHub={() => {
-        Keyboard.dismiss();
-        hapticSelection();
-        hubOpen.set(true);
-      }}
-    />
+    {/* World-native floating dialogue & frosted veil overlay (hidden in mobile landscape) */}
+    {!isLandscape() ? (
+      <WorldDialogueLayer
+        clock={attentionClock()}
+        state={state()}
+        mode={worldDialogueMode()}
+        sheetOpen={!!activeSheet()}
+        onAmbientHeight={height => ambientHeight.set(height)}
+        onModeChange={(next: WorldDialogueMode) => setWorldDialogueMode(next)}
+        onModelMissingPrompt={() => {
+          triggerPet("我现在还是基础陪伴模式，去工作室工作台连上模型就能自由聊天啦～");
+        }}
+        onOpenStudioModel={() => {
+          handleRoomSelect("studio");
+          activeSheet.set("workbench");
+        }}
+        onOpenHub={() => {
+          Keyboard.dismiss();
+          hapticSelection();
+          hubOpen.set(true);
+        }}
+      />
+    ) : null}
 
     {/* Direct room-entity sheets */}
     <WorldInteractSheet
