@@ -1,22 +1,14 @@
 import * as THREE from "three";
-import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
+import type { BifangFinish } from "../../domain/appearance.ts";
+import type { BifangMood } from "../../domain/world.ts";
 import type { WorldAgentActivity, WorldAgentCharacter, WorldAgentEncounter, WorldAgentNpc } from "../../domain/worldAgents.ts";
-import { loadGlb } from "../engine/glbLoader.ts";
+import { createBifangRig } from "../bifang.ts";
+import { CELEBRATE_DURATION, PET_DURATION, sampleGesture } from "../motion.ts";
 import { AGENT_SLOTS, resolveMovement, sampleWalkY, steerToward } from "../engine/NavWorld.ts";
+import { attachBifangSkin, getBifangSkinSpec, type BifangSkinInstance } from "./BifangSkins.ts";
 import { SubagentFairy } from "./SubagentFairy.ts";
-import critterDeepseekUrl from "../assets/critter_deepseek.glb";
-import critterGptUrl from "../assets/critter_gpt.glb";
-import critterClaudeUrl from "../assets/critter_claude.glb";
-import critterGeminiUrl from "../assets/critter_gemini.glb";
-import critterGenericUrl from "../assets/critter_generic.glb";
 
-const CRITTER_URLS: Record<WorldAgentCharacter, string> = {
-  deepseek: critterDeepseekUrl,
-  gpt: critterGptUrl,
-  claude: critterClaudeUrl,
-  gemini: critterGeminiUrl,
-  generic: critterGenericUrl,
-};
+const COMPANION_SCALE = 1.0;
 
 const ACTIVITY_COLOR: Record<WorldAgentActivity, number> = {
   idle: 0x79d2b0,
@@ -25,47 +17,36 @@ const ACTIVITY_COLOR: Record<WorldAgentActivity, number> = {
   working: 0x3b82f6,
   awaiting_approval: 0xf59e0b,
   delegating: 0xa78bfa,
-  celebrating: 0x22c55e,
+  celebrating: 0x22c58e,
   failed: 0xef4444,
   sleeping: 0x94a3b8,
   offline: 0x64748b,
 };
 
-function animForActivity(activity: WorldAgentActivity): string {
+function moodForActivity(activity: WorldAgentActivity): BifangMood {
   switch (activity) {
     case "working":
-      return "Work";
+      return "running";
     case "awaiting_approval":
-    case "delegating":
-    case "talking":
-      return "Wave";
-    case "celebrating":
-      return "Celebrate";
-    case "sleeping":
-      return "Sleep";
     case "failed":
-      return "Fail";
-    case "walking":
-      return "Walk";
+      return "awaiting";
+    case "celebrating":
+      return "done";
+    case "sleeping":
+    case "offline":
+      return "sleeping";
     default:
-      return "Idle";
+      return "idle";
   }
-}
-
-interface CritterTemplate {
-  scene: THREE.Group;
-  animations: THREE.AnimationClip[];
 }
 
 interface AgentRecord {
   npc: WorldAgentNpc;
+  character: WorldAgentCharacter;
   root: THREE.Group;
-  mixer: THREE.AnimationMixer;
-  actions: Map<string, THREE.AnimationAction>;
-  currentAnim: string;
-  eyePivot: THREE.Object3D | null;
-  blinkTimer: number;
-  blinkAge: number;
+  bodyRoot: THREE.Group;
+  rig: ReturnType<typeof createBifangRig>;
+  skin: BifangSkinInstance;
   hitMesh: THREE.Mesh;
   statusHalo: THREE.Mesh;
   beaconOrb: THREE.Mesh;
@@ -74,7 +55,14 @@ interface AgentRecord {
   facingYaw: number;
   deskIndex?: number;
   yaw: number;
+  velX: number;
+  velZ: number;
   speed: number;
+  hopTimer: number;
+  celebrateTimer: number;
+  celebrateCooldown: number;
+  drowsiness: number;
+  phase: number;
 }
 
 export interface AgentLabelProjection {
@@ -88,35 +76,36 @@ export interface AgentLabelProjection {
   visible: boolean;
 }
 
+export interface AgentPoolUpdateParams {
+  dt: number;
+  nowSec: number;
+  camera: THREE.PerspectiveCamera;
+  bifangPos: THREE.Vector3;
+  sun: THREE.DirectionalLight;
+  hemi: THREE.HemisphereLight;
+  lampPos: THREE.Vector3;
+  lampColor: THREE.Color;
+  lampIntensity: number;
+  rimColor: THREE.Color;
+  focusedAgentId?: string | null;
+}
+
 export class AgentActorPool {
   readonly group = new THREE.Group();
   readonly ready: Promise<void>;
-  private readonly templates = new Map<WorldAgentCharacter, CritterTemplate>();
   private readonly records = new Map<string, AgentRecord>();
   private readonly fairies = new Map<string, { fairy: SubagentFairy; npc: WorldAgentNpc }>();
   private readonly encounterLines = new Map<string, THREE.Line>();
+  private readonly glowTex: THREE.CanvasTexture;
   private readonly contactTex: THREE.CanvasTexture;
-  private pendingAgents: WorldAgentNpc[] = [];
-  private pendingEncounters: WorldAgentEncounter[] = [];
+  private currentFinish: BifangFinish = "plush";
   private hasInitialSync = false;
 
-  constructor(contactTex: THREE.CanvasTexture) {
+  constructor(glowTex: THREE.CanvasTexture, contactTex: THREE.CanvasTexture) {
+    this.glowTex = glowTex;
     this.contactTex = contactTex;
     this.group.name = "agent-actor-pool";
-    const entries = Object.entries(CRITTER_URLS) as Array<[WorldAgentCharacter, string]>;
-    this.ready = Promise.all(
-      entries.map(([key, url]) =>
-        loadGlb(url)
-          .then(gltf => {
-            this.templates.set(key, { scene: gltf.scene, animations: gltf.animations });
-          })
-          .catch(err => {
-            console.error(`[AgentActorPool] Failed to load critter_${key}.glb:`, err);
-          }),
-      ),
-    ).then(() => {
-      this.sync(this.pendingAgents, this.pendingEncounters);
-    });
+    this.ready = Promise.resolve();
   }
 
   private resolveCharacter(npc: WorldAgentNpc): WorldAgentCharacter {
@@ -129,54 +118,36 @@ export class AgentActorPool {
     return "generic";
   }
 
-  private spawnAgent(npc: WorldAgentNpc): AgentRecord | null {
-    const charKey = this.resolveCharacter(npc);
-    const tpl = this.templates.get(charKey) ?? this.templates.get("generic");
-    if (!tpl) return null;
+  private spawnAgent(npc: WorldAgentNpc): AgentRecord {
+    const character = this.resolveCharacter(npc);
+    const spec = getBifangSkinSpec(character);
 
     const root = new THREE.Group();
-    const model = SkeletonUtils.clone(tpl.scene) as THREE.Group;
-    model.scale.setScalar(1.0);
-
-    model.traverse(obj => {
-      if (!(obj as THREE.Mesh).isMesh) return;
-      const mesh = obj as THREE.Mesh;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-
-      const hasVColor = Boolean(mesh.geometry.attributes.color);
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      const cloned = mats.map(raw => {
-        const std = (raw as THREE.MeshStandardMaterial).clone();
-        const noVColor = std.name === "M_EyeShine" || std.name === "M_Glow" || std.name === "M_EyeIris" || std.name === "M_EyeIrisR";
-        if (hasVColor && !noVColor) {
-          std.vertexColors = true;
-        }
-        if (std.name === "M_Glow" || std.name === "M_StarViolet") {
-          std.emissive.copy(std.color);
-          std.emissiveIntensity = 1.25;
-        } else if (std.name === "M_EyeIris" || std.name === "M_EyeIrisR") {
-          std.emissive.copy(std.color);
-          std.emissiveIntensity = 0.28;
-        } else if (std.name === "M_EyeShine") {
-          std.emissive.setHex(0xffffff);
-          std.emissiveIntensity = 0.85;
-        }
-        std.needsUpdate = true;
-        return std;
-      });
-      mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
+    const bodyRoot = new THREE.Group();
+    const rig = createBifangRig({
+      glowTex: this.glowTex,
+      initialColor: spec.coatHex,
+      companion: true,
     });
-    root.add(model);
+    const skin = attachBifangSkin(character, rig);
 
-    // Dedicated vertical EyePivot bone for smooth drift-free blinking
-    const eyePivot = model.getObjectByName("EyePivot") ?? null;
+    bodyRoot.add(rig.visual);
+    bodyRoot.position.y = COMPANION_SCALE * 0.31;
+    root.add(bodyRoot);
+
+    rig.applyAppearance({
+      colorHex: spec.coatHex,
+      bottomColorHex: spec.coatBottomHex,
+      finish: this.currentFinish,
+      mood: moodForActivity(npc.activity),
+      idleOrbOverride: spec.idleOrb,
+    });
 
     // Status ground halo ring
     const col = ACTIVITY_COLOR[npc.activity] ?? ACTIVITY_COLOR.idle;
     const statusHalo = new THREE.Mesh(
-      new THREE.TorusGeometry(0.42, 0.024, 6, 28),
-      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.78, depthWrite: false }),
+      new THREE.TorusGeometry(0.44, 0.022, 6, 28),
+      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.72, depthWrite: false }),
     );
     statusHalo.rotation.x = -Math.PI / 2;
     statusHalo.position.y = 0.04;
@@ -184,55 +155,43 @@ export class AgentActorPool {
 
     // Overhead status diamond orb (visible for awaiting / failed / delegating)
     const beaconOrb = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.095, 0),
+      new THREE.OctahedronGeometry(0.09, 0),
       new THREE.MeshBasicMaterial({ color: col }),
     );
-    beaconOrb.position.y = 1.15;
+    beaconOrb.position.y = 1.22;
     root.add(beaconOrb);
 
     // Contact shadow
     const shadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.92, 0.92),
-      new THREE.MeshBasicMaterial({ map: this.contactTex, transparent: true, opacity: 0.65, depthWrite: false }),
+      new THREE.PlaneGeometry(0.95, 0.95),
+      new THREE.MeshBasicMaterial({ map: this.contactTex, transparent: true, opacity: 0.68, depthWrite: false }),
     );
     shadow.rotation.x = -Math.PI / 2;
     shadow.position.y = 0.02;
     root.add(shadow);
 
-    // Generous tap hit cylinder matching compact critter silhouette
+    // Generous tap hit cylinder matching companion Bifang silhouette
     const hitMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.42, 0.42, 1.05, 10),
+      new THREE.CylinderGeometry(0.44, 0.44, 1.15, 10),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
     );
-    hitMesh.position.y = 0.52;
+    hitMesh.position.y = 0.56;
     hitMesh.userData.agentId = npc.id;
     root.add(hitMesh);
 
-    const mixer = new THREE.AnimationMixer(model);
-    const actions = new Map<string, THREE.AnimationAction>();
-    for (const clip of tpl.animations) {
-      actions.set(clip.name, mixer.clipAction(clip));
-    }
-
-    const startClip = animForActivity(npc.activity);
-    const act = actions.get(startClip) ?? actions.get("Idle");
-    if (act) act.play();
-
-    const spawnX = 0.0 + (this.records.size % 3 - 1) * 0.6;
-    const spawnZ = 2.4 + (this.records.size % 2) * 0.4;
+    const idx = this.records.size;
+    const spawnX = (idx % 3 - 1) * 0.6;
+    const spawnZ = 2.4 + (idx % 2) * 0.4;
     root.position.set(spawnX, sampleWalkY(spawnX, spawnZ), spawnZ);
 
-    const blinkPhase = 2.8 + ((this.records.size * 1.37) % 2.4);
     this.group.add(root);
     return {
       npc,
+      character,
       root,
-      mixer,
-      actions,
-      currentAnim: startClip,
-      eyePivot,
-      blinkTimer: blinkPhase,
-      blinkAge: -1,
+      bodyRoot,
+      rig,
+      skin,
       hitMesh,
       statusHalo,
       beaconOrb,
@@ -240,24 +199,30 @@ export class AgentActorPool {
       targetPos: root.position.clone(),
       facingYaw: 0,
       yaw: 0,
+      velX: 0,
+      velZ: 0,
       speed: 0,
+      hopTimer: 0,
+      celebrateTimer: npc.activity === "celebrating" ? CELEBRATE_DURATION : 0,
+      celebrateCooldown: 2.2 + (idx % 4) * 0.4,
+      drowsiness: npc.activity === "sleeping" || npc.activity === "offline" ? 1 : 0,
+      phase: idx * 1.37,
     };
   }
 
-  private switchAnim(rec: AgentRecord, nextName: string): void {
-    if (rec.currentAnim === nextName) return;
-    const next = rec.actions.get(nextName) ?? rec.actions.get("Idle");
-    const prev = rec.actions.get(rec.currentAnim);
-    if (!next) return;
-    next.reset().setEffectiveWeight(1).fadeIn(0.24).play();
-    if (prev) prev.fadeOut(0.24);
-    rec.currentAnim = nextName;
+  triggerPet(agentId: string): void {
+    const rec = this.records.get(agentId);
+    if (!rec) return;
+    rec.hopTimer = PET_DURATION;
+    rec.drowsiness = 0;
   }
 
-  sync(agents: readonly WorldAgentNpc[], encounters: readonly WorldAgentEncounter[]): void {
-    this.pendingAgents = [...agents];
-    this.pendingEncounters = [...encounters];
-    if (this.templates.size === 0) return;
+  sync(
+    agents: readonly WorldAgentNpc[],
+    encounters: readonly WorldAgentEncounter[],
+    finish?: BifangFinish,
+  ): void {
+    if (finish) this.currentFinish = finish;
 
     const groundNpcs = agents.filter(a => !a.isSubagent && a.id !== "bifang" && a.avatar !== "bifang");
     const subNpcs = agents.filter(a => a.isSubagent);
@@ -265,7 +230,6 @@ export class AgentActorPool {
     const activeIds = new Set(groundNpcs.map(a => a.id));
     for (const [id, rec] of this.records) {
       if (!activeIds.has(id)) {
-        rec.mixer.stopAllAction();
         this.group.remove(rec.root);
         this.records.delete(id);
       }
@@ -281,14 +245,26 @@ export class AgentActorPool {
     for (const npc of groundNpcs) {
       let rec = this.records.get(npc.id);
       const isNew = !rec;
+      const prevActivity = rec?.npc.activity;
       if (!rec) {
-        const spawned = this.spawnAgent(npc);
-        if (!spawned) continue;
-        rec = spawned;
+        rec = this.spawnAgent(npc);
         this.records.set(npc.id, rec);
       }
       rec.npc = npc;
       rec.deskIndex = undefined;
+
+      if (npc.activity === "celebrating" && prevActivity !== "celebrating") {
+        rec.celebrateTimer = CELEBRATE_DURATION;
+        rec.celebrateCooldown = 3.2;
+      }
+
+      rec.rig.applyAppearance({
+        colorHex: rec.skin.spec.coatHex,
+        bottomColorHex: rec.skin.spec.coatBottomHex,
+        finish: this.currentFinish,
+        mood: moodForActivity(npc.activity),
+        idleOrbOverride: rec.skin.spec.idleOrb,
+      });
 
       const col = ACTIVITY_COLOR[npc.activity] ?? ACTIVITY_COLOR.idle;
       (rec.statusHalo.material as THREE.MeshBasicMaterial).color.setHex(col);
@@ -417,73 +393,134 @@ export class AgentActorPool {
 
   hasMovingActors(): boolean {
     for (const rec of this.records.values()) {
-      if (rec.speed > 0.05) return true;
+      if (rec.speed > 0.05 || rec.hopTimer > 0 || rec.celebrateTimer > 0) return true;
     }
     return this.records.size > 0 || this.fairies.size > 0;
   }
 
-  update(dt: number, nowSec: number, bifangPos: THREE.Vector3): void {
+  update(params: AgentPoolUpdateParams): void {
+    const { dt, nowSec, camera, bifangPos, sun, hemi, lampPos, lampColor, lampIntensity, rimColor, focusedAgentId } = params;
+
     for (const rec of this.records.values()) {
+      if (rec.hopTimer > 0) rec.hopTimer = Math.max(0, rec.hopTimer - dt);
+      if (rec.celebrateTimer > 0) rec.celebrateTimer = Math.max(0, rec.celebrateTimer - dt);
+
+      if (rec.npc.activity === "celebrating" && rec.celebrateTimer <= 0) {
+        rec.celebrateCooldown -= dt;
+        if (rec.celebrateCooldown <= 0) {
+          rec.celebrateTimer = CELEBRATE_DURATION;
+          rec.celebrateCooldown = 3.2 + Math.random() * 1.4;
+        }
+      }
+
       const steer = steerToward(rec.root.position.x, rec.root.position.z, rec.targetPos.x, rec.targetPos.z, 0.36);
+      let desiredVx = 0;
+      let desiredVz = 0;
+      let walking = false;
+
       if (steer.dist > 0.16) {
         const moveSpd = Math.min(2.35, Math.max(0.9, steer.dist * 2.1));
+        desiredVx = steer.dx * moveSpd;
+        desiredVz = steer.dz * moveSpd;
         const next = resolveMovement(
           rec.root.position.x,
           rec.root.position.z,
-          steer.dx * moveSpd * dt,
-          steer.dz * moveSpd * dt,
+          desiredVx * dt,
+          desiredVz * dt,
           0.36,
         );
         rec.root.position.x = next.x;
         rec.root.position.z = next.z;
-        rec.speed = moveSpd;
+        walking = true;
         const targetYaw = Math.atan2(steer.dx, steer.dz);
         const diff = targetYaw - rec.yaw;
         rec.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 8);
-        this.switchAnim(rec, "Walk");
       } else {
-        rec.speed = 0;
+        const isFocused = focusedAgentId === rec.npc.id;
         const distToBifang = Math.hypot(bifangPos.x - rec.root.position.x, bifangPos.z - rec.root.position.z);
         const canLookAtBifang =
+          !isFocused &&
           distToBifang < 2.8 &&
           rec.npc.activity !== "working" &&
-          rec.npc.activity !== "sleeping";
-        const desiredYaw = canLookAtBifang
-          ? Math.atan2(bifangPos.x - rec.root.position.x, bifangPos.z - rec.root.position.z)
-          : rec.facingYaw;
+          rec.npc.activity !== "sleeping" &&
+          rec.npc.activity !== "offline";
+        const desiredYaw = isFocused
+          ? Math.atan2(camera.position.x - rec.root.position.x, camera.position.z - rec.root.position.z)
+          : canLookAtBifang
+            ? Math.atan2(bifangPos.x - rec.root.position.x, bifangPos.z - rec.root.position.z)
+            : rec.facingYaw;
         const diff = desiredYaw - rec.yaw;
         rec.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 6);
-        this.switchAnim(rec, animForActivity(rec.npc.activity));
       }
-      rec.root.position.y = sampleWalkY(rec.root.position.x, rec.root.position.z);
+
+      rec.velX = THREE.MathUtils.damp(rec.velX, desiredVx, 9, dt);
+      rec.velZ = THREE.MathUtils.damp(rec.velZ, desiredVz, 9, dt);
+      rec.speed = Math.hypot(rec.velX, rec.velZ);
+
+      const groundY = sampleWalkY(rec.root.position.x, rec.root.position.z);
+      rec.root.position.y = groundY;
       rec.root.rotation.y = rec.yaw;
 
-      // Update animation mixer first, then apply clean EyePivot blink scaling
-      rec.mixer.update(dt);
-      if (rec.eyePivot) {
-        let blinkFactor = 1.0;
-        if (rec.npc.activity === "sleeping") {
-          blinkFactor = 0.14;
-        } else if (rec.npc.activity !== "working") {
-          if (rec.blinkAge >= 0) {
-            rec.blinkAge += dt;
-            if (rec.blinkAge >= 0.13) {
-              rec.blinkAge = -1;
-              rec.blinkTimer = 3.0 + Math.random() * 2.5;
-            } else {
-              const p = rec.blinkAge / 0.13;
-              blinkFactor = 0.14 + 0.86 * Math.abs(p * 2 - 1);
-            }
-          } else {
-            rec.blinkTimer -= dt;
-            if (rec.blinkTimer <= 0) rec.blinkAge = 0;
-          }
-        }
-        rec.eyePivot.scale.y = blinkFactor;
-      }
+      const sleepy =
+        (rec.npc.activity === "sleeping" || rec.npc.activity === "offline") &&
+        !walking &&
+        rec.hopTimer <= 0 &&
+        rec.celebrateTimer <= 0;
+      rec.drowsiness = THREE.MathUtils.damp(rec.drowsiness, sleepy ? 1 : 0, sleepy ? 4 : 9, dt);
+
+      const gesture = sampleGesture(rec.hopTimer, rec.celebrateTimer);
+      const t = nowSec + rec.phase;
+      const walkHop = walking ? Math.abs(Math.sin(t * 10.2)) * Math.min(0.11, rec.speed * 0.04) : 0;
+      const bob = Math.sin(t * 2.4) * (sleepy ? 0.007 : 0.025);
+      const hoverHeight = COMPANION_SCALE * (0.31 - 0.05 * rec.drowsiness);
+      rec.bodyRoot.position.y = hoverHeight + bob + walkHop + gesture.lift;
+
+      rec.rig.visual.rotation.x = THREE.MathUtils.damp(
+        rec.rig.visual.rotation.x,
+        (walking ? 0.13 : 0) + gesture.squash * 0.14,
+        10,
+        dt,
+      );
+      rec.rig.visual.rotation.z = THREE.MathUtils.damp(
+        rec.rig.visual.rotation.z,
+        (walking ? Math.sin(t * 10.2) * 0.065 : Math.sin(t * 1.7) * 0.03) + gesture.tilt,
+        11,
+        dt,
+      );
+
+      const speaking = rec.npc.activity === "talking" || rec.npc.activity === "delegating";
+      const mood = moodForActivity(rec.npc.activity);
+      const close = focusedAgentId === rec.npc.id;
+
+      rec.skin.update(nowSec + rec.phase, dt, rec.speed);
+      rec.rig.updateAnimation({
+        dt,
+        nowSec: t,
+        camera,
+        worldVelX: rec.velX,
+        worldVelZ: rec.velZ,
+        gesture,
+        mood,
+        sun,
+        hemi,
+        lampPos,
+        lampColor,
+        lampIntensity,
+        rimColor,
+        touch: null,
+        close,
+        scale: COMPANION_SCALE,
+        speaking,
+        drowsiness: rec.drowsiness,
+      });
+
+      const heightAbove = Math.max(0, rec.bodyRoot.position.y - hoverHeight);
+      const s = COMPANION_SCALE * (0.86 - Math.min(0.28, heightAbove * 0.42));
+      rec.shadow.scale.setScalar(s);
+      (rec.shadow.material as THREE.MeshBasicMaterial).opacity = Math.max(0.26, 0.72 - heightAbove * 0.45);
 
       if (rec.beaconOrb.visible) {
-        rec.beaconOrb.position.y = 1.15 + Math.sin(nowSec * 3.6) * 0.08;
+        rec.beaconOrb.position.y = 1.22 + Math.sin(nowSec * 3.6 + rec.phase) * 0.07;
         rec.beaconOrb.rotation.y = nowSec * 2.4;
       }
     }
@@ -525,7 +562,7 @@ export class AgentActorPool {
         name: rec.npc.name,
         status: rec.npc.statusLabel,
         activity: rec.npc.activity,
-        character: this.resolveCharacter(rec.npc),
+        character: rec.character,
         screenX: (worldPt.x * 0.5 + 0.5) * width,
         screenY: (-worldPt.y * 0.5 + 0.5) * height,
         visible,

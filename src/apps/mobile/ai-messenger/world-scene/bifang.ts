@@ -35,7 +35,10 @@ function createBeakMesh(mat: THREE.Material): THREE.Mesh {
   return mesh;
 }
 
-function createSoftBlushTexture(): THREE.CanvasTexture {
+let sharedBlushTex: THREE.CanvasTexture | null = null;
+
+function getSoftBlushTexture(): THREE.CanvasTexture {
+  if (sharedBlushTex) return sharedBlushTex;
   const canvas = document.createElement("canvas");
   canvas.width = 128;
   canvas.height = 128;
@@ -49,10 +52,11 @@ function createSoftBlushTexture(): THREE.CanvasTexture {
   ctx.fillRect(0, 0, 128, 128);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  sharedBlushTex = tex;
   return tex;
 }
 
-export function createBifangRig(opts: { glowTex: THREE.CanvasTexture; initialColor: string }) {
+export function createBifangRig(opts: { glowTex: THREE.CanvasTexture; initialColor: string; companion?: boolean }) {
   const visual = new THREE.Group();
   visual.rotation.order = "YXZ";
 
@@ -69,11 +73,18 @@ export function createBifangRig(opts: { glowTex: THREE.CanvasTexture; initialCol
     sheenRoughness: 0.6,
     sheenColor: new THREE.Color(0xffffff),
   });
-  const smoothBody = new THREE.Mesh(new RoundedBoxGeometry(0.5, 0.47, 0.5, 10, 0.145), smoothMat);
+  const smoothBody = new THREE.Mesh(new RoundedBoxGeometry(0.52, 0.49, 0.51, 12, 0.21), smoothMat);
   smoothBody.castShadow = true;
   smoothBody.receiveShadow = true;
 
-  const plush = createPlush(initialCol);
+  const plush = opts.companion
+    ? createPlush(initialCol, {
+        normalStrands: 5600,
+        closeStrands: 14000,
+        normalWidth: 0.0165,
+        closeWidth: 0.0102,
+      })
+    : createPlush(initialCol);
   const plushGroup = plush.group;
 
   // 3. Sculpted Facial Features (Porcelain Eyes + Shadow Backing + Rounded Beak + Soft Blush)
@@ -127,7 +138,7 @@ export function createBifangRig(opts: { glowTex: THREE.CanvasTexture; initialCol
   const beak = createBeakMesh(beakMat);
   beak.position.set(0, -0.012, 0.01);
 
-  const blushTex = createSoftBlushTexture();
+  const blushTex = getSoftBlushTexture();
   const blushMat = new THREE.MeshBasicMaterial({
     map: blushTex,
     transparent: true,
@@ -223,10 +234,15 @@ export function createBifangRig(opts: { glowTex: THREE.CanvasTexture; initialCol
   awaitingHalo.rotation.x = Math.PI / 2;
   awaitingHalo.visible = false;
 
-  orbGroup.add(moodOrb, orbHaloShell, orbGlow, runningArcGroup, awaitingHalo);
-  antennaPivot.add(collarBase, collarRing, stem, orbGroup);
+  const accessoryRoot = new THREE.Group();
+  const orbRoot = new THREE.Group();
+  const faceRoot = new THREE.Group();
 
-  visual.add(smoothBody, plushGroup, faceGroup, antennaPivot);
+  orbGroup.add(moodOrb, orbHaloShell, orbGlow, runningArcGroup, awaitingHalo, orbRoot);
+  antennaPivot.add(collarBase, collarRing, stem, orbGroup);
+  faceGroup.add(faceRoot);
+
+  visual.add(smoothBody, plushGroup, faceGroup, antennaPivot, accessoryRoot);
 
   const hitMesh = new THREE.Mesh(
     new THREE.SphereGeometry(0.365, 16, 12),
@@ -240,27 +256,42 @@ export function createBifangRig(opts: { glowTex: THREE.CanvasTexture; initialCol
   let prevVelX = 0;
   let prevVelZ = 0;
 
-  function applyAppearance(input: { colorHex: string; finish: BifangFinish; mood: BifangMood }) {
+  function applyAppearance(input: {
+    colorHex: string;
+    bottomColorHex?: string;
+    finish: BifangFinish;
+    mood: BifangMood;
+    idleOrbOverride?: { base: string; emissive: string; emissiveIntensity?: number };
+  }) {
     const col = new THREE.Color(input.colorHex);
+    const bottomCol = input.bottomColorHex ? new THREE.Color(input.bottomColorHex) : undefined;
     smoothMat.color.copy(col);
-    plush.setColor(col);
+    plush.setColor(col, bottomCol);
     const isPlush = input.finish === "plush";
     plushGroup.visible = isPlush;
     smoothBody.visible = !isPlush;
     collarBase.visible = !isPlush;
     collarRing.visible = !isPlush;
-    faceGroup.position.z = isPlush ? 0.267 : 0.252;
+    faceGroup.position.z = isPlush ? 0.275 : 0.258;
     leftBlush.position.z = isPlush ? 0.005 : 0.002;
     rightBlush.position.z = isPlush ? 0.005 : 0.002;
-    antennaPivot.position.y = isPlush ? 0.244 : 0.236;
+    antennaPivot.position.y = isPlush ? 0.254 : 0.245;
 
-    const orbSpec = MOOD_ORB_COLORS[input.mood] ?? MOOD_ORB_COLORS.idle;
+    const baseSpec = MOOD_ORB_COLORS[input.mood] ?? MOOD_ORB_COLORS.idle;
+    const orbSpec =
+      input.mood === "idle" && input.idleOrbOverride
+        ? {
+            base: input.idleOrbOverride.base,
+            emissive: input.idleOrbOverride.emissive,
+            emissiveIntensity: input.idleOrbOverride.emissiveIntensity ?? baseSpec.emissiveIntensity,
+          }
+        : baseSpec;
     orbMat.color.set(orbSpec.base);
     orbMat.emissive.set(orbSpec.emissive);
     orbMat.emissiveIntensity = orbSpec.emissiveIntensity;
     (orbGlow.material as THREE.SpriteMaterial).color.set(orbSpec.emissive);
     (orbGlow.material as THREE.SpriteMaterial).opacity =
-      input.mood === "sleeping" ? 0.08 : input.mood === "idle" ? 0.26 : 0.45;
+      input.mood === "sleeping" ? 0.08 : input.mood === "idle" ? 0.28 : 0.45;
     runningArcGroup.visible = input.mood === "running";
     awaitingHalo.visible = input.mood === "awaiting";
   }
@@ -389,5 +420,15 @@ export function createBifangRig(opts: { glowTex: THREE.CanvasTexture; initialCol
     rightBlush.scale.copy(leftBlush.scale);
   }
 
-  return { visual, hitMesh, moodOrb, applyAppearance, updateAnimation };
+  return {
+    visual,
+    hitMesh,
+    moodOrb,
+    accessoryRoot,
+    orbRoot,
+    faceRoot,
+    antennaPivot,
+    applyAppearance,
+    updateAnimation,
+  };
 }

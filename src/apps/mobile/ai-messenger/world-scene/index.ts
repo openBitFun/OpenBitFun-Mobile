@@ -95,7 +95,7 @@ function boot(): void {
   const props = new InteractiveProps(glowTex, fol.map, fol.bumpMap);
 
   const bifang = new BifangActor(glowTex, contactTex);
-  const agents = new AgentActorPool(contactTex);
+  const agents = new AgentActorPool(glowTex, contactTex);
   const markers = new FloatingMarkers(bubbleEl);
   const bridge = new AppBridge();
 
@@ -111,7 +111,7 @@ function boot(): void {
     terrain.applyTheme(next.environment.scenePreset, next.environment.roomTheme, next.environment.timeOfDay);
     terrain.setWaterPalette(mood.waterColor, mood.waterFoam, atmosphere.getSunDirection(), mood.skyBot);
     bifang.applySnapshot(next);
-    agents.sync(next.agents, next.encounters);
+    agents.sync(next.agents, next.encounters, next.bifang.finish);
     props.applySnapshot(next, agents.getOccupiedDesks());
   }
 
@@ -144,6 +144,7 @@ function boot(): void {
   }
 
   function handleAgentTap(agentId: string): void {
+    agents.triggerPet(agentId);
     const npc = agents.getAgentNpc(agentId);
     const pos = agents.getAgentWorldPosition(agentId);
     if (pos) {
@@ -272,7 +273,19 @@ function boot(): void {
       nearbyAgentPos: agents.findNearestAgent(bifangPos.x, bifangPos.z, 2.6),
     });
 
-    agents.update(dt, nowSec, bifangPos);
+    agents.update({
+      dt,
+      nowSec,
+      camera: engine.camera,
+      bifangPos,
+      sun: atmosphere.sunLight,
+      hemi: atmosphere.hemiLight,
+      lampPos: atmosphere.localLampPos,
+      lampColor: atmosphere.localLampColor,
+      lampIntensity: atmosphere.lampIntensity,
+      rimColor: atmosphere.rimColor,
+      focusedAgentId,
+    });
     props.applySnapshot(snapshot, agents.getOccupiedDesks());
     props.update(nowSec, snapshot.workstation.radio !== "quiet", atmosphere.haloOpacity);
 
