@@ -1,0 +1,21 @@
+[package]
+name = "bifang-review"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+obf-agent-providers = { git = "https://github.com/OpenBitFun-AI/OpenBitFun-SDK", rev = "1929d6a089a18044793c55a4f224f212c871d3da" }
+obf-agent-runtime = { git = "https://github.com/OpenBitFun-AI/OpenBitFun-SDK", rev = "1929d6a089a18044793c55a4f224f212c871d3da" }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "time"] }
+url = "2"
+
+[profile.release]
+opt-level = 1
+strip = true

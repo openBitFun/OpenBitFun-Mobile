@@ -15,7 +15,7 @@ test("nested progress, repeatable reading and a single proposal survive navigati
   for (let n = 0; n < 2; n++) {
     await tap("id:card-trip-read");
     await app.waitFor("id:delivery-body");
-    await tap("label:返回");
+    await app.back();
     await app.waitFor("text:2/2 已核对");
   }
   await tap("id:card-trip-plan");

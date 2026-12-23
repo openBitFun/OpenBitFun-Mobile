@@ -19,7 +19,7 @@ test("Welcome offers managed login, direct BYO setup, and a local workspace path
   await app.waitFor("id:model-base-url");
   await app.waitFor("id:model-name");
   await app.screenshot(".nsh/review/01-welcome-byo-advanced.png");
-  await app.press("label:返回");
+  await app.back();
   await app.waitFor("id:welcome-sign-in");
 
   await app.press("id:welcome-configure-byo");
@@ -32,14 +32,14 @@ test("Welcome offers managed login, direct BYO setup, and a local workspace path
   expect(app.shows("id:model-managed-name")).toBe(false);
   expect(app.shows("id:model-managed-token")).toBe(false);
   await app.screenshot(".nsh/review/01-welcome-managed-setup.png");
-  await app.press("label:返回");
+  await app.back();
   await app.waitFor("id:welcome-sign-in");
 
   await app.press("id:welcome-skip-login");
   await app.waitFor("id:empty-configure-model");
   await app.press("id:empty-configure-model");
   await app.waitFor("id:model-api-key");
-  await app.press("label:返回");
+  await app.back();
   await app.waitFor("id:chat-message-input");
   expect(app.shows("id:welcome-sign-in")).toBe(false);
 }, 90_000);

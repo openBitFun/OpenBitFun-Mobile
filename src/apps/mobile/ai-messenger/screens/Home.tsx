@@ -1,22 +1,24 @@
+import { hostPresence } from "../domain/personal";
+import { hostSession } from "../runtime/host";
 import { TopicsScreen } from "./Topics";
 import { computed, createAnimatedValue, effect, Keyboard, keyboardFrame, platform, reduceMotion, safeArea, signal, View, windowSize } from "nsh";
 import { Button, Sheet } from "nsh/base";
 import { isAvailable, TabBar } from "nsh/mobile";
-import { activeConversationId, activeTab, activeTurnFor, appState, hapticSelection, type Tab } from "../store";
+import { activeConversationId, activeTab, activeTurnFor, appState, hapticSelection, speechState, stopVoiceInput, type Tab } from "../store";
 import { navigation } from "../navigation";
 import { companionPresence, pendingApprovals } from "../domain/attention";
 import { conversationById } from "../domain/model";
 import { HeaderCompanion } from "../components/HeaderCompanion";
-import { ControlIcon, Copy, EdgeFade } from "../ui";
+import { androidGlass, ControlIcon, Copy, EdgeFade, hasAndroidGlass } from "../ui";
 import { ChatTab } from "./ChatTab";
 import { NowTab } from "./NowTab";
 import { MeTab } from "./MeTab";
 
 const TABS: readonly Tab[] = ["对话", "此刻", "我的"];
 
-export function Home() {
+export function Home(p: { drawer: ReturnType<typeof signal<boolean>>; nativeHeader: boolean }) {
   const state = () => appState();
-  const drawer = signal(false);
+  const drawer = p.drawer;
   let drawerRevision = 0;
   function closeDrawer() {
     drawerRevision++;
@@ -40,6 +42,7 @@ export function Home() {
   const presence = computed(() => {
     const conv = current();
     if (!conv || peer()) return { mood: "idle" as const, label: "" };
+    if (conv.id === "primary" && hostSession.remote()) return hostPresence(hostSession.latest(), !!hostSession.running());
     const p = companionPresence(state(), conv, Math.max(Date.now(), attentionClock()));
     if (p.mood === "idle" && activeTurnFor(conv.id)) return { mood: "running" as const, label: "正在思考与回复" };
     return p;
@@ -58,6 +61,12 @@ export function Home() {
     previousTab = next;
   });
 
+  effect(() => {
+    if (tab() !== "对话" || drawer() || navigation.routes().at(-1)?.name !== "home") {
+      if (speechState().active) stopVoiceInput();
+    }
+  });
+
   function switchTab(next: Tab) {
     if (next === tab()) return;
     hapticSelection();
@@ -67,10 +76,12 @@ export function Home() {
   const drawerWidth = () => Math.min(360, Math.round(windowSize().width * 0.79));
   const headerHeight = signal(52);
   const tabBarHeight = signal(80);
-  const glassChrome = platform.os === "ios";
-  const useNativeTabBar = isAvailable && glassChrome;
-  const floatingPillClass = glassChrome ? "" : "bg-card border border-border";
-  const floatingGlassStyle = glassChrome ? { glassEffect: "regular" as const } : undefined;
+  const ios = platform.os === "ios";
+  const useNativeTabBar = isAvailable && ios;
+  const floatingPillClass = ios || hasAndroidGlass ? "" : "bg-card border border-border";
+  // Interactive glass expands by 8 dp on each edge. Leave room inside the
+  // Android parent clip without moving the controls below the safe area.
+  const pressInset = hasAndroidGlass ? 10 : 0;
   effect(() => {
     const next = approvals()[0]?.liveApproval.expiresAt;
     if (!next) return;
@@ -85,52 +96,51 @@ export function Home() {
     }}>
     <View class="flex-1" style={{ transform: [{ translateX: tabOffset }] }}>
       {tab() === "对话" ? <ChatTab clock={attentionClock()} headerHeight={headerHeight()} tabBarHeight={tabBarHeight()} state={state()}/> : null}
-      {tab() === "此刻" ? <NowTab approvals={approvals()} clock={attentionClock()} state={state()} topInset={safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
-      {tab() === "我的" ? <MeTab state={state()} topInset={safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
+      {tab() === "此刻" ? <NowTab approvals={approvals()} clock={attentionClock()} state={state()} topInset={p.nativeHeader ? 0 : safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
+      {tab() === "我的" ? <MeTab state={state()} topInset={p.nativeHeader ? 0 : safeArea().top + headerHeight()} bottomInset={tabBarHeight()}/> : null}
     </View>
-    {/* Progressive feathered edge fade at top & bottom (Liquid Glass on iOS, translucent linear-gradient on HarmonyOS/Android) */}
-    <EdgeFade edge="top" height={safeArea().top + headerHeight() + 26} solidStop={44}/>
+    {p.nativeHeader ? null : <>
+    {tab() === "对话" && current()?.id === "primary" && hostSession.remote() ? null :
+      <EdgeFade edge="top" height={safeArea().top + headerHeight() + 26} solidStop={44}/>}
     {keyboardFrame().height > 0 || tab() === "对话" ? null : <EdgeFade edge="bottom" height={tabBarHeight() + 36} solidStop={42}/>}
-    <View class="absolute left-0 right-0" style={{ top: safeArea().top + 4, pointerEvents: "box-none" }}
-      onLayout={e => headerHeight.set(Math.max(44, e.bounds.size.height))}>
-      <View class="px-4 pb-1 flex-row items-center gap-2" style={{ pointerEvents: "box-none" }}>
+    <View class="absolute left-0 right-0" style={{ top: safeArea().top + 4 - pressInset, pointerEvents: "box-none" }}
+      onLayout={e => headerHeight.set(Math.max(44, e.bounds.size.height - pressInset))}>
+      <View class="px-4 flex-row items-center gap-2"
+        style={{ paddingTop: pressInset, paddingBottom: pressInset || 4, pointerEvents: "box-none" }}>
         <Button testID="open-conversations" accessibilityLabel={unread() ? "会话，有未读消息" : "打开会话列表"}
-          onPress={openDrawer} expanded={drawer()} hasPopup
-          class={`w-10 h-10 rounded-full items-center justify-center gap-1.5 active:opacity-60 ${floatingPillClass}`}
-          style={floatingGlassStyle}>
+          onPress={openDrawer} expanded={drawer()} hasPopup style={androidGlass(true)}
+          class={`w-11 h-11 rounded-full items-center justify-center gap-1.5 active:opacity-60 ${floatingPillClass}`}>
           <View class="w-4 h-[1.8px] rounded-full bg-foreground"/>
           <View class="w-4 h-[1.8px] rounded-full bg-foreground"/>
           {unread() ? <View class="absolute top-0.5 right-0.5 h-2.5 w-2.5 rounded-full bg-obf-brand-dot border-2 border-card"/> : null}
         </Button>
         <View class="flex-1 items-center min-w-0" style={{ pointerEvents: "box-none" }}>
           {tab() === "对话" && !typing() ? (peer() ? <View
-            class={`min-h-10 rounded-full pl-1.5 pr-3.5 py-1 flex-row items-center gap-2 ${floatingPillClass}`}
-            style={floatingGlassStyle}>
+            class={`min-h-10 rounded-full pl-1.5 pr-3.5 py-1 flex-row items-center gap-2 ${floatingPillClass}`}>
             <View class="w-7 h-7 rounded-full bg-secondary items-center justify-center">
               <Copy size={13} bold>{current()?.title.slice(0, 1)}</Copy>
             </View>
             <Copy size={15} bold lines={1}>{title()}</Copy>
           </View> : <View
-            class={`min-h-10 rounded-full pl-1.5 pr-3.5 py-1 flex-row items-center gap-2 ${floatingPillClass}`}
-            style={floatingGlassStyle}>
-            <HeaderCompanion mood={presence().mood} visible={!drawer() && navigation.routes().length === 1}/>
+            class={`min-h-10 rounded-full pl-1.5 pr-3.5 py-1 flex-row items-center gap-2 ${floatingPillClass}`}>
+            <HeaderCompanion onActivity={current()?.id === "primary" && hostSession.remote() && hostSession.latest()?.personal
+              ? () => switchTab("此刻") : undefined} mood={presence().mood} visible={!drawer() && navigation.routes().length === 1}/>
             <Copy size={15} bold lines={1}>{title()}</Copy>
-            {presence().mood !== "idle" ? <View class={`rounded-full px-2 py-0.5 ${presence().mood === "awaiting" ? "bg-obf-warning" : "bg-accent"}`}>
-              <Copy size={11} bold class={presence().mood === "awaiting" ? "text-obf-warning-ink" : "text-accent-foreground"}>{presence().label}</Copy>
+            {presence().mood !== "idle" || current()?.id === "primary" && hostSession.remote() ? <View class="min-w-0 shrink">
+              <Copy size={12} muted lines={1}>{presence().label}</Copy>
             </View> : null}
           </View>) : <View
-            class={`min-h-10 rounded-full px-4 justify-center ${floatingPillClass}`}
-            style={floatingGlassStyle}>
+            class={`min-h-10 rounded-full px-4 justify-center ${floatingPillClass}`}>
             <Copy bold size={16} lines={1}>{typing() ? title() : tab()}</Copy>
           </View>}
         </View>
         {typing() ? <Button testID="dismiss-chat-keyboard" accessibilityLabel="收起键盘"
-          class={`w-10 h-10 items-center justify-center rounded-full active:opacity-60 ${floatingPillClass}`}
-          style={floatingGlassStyle} onPress={() => Keyboard.dismiss()}>
+          class={`w-11 h-11 items-center justify-center rounded-full active:opacity-60 ${floatingPillClass}`} style={androidGlass(true)} onPress={() => Keyboard.dismiss()}>
           <ControlIcon name="down" size={18}/>
-        </Button> : <View class="w-10" style={{ pointerEvents: "none" }}/>}
+        </Button> : <View class="w-11" style={{ pointerEvents: "none" }}/>}
       </View>
     </View>
+    </>}
     {keyboardFrame().height > 0 ? null : <View class="absolute bottom-0 left-0 right-0"
       style={{ pointerEvents: "box-none" }} onLayout={e => tabBarHeight.set(e.bounds.size.height)}>
       {useNativeTabBar ? <TabBar

@@ -91,7 +91,7 @@ test("chat history keeps the reading line across incoming messages, threads and 
   await app.waitUntil(atPrimary);
   await app.press("id:chat-new-task");
   await app.waitFor("id:task-create");
-  await app.press("label:返回");
+  await app.back();
   await app.waitUntil(atPrimary);
   await app.press(latest);
   await app.waitUntil(() => inside("text:第二条更新"));

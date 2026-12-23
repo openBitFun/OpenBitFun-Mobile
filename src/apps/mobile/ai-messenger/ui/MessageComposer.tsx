@@ -1,5 +1,6 @@
 import { platform, signal, View, type JSX } from "nsh";
 import { Button, Input } from "nsh/base";
+import { androidGlass, hasAndroidGlass } from "./androidGlass";
 import { ControlIcon } from "./ControlIcon";
 
 type MessageComposerProps = {
@@ -9,6 +10,8 @@ type MessageComposerProps = {
   leadingAction?: JSX.Element;
   trailingAction?: JSX.Element;
   canSend?: boolean;
+  onVoice?: () => void;
+  voicePreview?: JSX.Element;
   onChange: (value: string) => void;
   onSend: () => void;
   sending?: boolean;
@@ -29,36 +32,53 @@ export function MessageComposer(p: MessageComposerProps) {
     if (!p.sending && !composing() && !p.onStop && (p.value.trim() || p.canSend)) p.onSend();
   }
 
-  const isGlass = platform.os === "ios";
-  return <View class={`min-h-[52px] flex-row items-end rounded-[26px] px-1 py-1 ${isGlass ? "" : "border border-border bg-card"}`}
-    style={{ glassEffect: "regular", overflow: "hidden" }}>
-    {p.leadingAction ?? <View class="w-3.5"/>}
-    <Input testID={p.inputID} value={p.value}
-      multiline submitBehavior="newline" onSubmit={submit}
-      onChange={({ value }) => {
-        if (composing()) pendingEdit = value;
-        else p.onChange(value);
-      }}
-      onCompositionChange={({ composing: active }) => {
-        if (!active && pendingEdit !== undefined) {
-          p.onChange(pendingEdit);
-          pendingEdit = undefined;
-        }
-        composing.set(active);
-      }}
-      onContentSizeChange={({ size }) => inputContentHeight.set(size.height)}
-      accessibilityLabel={"发消息给" + p.recipient}
-      placeholder={placeholder()} class="min-w-0 flex-1 text-foreground"
-      style={{ fontSize: 16, lineHeight: 22, height: inputHeight(), textAlignVertical: "top", paddingTop: 9 }}/>
-    {p.trailingAction ?? null}
-    {p.onStop || p.value.trim() || p.canSend ? <Button
-      accessibilityLabel={p.onStop ? "停止生成" : "发给" + p.recipient}
-      disabled={!p.onStop && (p.sending || composing())}
-      onPress={() => { if (p.onStop) p.onStop(); else submit(); }}
-      class="w-11 h-11 items-center justify-center active:opacity-60 disabled:opacity-40">
-      <View class="w-9 h-9 rounded-full bg-primary items-center justify-center">
-        <ControlIcon name={p.onStop ? "stop" : "send"} size={18} inverted/>
+  const hasSend = () => !!(p.onStop || p.value.trim() || p.canSend);
+  // Keep the same native Input mounted through IME edits. Once there is a
+  // draft, give it the same full-width line as the dictation preview.
+  const stacked = () => !!p.onVoice && !!p.value;
+  const isGlass = platform.os === "ios" || hasAndroidGlass;
+  return <View class={`min-h-[52px] rounded-[26px] px-1 pb-1 ${stacked() ? "pt-2" : "pt-1 flex-row items-end"} ${isGlass ? "" : "border border-border bg-card"}`}
+    style={{ overflow: "hidden", glassEffect: platform.os === "ios" ? "regular" : undefined, ...androidGlass() }}>
+    {p.voicePreview ?? <>
+      {stacked() ? null : p.leadingAction ?? <View class="w-3.5"/>}
+      <Input testID={p.inputID} value={p.value}
+        multiline submitBehavior="newline" onSubmit={submit}
+        onChange={({ value }) => {
+          if (composing()) pendingEdit = value;
+          else p.onChange(value);
+        }}
+        onCompositionChange={({ composing: active }) => {
+          if (!active && pendingEdit !== undefined) {
+            p.onChange(pendingEdit);
+            pendingEdit = undefined;
+          }
+          composing.set(active);
+        }}
+        onContentSizeChange={({ size }) => inputContentHeight.set(size.height)}
+        accessibilityLabel={"发消息给" + p.recipient}
+        placeholder={placeholder()} class={`min-w-0 text-foreground android:placeholder:text-muted-foreground ${stacked() ? "mx-4" : "flex-1"}`}
+        style={{ fontSize: stacked() ? 17 : 16, lineHeight: 22, height: inputHeight(), textAlignVertical: "top", paddingTop: stacked() ? 5 : 9 }}/>
+      <View class="flex-row items-center">
+        {stacked() ? <>{p.leadingAction}<View class="flex-1"/></> : null}
+        {p.trailingAction ?? null}
+        {p.onVoice ? <Button testID="chat-voice" accessibilityLabel="语音输入"
+          disabled={composing()} onPress={() => p.onVoice?.()}
+          class="w-11 h-11 items-center justify-center active:opacity-60 disabled:opacity-40">
+          {hasSend() ? <ControlIcon name="waveform" size={22}/> :
+            <View class="w-9 h-9 rounded-full bg-primary items-center justify-center">
+              <ControlIcon name="waveform" size={21} inverted/>
+            </View>}
+        </Button> : null}
+        {hasSend() ? <Button
+          accessibilityLabel={p.onStop ? "停止生成" : "发给" + p.recipient}
+          disabled={!p.onStop && (p.sending || composing())}
+          onPress={() => { if (p.onStop) p.onStop(); else submit(); }}
+          class="w-11 h-11 items-center justify-center active:opacity-60 disabled:opacity-40">
+          <View class="w-9 h-9 rounded-full bg-primary items-center justify-center">
+            <ControlIcon name={p.onStop ? "stop" : "send"} size={18} inverted/>
+          </View>
+        </Button> : p.onVoice ? null : <View class="w-3.5"/>}
       </View>
-    </Button> : <View class="w-3.5"/>}
+    </>}
   </View>;
 }

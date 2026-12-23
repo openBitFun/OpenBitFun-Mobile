@@ -48,7 +48,7 @@ test("late confirmation resolves the source suggestion", async () => {
   await tap("text:编辑并预览发送");
   await tap("id:send-outbound-preview");
   await app.waitFor("text:发送结果未知，前往会话核对 ›");
-  await tap("label:返回草稿");
+  await app.back();
   await app.waitFor("text:核对发送结果");
   await tap("id:receipt");
   await tap("text:查看会话");

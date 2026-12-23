@@ -2,7 +2,7 @@ import { Scroll, View } from "nsh";
 import { appState, chatDrafts, hapticSelection } from "../store";
 import { navigation, openChat } from "../navigation";
 import { conversationById, deviceById, sessionById } from "../domain/model";
-import { Action, ControlIcon, Copy, PageHeader } from "../ui";
+import { Action, ControlIcon, Copy, Screen } from "../ui";
 
 function statusMeta(status: string, online: boolean): { label: string; tone: "running" | "warning" | "muted" } {
   if (!online || status === "offline") return { label: "设备离线 · 仅保留上次记录", tone: "muted" };
@@ -42,24 +42,20 @@ export function SessionInspector(p: { id: string }) {
     openChat("primary");
   }
 
-  return <View class="flex-1 bg-background">
-    <PageHeader title={session() ? "工作来源" : "来源记录不存在"}
-      subtitle={session() ? "只读参考 · 操作前会先向你确认" : undefined}
-      back={() => navigation.pop()}/>
+  return <Screen title={session() ? "工作来源" : "来源记录不存在"}
+      back={() => navigation.pop()}>
     {session() ? <Scroll class="flex-1" contentClass="gap-4 px-4 py-3 pb-10">
-      <View class="rounded-3xl border border-border bg-card p-5 gap-3">
+      <Copy size={13} muted>只读参考 · 操作前会先向你确认</Copy>
+      <View class="rounded-[14px] bg-card ios:bg-grouped-row p-5 gap-3">
         <View class="flex-row items-center gap-2.5">
-          <View class={`h-8 w-8 rounded-xl items-center justify-center ${online() ? "bg-accent" : "bg-secondary"}`}>
+          <View class="w-6 items-center justify-center">
             <ControlIcon name="laptop" size={17} tone={online() ? "accent" : "muted"}/>
           </View>
           <View class="min-w-0 flex-1">
             <Copy size={13} bold lines={1}>{device()?.name ?? "关联电脑"}{session()!.workspaceName ? " · " + session()!.workspaceName : ""}</Copy>
             <Copy size={12} muted>{session()!.updatedLabel || "只读参考"}</Copy>
           </View>
-          <View class={`rounded-full px-2.5 py-0.5 flex-row items-center gap-1.5 ${
-            badge().tone === "warning" ? "bg-obf-warning" : badge().tone === "running" ? "bg-accent" : "bg-secondary"}`}>
-            {badge().tone !== "muted" ? <View class={`h-1.5 w-1.5 rounded-full ${badge().tone === "warning" ? "bg-obf-warning-ink" : "bg-obf-success"}`}/> : null}
-            <Copy size={11} bold={badge().tone !== "muted"} muted={badge().tone === "muted"}
+          <View><Copy size={13} bold={badge().tone !== "muted"} muted={badge().tone === "muted"}
               class={badge().tone === "warning" ? "text-obf-warning-ink" : badge().tone === "running" ? "text-accent-foreground" : ""}>
               {badge().label}
             </Copy>
@@ -69,7 +65,7 @@ export function SessionInspector(p: { id: string }) {
         {session()!.headline ? <Copy size={14} muted>{session()!.headline}</Copy> : null}
       </View>
 
-      {session()!.recentSteps.length ? <View class="rounded-2xl border border-border bg-card p-4 gap-2.5">
+      {session()!.recentSteps.length ? <View class="rounded-[14px] bg-card ios:bg-grouped-row p-4 gap-2.5">
         <View class="flex-row items-center justify-between">
           <Copy size={13} bold muted>最近进展</Copy>
           <Copy size={12} muted>{session()!.recentSteps.length} 条记录</Copy>
@@ -81,7 +77,7 @@ export function SessionInspector(p: { id: string }) {
           </View>)}
       </View> : null}
 
-      <View class="rounded-2xl bg-secondary px-4 py-3">
+      <View class="px-4 py-2">
         <Copy size={12} muted>这里仅供核对毕方引用的来源，不会自动在电脑上执行任何操作。若需要继续处理，回到对话告诉毕方即可。</Copy>
       </View>
 
@@ -97,5 +93,5 @@ export function SessionInspector(p: { id: string }) {
 
       <Action title="回到和毕方的对话" onPress={() => { navigation.pop(); openChat("primary"); }}/>
     </Scroll> : null}
-  </View>;
+  </Screen>;
 }

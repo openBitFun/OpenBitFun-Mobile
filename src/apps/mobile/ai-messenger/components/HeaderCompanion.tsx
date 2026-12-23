@@ -6,7 +6,7 @@ const portrait = 32;
 // The antenna meets the shell one quarter of the way down every wardrobe sprite.
 const antennaHeight = portrait / 4;
 
-export function HeaderCompanion(p: { mood?: "idle" | "running" | "awaiting"; running?: boolean; visible: boolean }) {
+export function HeaderCompanion(p: { onActivity?: () => void; mood?: "idle" | "running" | "awaiting"; running?: boolean; visible: boolean }) {
   const breath = createMotion();
   const greeting = createMotion();
   const antenna = createMotion();
@@ -67,7 +67,7 @@ export function HeaderCompanion(p: { mood?: "idle" | "running" | "awaiting"; run
     });
   }
 
-  return <View role="button" focusable testID="bifang-window" accessibilityLabel="摸摸毕方" onPress={greet}
+  return <View role="button" focusable testID="bifang-window" accessibilityLabel={p.onActivity ? "查看毕方的工作" : "摸摸毕方"} onPress={p.onActivity ?? greet}
     class="items-center justify-center" style={{
       width: 34, height: 34, borderRadius: 17, overflow: "hidden",
       backgroundImage: dark() ? "linear-gradient(rgba(36,36,32,0.55), rgba(45,45,40,0.45))" : "linear-gradient(rgba(235,244,244,0.75), rgba(255,255,255,0.65))",

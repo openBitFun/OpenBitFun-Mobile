@@ -8,7 +8,7 @@ import { ControlIcon, Copy } from "../ui";
 export function TaskCard(p: { state: State; task: Task; compact?: boolean; onPress: () => void }) {
   const context = () => taskContext(p.state, p.task, deviceListStatus(), !!p.task.deviceId && accessState(p.task.deviceId)?.saving);
   if (p.compact) return <View role="button" focusable accessibilityLabel={"查看任务 " + p.task.title}
-    onPress={p.onPress} class="px-4 py-3.5 flex-row items-center gap-3 border-t border-border bg-card active:bg-secondary">
+    onPress={p.onPress} class="px-4 py-3.5 flex-row items-center gap-3 border-t border-border ios:border-separator bg-card ios:bg-grouped-row active:bg-secondary">
     <View class="min-w-0 flex-1 gap-0.5">
       <Copy size={15} bold lines={2}>{p.task.title}</Copy>
       <Copy size={12} muted lines={2}>{p.task.status === "draft" ? "本机草稿" : "历史记录"} · {context()}</Copy>

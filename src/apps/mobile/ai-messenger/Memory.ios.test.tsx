@@ -20,7 +20,7 @@ test("a note can be kept or removed from either memory surface", async () => {
   app.onDialog(() => "取消");
   await tap("text:删除");
   expect(app.shows("text:" + note)).toBe(true);
-  await tap("label:返回");
+  await app.back();
   await tap("id:open-conversations");
   await tap("text:此刻");
   await tap("id:now-saved");

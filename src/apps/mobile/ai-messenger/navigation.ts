@@ -1,3 +1,5 @@
+import type { ConnectorSession } from "./runtime/host";
+import type { PluginIntent } from "./domain/plugins";
 import type { ModelMode } from "./runtime/bridge";
 import { createNavStack } from "nsh/base";
 import { activeConversationId, activeTab, removeChatReadingPosition, saveChatReadingPosition } from "./store";
@@ -18,7 +20,11 @@ export type OutboundDraft = {
 export type Route =
   | { name: "home" }
   | { name: "settings_account" }
-  | { name: "settings_plugins" }
+  | { name: "settings_plugins"; setupHost?: boolean }
+  | { name: "automation_activity"; session: ConnectorSession }
+  | { name: "repair"; session: ConnectorSession; id: string }
+  | { name: "code_task"; session: ConnectorSession; id: string }
+  | { name: "connector_detail"; service: PluginIntent; session: ConnectorSession }
   | { name: "settings_model" }
   | { name: "model_setup"; initialMode?: ModelMode }
   | { name: "settings_memory" }

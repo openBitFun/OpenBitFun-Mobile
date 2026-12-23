@@ -25,7 +25,7 @@ test("recent deliveries stay distinct from local drafts and the full archive", a
   await tap("text:此刻");
   await tap("id:now-delivery-check");
   await app.waitFor("id:delivery-body");
-  await tap("label:返回");
+  await app.back();
   await tap("text:查看全部");
   await app.waitFor("id:now-delivery-old");
   await tap("text:收起");

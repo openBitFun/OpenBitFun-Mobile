@@ -15,12 +15,12 @@ type FieldProps = {
 export function FormField(p: FieldProps) {
   return <View class="gap-1.5">
     <View class="flex-row items-center justify-between">
-      <Copy muted size={13} bold>{p.label}</Copy>
+      <Copy muted size={13} class="px-1">{p.label}</Copy>
       {p.action}
     </View>
     <Input testID={p.testID} accessibilityLabel={p.label} value={p.value} masked={p.masked}
-      autoCapitalize={p.masked ? "none" : undefined} autoCorrect={p.masked ? false : undefined} autoComplete={p.masked ? "off" : undefined}
+      autoCapitalize={"none"} autoCorrect={false} autoComplete={p.masked ? "off" : undefined}
       onChange={({ value }) => p.onChange(value)} placeholder={p.placeholder}
-      class="min-h-12 rounded-2xl border border-border bg-card px-3.5 text-foreground"/>
+      class="min-h-12 rounded-xl border border-border bg-card ios:border-0 ios:bg-grouped-row px-4 text-[17px] text-foreground android:placeholder:text-muted-foreground"/>
   </View>;
 }

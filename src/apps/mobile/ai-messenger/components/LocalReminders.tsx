@@ -1,7 +1,7 @@
 import { Reminders } from "bifang-native";
 import { effect, lifecycle, platform, signal, View } from "nsh";
 import { reminderRevision } from "../store";
-import { ControlIcon, Copy } from "../ui";
+import { Copy } from "../ui";
 
 export const reminderSource = {
   pending: () => Reminders.pending(),
@@ -72,11 +72,8 @@ export function LocalReminders(p: { onVisible: (visible: boolean) => void; onCou
   }
 
   return <View>{items().length || notice() ? <View class="px-4 gap-2">
-    <View class="px-1 flex-row items-center gap-2">
-      <ControlIcon name="clock" size={16} tone="link"/>
-      <Copy size={16} bold>接下来的提醒</Copy>
-    </View>
-    <View class="rounded-2xl border border-border bg-card overflow-hidden">
+    <Copy size={13} muted class="px-4">接下来的提醒</Copy>
+    <View class="rounded-[14px] bg-card ios:bg-grouped-row overflow-hidden">
       {notice() ? <View class="px-4 py-3 gap-1">
         <Copy size={13} muted>{notice()}</Copy>
         {readFailed() ? <View role="button" focusable testID="retry-reminders"
@@ -84,9 +81,9 @@ export function LocalReminders(p: { onVisible: (visible: boolean) => void; onCou
           <Copy size={14} bold class="text-obf-link">重新读取</Copy>
         </View> : null}
       </View> : null}
-      {items().map((item, idx) => <View class={`min-h-14 px-4 py-3 flex-row items-center gap-3 ${idx > 0 || notice() ? "border-t border-border" : ""}`}>
+      {items().map((item, idx) => <View class={`min-h-14 px-4 py-3 flex-row items-center gap-3 ${idx > 0 || notice() ? "border-t border-border ios:border-separator" : ""}`}>
         <View class="flex-1 gap-0.5">
-          <Copy size={15} bold>{item.text}</Copy>
+          <Copy size={17}>{item.text}</Copy>
           <Copy size={13} class="text-obf-link">{reminderTime(item.dueAt)}</Copy>
         </View>
         <View role="button" focusable testID={"cancel-reminder-" + item.id} accessibilityLabel={"取消提醒：" + item.text}

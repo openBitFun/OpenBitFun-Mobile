@@ -19,12 +19,12 @@ test("check reminder access without requesting permission or deleting anything",
   await app.waitUntil(() => app.texts().some(t => ["尚未申请", "未允许", "已允许", "静默通知", "临时允许"].includes(t)));
   expect(app.texts().some(t => /夜间免打扰|完成通知|确认请求提醒/.test(t))).toBe(false);
   await app.screenshot(".nsh/review/notifications.png");
+  let dialogs = 0;
+  app.onDialog(() => { dialogs++; return "取消"; });
   await app.press("text:清除本机对话记录");
-  await app.waitFor("text:确认清除");
-  await app.screenshot(".nsh/review/notifications-confirm.png");
-  await app.press("text:取消");
+  await app.waitUntil(() => dialogs === 1);
   await app.waitFor("text:清除本机对话记录");
-  await app.press("label:返回");
+  await app.back();
   await app.waitFor("id:me-row-notifications");
 }, 60000);
 

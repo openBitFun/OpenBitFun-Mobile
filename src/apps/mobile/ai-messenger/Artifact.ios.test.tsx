@@ -22,7 +22,7 @@ test("read a delivery and continue the source conversation", async () => {
   await app.waitFor("text:下雨时");
   expect(app.texts().filter(t => t === title).length).toBe(1);
   await app.screenshot(".nsh/review/delivery-detail.png");
-  await tap("label:返回");
+  await app.back();
   await app.waitUntil(() => app.value(input) === draft);
   await tap("id:open-conversations");
   await tap("id:thread-primary");
@@ -34,7 +34,7 @@ test("read a delivery and continue the source conversation", async () => {
   await app.screenshot(".nsh/review/delivery-now.png");
   await tap("id:now-delivery-walk");
   await app.waitFor("id:delivery-body");
-  await tap("label:返回");
+  await app.back();
   await app.waitFor("text:最近交付");
   await tap("id:now-delivery-walk");
   await app.waitFor("id:delivery-body");

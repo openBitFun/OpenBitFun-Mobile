@@ -27,7 +27,7 @@ export function accounts(env, file, send = request) {
   }
 
   function start(provider) {
-    const google = provider === 'gmail' || provider === 'search';
+    const google = ['gmail', 'search', 'compose'].includes(provider);
     if (!google && provider !== 'bitfun') throw new Problem('未知授权类型', 400);
     const prefix = google ? 'GOOGLE' : 'GITHUB';
     const client_id = required(env, prefix + '_CLIENT_ID');
@@ -41,16 +41,18 @@ export function accounts(env, file, send = request) {
       client_id, redirect_uri, state, response_type: 'code', code_challenge_method: 'S256',
       code_challenge: createHash('sha256').update(verifier).digest('base64url')
     });
-    const scope = gmailScope + (provider === 'search' ? 'readonly' : 'metadata');
+    const compose = provider === 'compose';
+    const scope = gmailScope + (provider === 'search' || (compose && saved.gmail?.search) ? 'readonly' : 'metadata');
+    if (compose && !saved.gmail) throw new Problem('请先连接 Gmail', 403);
     if (google) {
-      params.set('scope', scope);
+      params.set('scope', compose ? scope + ' ' + gmailScope + 'compose' : scope);
       params.set('access_type', 'offline');
       params.set('prompt', 'consent');
       if (saved.gmail) params.set('login_hint', saved.gmail.email);
     } else {
       params.set('login', 'bitfun-ai');
     }
-    pending.set(google, { state, verifier, client_id, client_secret, redirect_uri, scope, expires: Date.now() + 600000 });
+    pending.set(google, { state, verifier, client_id, client_secret, redirect_uri, scope, compose, expires: Date.now() + 600000 });
     return (google ? 'https://accounts.google.com/o/oauth2/v2/auth?' : 'https://github.com/login/oauth/authorize?') + params;
   }
 
@@ -74,11 +76,14 @@ export function accounts(env, file, send = request) {
       const scopes = result.scope?.split(' ') ?? [];
       const search = scopes.includes(gmailScope + 'readonly');
       if ((!result.refresh_token && !saved.gmail) || (!search && !scopes.includes(flow.scope))) throw new Problem('未授予所需的 Gmail 权限', 403);
+      if (flow.compose && (!result.refresh_token || !scopes.includes(gmailScope + 'compose'))) {
+        throw new Problem('未获得 Gmail 草稿权限，请重新授权', 403);
+      }
       const profile = await send('https://gmail.googleapis.com/gmail/v1/users/me/profile', { headers });
       if (!profile.emailAddress || (saved.gmail && profile.emailAddress !== saved.gmail.email)) {
         throw new Problem('请使用原 Gmail 账号继续', 403);
       }
-      store('gmail', { email: profile.emailAddress, refresh: result.refresh_token ?? saved.gmail?.refresh, search });
+      store('gmail', { email: profile.emailAddress, refresh: result.refresh_token ?? saved.gmail?.refresh, search, compose: flow.compose });
     } else {
       const user = await send('https://api.github.com/user', { headers });
       if (user.login !== 'bitfun-ai') throw new Problem('请使用 bitfun-ai 登录，草稿已保留', 403);

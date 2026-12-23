@@ -272,6 +272,7 @@ export type NativeEvent =
     }
   | {
       type: "speech_state";
+      session_id: number;
       active: boolean;
       transcript: string;
       is_final: boolean;
@@ -509,8 +510,12 @@ export function speechPermission(): string {
   }
 }
 
-export async function startSpeechInput(locale = "zh-CN"): Promise<void> {
-  await Speech.start(locale);
+export function speechInputLevel(): number {
+  return Speech.level();
+}
+
+export async function startSpeechInput(sessionId: number, locale = "zh-CN"): Promise<void> {
+  await Speech.start(sessionId, locale);
 }
 
 export function stopSpeechInput(): string {
