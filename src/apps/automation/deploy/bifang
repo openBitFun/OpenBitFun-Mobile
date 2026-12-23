@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+export BIFANG_REVIEW_BIN=/opt/bifang/bifang-review
+case "${1:-}" in
+  status|jobs|digest) exec /opt/bifang/node --env-file=/etc/bifang/automation.env /opt/bifang/cli.mjs "$@" ;;
+  serve) echo 'Use systemctl start bifang.service' >&2; exit 2 ;;
+  *) exec /opt/bifang/node /opt/bifang/cli.mjs "$@" ;;
+esac

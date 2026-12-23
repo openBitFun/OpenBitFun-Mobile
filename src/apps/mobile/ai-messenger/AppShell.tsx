@@ -1,4 +1,5 @@
-import { effect, lifecycle, View } from "nsh";
+import { hostSession } from "./runtime/host";
+import { effect, lifecycle, platform, signal, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
 import { navigation, type Route } from "./navigation";
 import { Home } from "./screens/Home";
@@ -9,7 +10,9 @@ import {
   SettingsNotificationsScreen,
   SettingsWardrobeScreen,
 } from "./screens/SettingsScreens";
-import { PluginsScreen } from "./screens/Plugins";
+import { AutomationActivity, ConnectorDetail, PluginsScreen } from "./screens/Plugins";
+import { RepairScreen } from "./screens/Repair";
+import { CodeTask } from "./screens/CodeTask";
 import { SessionInspector } from "./screens/SessionInspector";
 import { NewTask } from "./screens/NewTask";
 import { TaskDetail } from "./screens/TaskDetail";
@@ -20,12 +23,16 @@ import { MiniAppProbeHost } from "./components/MiniAppProbeHost";
 import { MiniAppListScreen } from "./screens/MiniAppList";
 import { MiniAppRunnerScreen } from "./screens/MiniAppRunner";
 import { WelcomeScreen } from "./screens/Welcome";
-import { archiveNotice, archiveReady, authState, handleAppBackgrounded, miniAppOrientation, modelConfig, nativeBootReady, skippedLogin } from "./store";
+import { activeTab, appState, hapticSelection, archiveNotice, archiveReady, authState, handleAppBackgrounded, modelConfig, nativeBootReady, skippedLogin } from "./store";
 import { Copy } from "./ui";
 
 function Page(p: { route: Route }) {
   switch (p.route.name) {
-    case "settings_plugins": return <PluginsScreen/>;
+    case "automation_activity": return <AutomationActivity session={p.route.session}/>;
+    case "repair": return <RepairScreen session={p.route.session} id={p.route.id}/>;
+    case "code_task": return <CodeTask session={p.route.session} id={p.route.id}/>;
+    case "connector_detail": return <ConnectorDetail service={p.route.service} session={p.route.session}/>;
+    case "settings_plugins": return <PluginsScreen setupHost={p.route.setupHost}/>;
     case "settings_account": return <SettingsAccountScreen/>;
     case "settings_model": return <SettingsModelScreen/>;
     case "model_setup": return <SettingsModelScreen onboarding initialMode={p.route.initialMode}/>;
@@ -43,24 +50,35 @@ function Page(p: { route: Route }) {
 }
 
 function StartPage() {
-  const needsWelcome = () => !authState().signedIn && !modelConfig().ready && !skippedLogin();
-  return <View class="flex-1 bg-background">
-    {needsWelcome() ? <WelcomeScreen/> : <Home/>}
-  </View>;
+  const needsWelcome = () => !authState().signedIn && !hostSession.remote() && !modelConfig().ready && !skippedLogin();
+  const drawer = signal(false);
+  const native = () => platform.os === "ios" && !needsWelcome() && activeTab() !== "对话";
+  const unread = () => appState().conversations.some(c => c.kind === "direct" && c.unreadCount > 0);
+  return <NavPage title={native() ? activeTab() : ""} headerVisible={native()} headerLargeTitle={native()}
+    headerTransparent={native()} headerShadowVisible={false} headerBackTitle=""
+    headerClass="bg-grouped text-label tint-label"
+    ios={{ headerLeftItems: native() ? [{
+      key: "open-conversations", symbol: "line.3.horizontal", badge: unread() ? "" : undefined,
+      label: unread() ? "会话，有未读消息" : "打开会话列表",
+      onPress: () => { hapticSelection(); drawer.set(true); }
+    }] : [] }}>
+    <View class="flex-1 bg-background">
+      {needsWelcome() ? <WelcomeScreen/> : <Home drawer={drawer} nativeHeader={native()}/>}
+    </View>
+  </NavPage>;
 }
 
 export default function AppShell() {
+  hostSession.watch(job => {
+    const route = navigation.routes().at(-1);
+    const name = job.repair && job.repairOptions ? "repair" : "code_task";
+    if (route?.name === name && route.id === job.id) return;
+    navigation.push({ name, session: hostSession, id: job.id });
+  });
   effect(() => {
     if (lifecycle() === "background") void handleAppBackgrounded();
   });
   const ready = () => archiveReady() && nativeBootReady();
-  const runnerOrientations = () => {
-    const mode = miniAppOrientation();
-    if (mode === "portrait") return ["portrait"] as const;
-    if (mode === "landscape") return ["landscape", "landscape-left", "landscape-right"] as const;
-    return undefined;
-  };
-
   return <View class="flex-1 bg-background">
     {archiveNotice() ? <View class="pt-[env(safe-area-inset-top)] px-4 pb-2 bg-obf-warning">
       <Copy size={13} class="text-obf-warning-ink">{archiveNotice()}</Copy>
@@ -70,23 +88,8 @@ export default function AppShell() {
     </View> : <View class="flex-1">
       <NavStack state={navigation} style={{ flex: 1 }}>
         {(route) => {
-          if (route.name === "home") return <NavPage headerVisible={false}><StartPage/></NavPage>;
-          if (route.name === "miniapp_list") {
-            return <NavPage headerVisible={false}><Page route={route}/></NavPage>;
-          }
-          if (route.name === "miniapp_runner") {
-            const orientations = runnerOrientations();
-            return <NavPage headerVisible={false}
-              ios={orientations ? { supportedOrientations: [...orientations] } : undefined}
-              android={orientations ? { supportedOrientations: [...orientations] } : undefined}>
-              <Page route={route}/>
-            </NavPage>;
-          }
-          return <NavPage headerVisible={false}>
-            <View class="flex-1 bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-              <Page route={route}/>
-            </View>
-          </NavPage>;
+          if (route.name === "home") return <StartPage/>;
+          return <Page route={route}/>;
         }}
       </NavStack>
       <MiniAppProbeHost/>

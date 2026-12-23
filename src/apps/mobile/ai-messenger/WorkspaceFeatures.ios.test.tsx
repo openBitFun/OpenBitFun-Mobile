@@ -55,7 +55,7 @@ test("chat multimodal tray, voice button, topic rename/delete, memory edit, and 
   await app.waitFor("text:早会尽量控制在 15 分钟内");
 
   // 3. Verify passive iOS Calendar + Speech statuses in 通知与数据 without OS prompts
-  await tap("label:返回");
+  await app.back();
   await tap("id:me-row-notifications");
   await app.waitFor("text:本机日历");
   await app.waitFor("text:语音输入");
@@ -65,7 +65,7 @@ test("chat multimodal tray, voice button, topic rename/delete, memory edit, and 
   await app.screenshot(".nsh/review/notifications-permissions.png");
 
   // 4. Create, rename, and delete a topic without losing global memories
-  await tap("label:返回");
+  await app.back();
   await selectMainTab(app, "对话");
   await tap("id:open-conversations");
   await tap("label:新建专题");

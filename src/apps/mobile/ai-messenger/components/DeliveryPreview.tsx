@@ -4,15 +4,15 @@ import type { Artifact, State } from "../domain/types";
 import { navigation } from "../navigation";
 import { ControlIcon, Copy } from "../ui";
 
-export function DeliveryPreview(p: { state: State; item: Artifact; inChat?: boolean }) {
+export function DeliveryPreview(p: { state: State; item: Artifact; inChat?: boolean; divider?: boolean }) {
   const info = () => deliveryInfo(p.state, p.item);
   return <View role="button" focusable accessibilityLabel={"阅读" + p.item.title}
     testID={(p.inChat ? "chat-delivery-" : "now-delivery-") + p.item.id}
     onPress={() => navigation.push({ name: "artifact", id: p.item.id })}
-    class={`${p.inChat ? "w-full max-w-[356px]" : "w-full"} rounded-2xl border border-border bg-card p-4 gap-2 active:bg-secondary`}>
+    class={`${p.inChat ? "w-full max-w-[356px] rounded-[14px] bg-card" : "w-full"} p-4 gap-2 active:bg-secondary`}>
     <View class="flex-row items-center gap-2">
-      <View class="rounded-full bg-accent px-2.5 py-0.5">
-        <Copy size={12} bold class="text-accent-foreground">{info().kind}{p.item.revision > 1 ? ` · 第 ${p.item.revision} 版` : ""}</Copy>
+      <View>
+        <Copy size={13} muted>{info().kind}{p.item.revision > 1 ? ` · 第 ${p.item.revision} 版` : ""}</Copy>
       </View>
       <View class="min-w-0 flex-1">
         {!p.inChat && info().source ? <Copy size={12} muted lines={1}>{info().source?.title}</Copy> : null}
@@ -21,5 +21,6 @@ export function DeliveryPreview(p: { state: State; item: Artifact; inChat?: bool
     </View>
     <Copy size={17} bold lines={2}>{p.item.title}</Copy>
     {info().summary ? <Copy size={14} muted lines={2}>{info().summary}</Copy> : null}
+    {p.divider ? <View class="absolute bottom-0 left-4 right-0 bg-separator" style={{ height: 0.5 }}/> : null}
   </View>;
 }

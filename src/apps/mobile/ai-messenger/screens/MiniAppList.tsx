@@ -1,5 +1,5 @@
 import { Clipboard, createAnimatedValue, Image, platform, reduceMotion, safeArea, Scroll, signal, View, windowSize } from "nsh";
-import { Button, Sheet } from "nsh/base";
+import { Button, NavPage } from "nsh/base";
 import { miniAppCoverAsset } from "../assets";
 import {
   chunkIntoPairs,
@@ -28,7 +28,7 @@ import {
   toggleMiniAppSaved,
   toggleMiniAppShareNowDigest,
 } from "../store";
-import { ControlIcon, Copy, EdgeFade } from "../ui";
+import { TaskSheet, ControlIcon, Copy, EdgeFade } from "../ui";
 
 export function MiniAppListScreen() {
   const actionTargetId = signal<string | null>(null);
@@ -44,9 +44,7 @@ export function MiniAppListScreen() {
     return targetId ? catalog().find(item => item.id === targetId) ?? null : null;
   };
 
-  const glassChrome = platform.os === "ios";
-  const floatingPillClass = glassChrome ? "" : "bg-card border border-border";
-  const floatingGlassStyle = glassChrome ? { glassEffect: "regular" as const } : undefined;
+  const native = platform.os === "ios";
   const headerTop = () => safeArea().top + 4;
 
   function openApp(app: MiniAppSummary) {
@@ -108,58 +106,16 @@ export function MiniAppListScreen() {
     setMiniAppDeckFocusedId(items[next]!.id);
   }
 
-  function renderCoverBadgeRow(app: MiniAppSummary, isTall: boolean) {
-    const tagText = app.kind === "builtin"
-      ? (isTall ? "内置 · 离线可用" : "内置")
-      : `第 ${Math.max(1, app.sourceRevision ?? 1)} 版`;
-    return <View class="absolute left-2.5 right-2.5 top-2.5 flex-row items-center justify-between gap-1.5"
-      style={{ pointerEvents: "none" }}>
-      <View class="rounded-full bg-card border border-border px-2 py-0.5">
-        <Copy size={10} bold lines={1}>{tagText}</Copy>
-      </View>
-      {app.pinnedToNow ? <View class="rounded-full bg-card border border-border px-2 py-0.5 flex-row items-center gap-1">
-        <ControlIcon name="pin" size={10} tone="link"/>
-        {isTall ? <Copy size={10} bold class="text-obf-link">已置顶</Copy> : null}
-      </View> : null}
-    </View>;
-  }
-
   function renderCoverPreview(app: MiniAppSummary, tall: boolean, customHeight?: number) {
     const heightClass = customHeight ? "" : tall ? "h-64" : "h-28";
     const coverStyle = customHeight ? { height: customHeight } : undefined;
     const cover = miniAppCoverAsset(app.id);
 
-    if (app.hideCoverPreview) {
-      return <View class={`relative w-full ${heightClass} bg-secondary items-center justify-center gap-2 overflow-hidden`} style={coverStyle}>
-        <View class="h-10 w-10 rounded-2xl bg-card border border-border items-center justify-center">
-          <ControlIcon name="eyeOff" size={18} tone="muted"/>
-        </View>
-        <Copy size={11} muted>封面预览已隐藏</Copy>
-        {renderCoverBadgeRow(app, tall)}
-      </View>;
-    }
-
-    if (cover) {
-      return <View class={`relative w-full ${heightClass} bg-secondary overflow-hidden`} style={coverStyle}>
-        <Image src={cover} style={{ width: "100%", height: "100%", objectFit: "cover" }}/>
-        {renderCoverBadgeRow(app, tall)}
-      </View>;
-    }
-
-    return <View class={`relative w-full ${heightClass} bg-accent p-3.5 justify-end overflow-hidden`} style={coverStyle}>
-      <View class={`rounded-2xl border border-border bg-card p-3 gap-2 ${tall ? "mb-1" : ""}`}>
-        <View class="flex-row items-center gap-2">
-          <View class="h-6 w-6 rounded-lg bg-secondary items-center justify-center">
-            <ControlIcon name="apps" size={13} tone="accent"/>
-          </View>
-          <Copy size={12} bold lines={1} class="flex-1">{app.title}</Copy>
-        </View>
-        <View class="gap-1.5">
-          <View class="h-2 rounded-full bg-secondary w-full"/>
-          <View class="h-2 rounded-full bg-secondary w-3/4"/>
-        </View>
-      </View>
-      {renderCoverBadgeRow(app, tall)}
+    return <View class={`w-full ${heightClass} bg-secondary ios:bg-grouped-fill items-center justify-center gap-2 overflow-hidden`} style={coverStyle}>
+      {cover && !app.hideCoverPreview ?
+        <Image src={cover} style={{ width: "100%", height: "100%", objectFit: "cover" }}/> :
+        <ControlIcon name={app.hideCoverPreview ? "eyeOff" : "apps"} size={32} tone="muted"/>}
+      {app.hideCoverPreview ? <Copy size={13} muted>封面预览已隐藏</Copy> : null}
     </View>;
   }
 
@@ -167,22 +123,22 @@ export function MiniAppListScreen() {
     const lastUsed = formatMiniAppLastUsed(app.lastOpenedAt);
     const metaLine = lastUsed || fallbackMeta;
 
-    return <View class="flex-1 rounded-3xl border border-border bg-card overflow-hidden">
+    return <View class="flex-1 rounded-[14px] bg-card ios:bg-grouped-row overflow-hidden">
       <Button testID={"miniapp-card-" + app.id}
         onPress={() => openApp(app)}
         class="active:opacity-85">
         {renderCoverPreview(app, false)}
         <View class="p-3 pb-2 gap-1">
           <Copy size={15} bold lines={1}>{app.title}</Copy>
-          <Copy size={11} muted lines={1}>{metaLine}</Copy>
+          <Copy size={13} muted lines={1}>{metaLine}</Copy>
         </View>
       </Button>
-      <View class="px-3 pb-3 pt-0.5 flex-row items-center justify-between gap-1.5">
+      <View class="px-3 pb-1 flex-row items-center justify-between gap-1.5">
         <Button testID={"miniapp-pin-" + app.id}
           onPress={() => void toggleMiniAppPinned(app.id)}
-          class="min-h-8 rounded-full bg-secondary px-2.5 flex-row items-center gap-1 active:opacity-75">
+          class="min-h-11 flex-row items-center gap-1 active:opacity-75">
           <ControlIcon name="pin" size={12} tone={app.pinnedToNow ? "link" : "muted"}/>
-          <Copy size={11} bold class={app.pinnedToNow ? "text-obf-link" : "text-muted-foreground"} lines={1}>
+          <Copy size={13} class={app.pinnedToNow ? "text-obf-link" : "text-muted-foreground"} lines={1}>
             {app.pinnedToNow ? "已置顶" : "置顶"}
           </Copy>
         </Button>
@@ -190,7 +146,7 @@ export function MiniAppListScreen() {
           accessibilityLabel={`更多操作：${app.title}`}
           hasPopup
           onPress={() => openActionSheet(app)}
-          class="h-8 w-8 rounded-full bg-secondary items-center justify-center active:opacity-75">
+          class="h-11 w-11 items-center justify-center active:opacity-75">
           <ControlIcon name="more" size={14} tone="muted"/>
         </Button>
       </View>
@@ -212,14 +168,14 @@ export function MiniAppListScreen() {
     const items = recent();
     if (!items.length) return null;
     return <View class="gap-2.5">
-      <Copy size={13} bold muted class="px-1">最近使用</Copy>
+      <Copy size={13} muted class="px-1">最近使用</Copy>
       <Scroll horizontal scrollbar={false} contentClass="flex-row gap-2.5">
         {items.map(app => {
           const cover = !app.hideCoverPreview ? miniAppCoverAsset(app.id) : undefined;
           const usedLabel = formatMiniAppLastUsed(app.lastOpenedAt) || (app.pinnedToNow ? "已置顶到此刻" : "点击继续");
           return <Button testID={"miniapp-recent-" + app.id}
             onPress={() => openApp(app)}
-            class="rounded-2xl border border-border bg-card px-3 py-2.5 flex-row items-center gap-2.5 active:bg-secondary">
+            class="px-2 py-2 flex-row items-center gap-2.5 active:bg-secondary">
             <View class="h-10 w-10 rounded-xl bg-accent overflow-hidden items-center justify-center">
               {cover
                 ? <Image src={cover} style={{ width: 40, height: 40, objectFit: "cover" }}/>
@@ -227,7 +183,7 @@ export function MiniAppListScreen() {
             </View>
             <View class="gap-0.5 pr-1">
               <Copy size={14} bold lines={1}>{app.title}</Copy>
-              <Copy size={11} muted lines={1}>{usedLabel}</Copy>
+              <Copy size={13} muted lines={1}>{usedLabel}</Copy>
             </View>
           </Button>;
         })}
@@ -255,7 +211,7 @@ export function MiniAppListScreen() {
     const stageHeight = () => cardHeight() + 68;
 
     return <View testID="miniapp-deck-view" class="flex-1 justify-center items-center"
-      style={{ paddingTop: safeArea().top + 56, paddingBottom: Math.max(20, safeArea().bottom + 16) }}>
+      style={{ paddingTop: native ? 0 : safeArea().top + 56, paddingBottom: Math.max(20, safeArea().bottom + 16) }}>
       <View class="w-full items-center gap-3">
         <View
           pan={{ x: dragX }}
@@ -284,7 +240,7 @@ export function MiniAppListScreen() {
               ].filter(Boolean).join(" · ");
 
               return <View testID={"miniapp-deck-card-" + app.id}
-                class="absolute rounded-3xl border border-border bg-card overflow-hidden"
+                class="absolute rounded-[14px] bg-card ios:bg-grouped-row overflow-hidden"
                 style={{
                   width: cardWidth(),
                   height: cardHeight(),
@@ -316,7 +272,7 @@ export function MiniAppListScreen() {
                   }}>
                   <Button testID={"miniapp-deck-pin-" + app.id}
                     onPress={() => void toggleMiniAppPinned(app.id)}
-                    class="min-h-9 rounded-full bg-secondary px-3 flex-row items-center gap-1.5 active:opacity-75">
+                    class="min-h-11 px-1 flex-row items-center gap-1.5 active:opacity-75">
                     <ControlIcon name="pin" size={13} tone={app.pinnedToNow ? "link" : "default"}/>
                     <Copy size={12} bold class={app.pinnedToNow ? "text-obf-link" : "text-foreground"}>
                       {app.pinnedToNow ? "已置顶" : "置顶"}
@@ -326,7 +282,7 @@ export function MiniAppListScreen() {
                     accessibilityLabel={`更多操作：${app.title}`}
                     hasPopup
                     onPress={() => openActionSheet(app)}
-                    class="w-9 h-9 rounded-full bg-secondary items-center justify-center active:opacity-75">
+                    class="w-11 h-11 items-center justify-center active:opacity-75">
                     <ControlIcon name="more" size={15}/>
                   </Button>
                 </View>
@@ -360,70 +316,73 @@ export function MiniAppListScreen() {
     </View>;
   }
 
-  return <View testID="miniapp-list-screen" class="flex-1 bg-background">
+  return <NavPage title="小应用" headerVisible={native} headerShadowVisible={false} headerBackTitle=""
+    headerClass="bg-grouped text-label tint-label" ios={{ headerRightItems: [
+      { key: "miniapp-list-view-toggle", symbol: viewMode() === "grid" ? "rectangle.stack" : "square.grid.2x2",
+        label: viewMode() === "grid" ? "切换卡片堆叠视图" : "切换网格视图", onPress: toggleViewMode },
+      { key: "miniapp-list-new", systemItem: "add", label: "制作新小应用", onPress: startCreatingInChat }
+    ] }}>
+    <View testID="miniapp-list-screen" class="flex-1 bg-background ios:bg-grouped">
     {viewMode() === "deck" ? renderDeckShowcase() : <Scroll class="flex-1" contentClass="px-4 gap-5"
-      contentStyle={{ paddingTop: safeArea().top + 68, paddingBottom: Math.max(28, safeArea().bottom + 24) }}>
+      contentStyle={{ paddingTop: native ? 12 : safeArea().top + 68, paddingBottom: Math.max(28, safeArea().bottom + 24) }}>
       {renderRecentStrip()}
 
       <View class="gap-2.5">
-        <Copy size={13} bold muted class="px-1">我的小应用</Copy>
+        <Copy size={13} muted class="px-1">我的小应用</Copy>
         {customApps().length
           ? renderGridPairSection(customApps(), app => `第 ${Math.max(1, app.sourceRevision ?? 1)} 版`)
-          : <View class="rounded-2xl border border-border bg-card p-4 gap-2.5">
+          : <View class="px-2 py-2 gap-2">
             <Copy size={14} bold>在对话里让毕方为你做第一个小应用</Copy>
             <Copy size={13} muted>
               例如「帮我做一个每天记录咖啡摄入的工具」「做一个可玩的 2048 小游戏」，生成后收藏即可留在这里长期使用。
             </Copy>
             <View class="pt-0.5 flex-row">
               <Button testID="miniapp-list-create" onPress={startCreatingInChat}
-                class="min-h-9 rounded-full bg-primary px-4 justify-center active:opacity-85">
-                <Copy size={12} bold class="text-primary-foreground">去对话制作 ›</Copy>
+                class="min-h-11 justify-center active:opacity-75">
+                <Copy size={16} class="text-obf-link">去对话制作</Copy>
               </Button>
             </View>
           </View>}
       </View>
 
       <View class="gap-2.5">
-        <Copy size={13} bold muted class="px-1">内置小应用</Copy>
+        <Copy size={13} muted class="px-1">内置小应用</Copy>
         {renderGridPairSection(builtins(), app => app.description || "内置 · 离线可用")}
       </View>
     </Scroll>}
 
+    {native ? null : <>
     <EdgeFade edge="top" height={safeArea().top + 68} solidStop={44}/>
 
     <View class="absolute left-0 right-0" style={{ top: headerTop(), pointerEvents: "box-none" }}>
       <View class="px-4 pb-1 flex-row items-center justify-between gap-2" style={{ pointerEvents: "box-none" }}>
         <Button testID="miniapp-list-back" accessibilityLabel="返回"
           onPress={() => { hapticSelection(); navigation.pop(); }}
-          class={`w-10 h-10 rounded-full items-center justify-center active:opacity-60 ${floatingPillClass}`}
-          style={floatingGlassStyle}>
+          class="w-10 h-10 rounded-full items-center justify-center active:opacity-60 bg-card border border-border">
           <ControlIcon name="back" size={20}/>
         </Button>
-        <View class={`min-h-10 rounded-full px-4 justify-center ${floatingPillClass}`} style={floatingGlassStyle}>
+        <View class="min-h-10 rounded-full px-4 justify-center bg-card border border-border">
           <Copy bold size={16} lines={1}>小应用</Copy>
         </View>
         <View class="flex-row items-center gap-2" style={{ pointerEvents: "box-none" }}>
           <Button testID="miniapp-list-view-toggle"
             accessibilityLabel={viewMode() === "grid" ? "切换卡片堆叠视图" : "切换网格视图"}
             onPress={toggleViewMode}
-            class={`w-10 h-10 rounded-full items-center justify-center active:opacity-60 ${floatingPillClass}`}
-            style={floatingGlassStyle}>
+            class="w-10 h-10 rounded-full items-center justify-center active:opacity-60 bg-card border border-border">
             <ControlIcon name={viewMode() === "grid" ? "cards" : "grid"} size={18}/>
           </Button>
           <Button testID="miniapp-list-new" accessibilityLabel="制作新小应用"
             onPress={startCreatingInChat}
-            class={`w-10 h-10 rounded-full items-center justify-center active:opacity-60 ${floatingPillClass}`}
-            style={floatingGlassStyle}>
+            class="w-10 h-10 rounded-full items-center justify-center active:opacity-60 bg-card border border-border">
             <ControlIcon name="plus" size={20}/>
           </Button>
         </View>
       </View>
     </View>
 
-    <Sheet open={!!actionApp()} side="bottom" closeOnSwipe accessibilityLabel="小应用管理"
-      onOpenChange={e => { if (!e.open) actionTargetId.set(null); }}
-      popupClass="bg-card rounded-t-3xl border-t border-border">
-      {actionApp() ? <View class="px-5 pt-4 gap-2.5" style={{ paddingBottom: Math.max(20, safeArea().bottom + 12) }}>
+    </>}
+    <TaskSheet open={!!actionApp()} title="小应用管理" close={() => actionTargetId.set(null)}>
+      {actionApp() ? <View class="px-5 pt-4 gap-1 pb-5">
         <View class="flex-row items-center justify-between gap-3 pb-1">
           <View class="min-w-0 flex-1 gap-0.5">
             <Copy bold size={17} lines={1}>{actionApp()!.title}</Copy>
@@ -434,7 +393,7 @@ export function MiniAppListScreen() {
             </Copy>
           </View>
           <Button accessibilityLabel="关闭菜单" onPress={() => actionTargetId.set(null)}
-            class="h-10 w-10 rounded-full bg-secondary items-center justify-center active:opacity-70">
+            class="h-11 w-11 items-center justify-center active:opacity-70">
             <ControlIcon name="close" size={16}/>
           </Button>
         </View>
@@ -459,7 +418,7 @@ export function MiniAppListScreen() {
             actionTargetId.set(null);
             void toggleMiniAppPinned(target.id);
           }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
           <View class="flex-row items-center gap-3">
             <ControlIcon name="pin" size={18} tone={actionApp()!.pinnedToNow ? "link" : "default"}/>
             <Copy size={15} bold>{actionApp()!.pinnedToNow ? "从「此刻」取消置顶" : "置顶到「此刻」"}</Copy>
@@ -473,7 +432,7 @@ export function MiniAppListScreen() {
             actionTargetId.set(null);
             void toggleMiniAppHideCoverPreview(target.id);
           }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
           <View class="flex-row items-center gap-3">
             <ControlIcon name="eyeOff" size={18} tone={actionApp()!.hideCoverPreview ? "link" : "default"}/>
             <Copy size={15} bold>{actionApp()!.hideCoverPreview ? "显示封面预览" : "隐藏封面预览"}</Copy>
@@ -487,12 +446,12 @@ export function MiniAppListScreen() {
             actionTargetId.set(null);
             void toggleMiniAppShareNowDigest(target.id);
           }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
           <View class="flex-row items-center gap-3 min-w-0 flex-1">
             <ControlIcon name="now" size={18} tone={actionApp()!.shareNowDigest ? "link" : "default"}/>
             <View class="gap-0.5 min-w-0 flex-1">
               <Copy size={15} bold lines={1}>在「此刻」展示数据摘要</Copy>
-              <Copy size={11} muted lines={1}>仅本地计算进度，不上传模型</Copy>
+              <Copy size={13} muted lines={1}>仅本地计算进度，不上传模型</Copy>
             </View>
           </View>
           {actionApp()!.shareNowDigest ? <Copy size={12} bold class="text-obf-link">已授权</Copy> : null}
@@ -506,7 +465,7 @@ export function MiniAppListScreen() {
               .then(() => hapticSuccess())
               .catch(() => {});
           }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
           <View class="flex-row items-center gap-3">
             <ControlIcon name="link" size={18} tone="default"/>
             <Copy size={15} bold>复制直达链接</Copy>
@@ -516,7 +475,7 @@ export function MiniAppListScreen() {
 
         {actionApp()!.kind !== "builtin" && actionApp()!.conversationId ? <Button testID="miniapp-sheet-origin"
           onPress={() => jumpToSourceMessage(actionApp()!)}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
           <View class="flex-row items-center gap-3">
             <ControlIcon name="chat" size={18} tone="default"/>
             <Copy size={15} bold>查看来源对话</Copy>
@@ -530,11 +489,12 @@ export function MiniAppListScreen() {
             actionTargetId.set(null);
             void toggleMiniAppSaved(target.id);
           }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center gap-3 active:opacity-75">
+          class="min-h-12 border-t border-border px-1 flex-row items-center gap-3 active:opacity-75">
           <ControlIcon name="memory" size={18} tone="danger"/>
           <Copy size={15} bold class="text-destructive">移出小应用收藏</Copy>
         </Button> : null}
       </View> : null}
-    </Sheet>
-  </View>;
+    </TaskSheet>
+    </View>
+  </NavPage>;
 }

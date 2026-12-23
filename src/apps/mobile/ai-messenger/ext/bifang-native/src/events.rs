@@ -86,6 +86,7 @@ pub enum NativeEvent {
         memory_id: String,
     },
     SpeechState {
+        session_id: u64,
         active: bool,
         transcript: String,
         is_final: bool,

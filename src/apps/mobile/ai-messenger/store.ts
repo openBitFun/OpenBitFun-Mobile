@@ -1,3 +1,4 @@
+import { hostSession } from "./runtime/host";
 import { needsDecision } from "./domain/recovery";
 import { computed, platform, signal, Storage } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
@@ -49,6 +50,7 @@ import {
   signOutRelay,
   startNativeEventLoop,
   startRelayLogin,
+  speechInputLevel,
   startSpeechInput,
   stopSpeechInput,
   syncImThreads,
@@ -80,6 +82,8 @@ export const imagePreviews = new Map<string, string>();
 
 export interface SpeechSessionState {
   active: boolean;
+  sessionId: number;
+  startedAt: number | null;
   conversationId: string | null;
   baseDraft: string;
   transcript: string;
@@ -87,17 +91,17 @@ export interface SpeechSessionState {
 }
 
 export const speechSource = {
-  start: (locale?: string) => startSpeechInput(locale),
-  stop: () => stopSpeechInput(),
+  start: startSpeechInput,
+  stop: stopSpeechInput,
+  level: speechInputLevel,
 };
 
-export const speechState = signal<SpeechSessionState>({
-  active: false,
-  conversationId: null,
-  baseDraft: "",
-  transcript: "",
-  error: null,
-});
+const idleSpeech: SpeechSessionState = {
+  active: false, sessionId: 0, startedAt: null, conversationId: null,
+  baseDraft: "", transcript: "", error: null,
+};
+export const speechState = signal<SpeechSessionState>(idleSpeech);
+let nextSpeechSession = 0;
 
 function mergeVoiceDraft(base: string, transcript: string): string {
   const spoken = transcript.trim();
@@ -107,52 +111,64 @@ function mergeVoiceDraft(base: string, transcript: string): string {
   return trimmedBase + " " + spoken;
 }
 
-export async function toggleVoiceInput(conversationId: string): Promise<void> {
+export function voiceDraft(): string {
   const current = speechState();
-  if (current.active) {
-    stopVoiceInput();
-    return;
-  }
-  const baseDraft = chatDrafts()[conversationId] ?? "";
+  return mergeVoiceDraft(current.baseDraft, current.transcript);
+}
+
+export async function startVoiceInput(conversationId: string): Promise<void> {
+  if (speechState().active) return;
+  const sessionId = ++nextSpeechSession;
   speechState.set({
-    active: true,
-    conversationId,
-    baseDraft,
-    transcript: "",
-    error: null,
+    ...idleSpeech, sessionId, conversationId, active: true,
+    baseDraft: chatDrafts()[conversationId] ?? "",
   });
   try {
-    await speechSource.start("zh-CN");
+    await speechSource.start(sessionId, "zh-CN");
+    const current = speechState();
+    if (current.sessionId === sessionId && current.startedAt === null) {
+      speechState.set({ ...current, startedAt: Date.now() });
+    }
   } catch (err) {
-    const message = err instanceof Error && err.message ? err.message : "未能启动语音输入，请检查麦克风与语音识别权限。";
-    speechState.set({
-      active: false,
-      conversationId,
-      baseDraft,
-      transcript: "",
-      error: message,
-    });
+    if (speechState().sessionId !== sessionId) return;
+    const error = err instanceof Error && err.message ? err.message : "听写未启动，请重试。";
+    speechState.set({ ...idleSpeech, conversationId, error });
   }
+}
+
+// Partial results stay in the preview. Cancel leaves the original draft,
+// attachments and discussion mode untouched, even after late iOS callbacks.
+function finishVoiceInput(transcript: string, error?: string | null): void {
+  const { conversationId, baseDraft } = speechState();
+  if (conversationId && transcript.trim()) {
+    chatDrafts.set({ ...chatDrafts(), [conversationId]: mergeVoiceDraft(baseDraft, transcript) });
+  }
+  speechState.set(error ? { ...idleSpeech, conversationId, error } : idleSpeech);
+}
+
+export function cancelVoiceInput(): void {
+  if (speechState().active) speechSource.stop();
+  speechState.set(idleSpeech);
 }
 
 export function stopVoiceInput(): void {
   const current = speechState();
   if (!current.active) {
-    if (current.error) speechState.set({ ...current, error: null });
+    if (current.error) speechState.set(idleSpeech);
     return;
   }
-  const finalText = speechSource.stop();
-  const transcript = finalText.trim() || current.transcript;
-  if (current.conversationId && transcript) {
-    chatDrafts.set({ ...chatDrafts(), [current.conversationId]: mergeVoiceDraft(current.baseDraft, transcript) });
+  finishVoiceInput(speechSource.stop().trim() || current.transcript);
+}
+
+export function applySpeechEvent(ev: Extract<NativeEvent, { type: "speech_state" }>): void {
+  const current = speechState();
+  if (!current.active || ev.session_id !== current.sessionId) return;
+  const transcript = ev.transcript.trim() || current.transcript;
+  if (!ev.active || ev.is_final || ev.error) {
+    finishVoiceInput(transcript, ev.error);
+    return;
   }
-  speechState.set({
-    active: false,
-    conversationId: null,
-    baseDraft: "",
-    transcript: "",
-    error: null,
-  });
+  speechState.set({ ...current, startedAt: current.startedAt ?? Date.now(), transcript });
 }
 
 export function renameTopic(id: string, title: string): void {
@@ -244,6 +260,7 @@ export const directTransport = { send: sendDirectImMessage, open: openImDirectTh
 let chatSession = 0;
 function clearChatSession() {
   chatSession++;
+  hostSession.disconnect();
   stopVoiceInput();
   imagePreviews.clear();
   previewEdits.set({});
@@ -272,18 +289,8 @@ export const focusedCardId = signal<string>("");
 export const hopPulse = signal<number>(0);
 
 export const modelConfig = signal<PublicModelConfig>(defaultPublicModelConfig);
-/**
- * State for the optional automation host only. Connected OpenBitFun
- * computers are represented by appState().devices and remoteSessions.
- */
-export type AutomationConnectionState = { host: boolean; github: boolean; gmail: boolean };
-export const automationConnection = signal<AutomationConnectionState>({ host: false, github: false, gmail: false });
-export function setAutomationConnection(next: AutomationConnectionState) {
-  automationConnection.set(next);
-}
-export function clearAutomationConnection() {
-  automationConnection.set({ host: false, github: false, gmail: false });
-}
+export const usesHost = (id: string) => id === "primary" && hostSession.remote();
+export const chatReady = (id: string) => usesHost(id) ? !!hostSession.latest()?.chat?.model : modelConfig().ready;
 export const deviceListStatus = signal<"loading" | "ready" | "failed">("loading");
 export const authState = signal<PublicAuthState>(defaultPublicAuthState);
 export const pendingLogin = signal<AuthStartResponse | null>(null);
@@ -299,10 +306,10 @@ export interface GenUiPreviewState {
 /** Ephemeral streamed UI, keyed by the assistant message. Never persisted in appState. */
 export const genUiPreviews = signal<Record<string, GenUiPreviewState | undefined>>({});
 export function activeTurnFor(conversationId: string): string | null {
-  return activeTurns()[conversationId] ?? null;
+  return activeTurns()[conversationId] ?? (usesHost(conversationId) ? hostSession.running() ?? null : null);
 }
 export function anyActiveTurn(): boolean {
-  return Object.values(activeTurns()).some(Boolean);
+  return !!hostSession.running() || Object.values(activeTurns()).some(Boolean);
 }
 export const activeTurnId = () => activeTurnFor(activeConversationId());
 export const activeTurnConversationId = () => (activeTurnId() ? activeConversationId() : null);
@@ -657,24 +664,9 @@ function handleNativeEvent(ev: NativeEvent) {
       });
       return;
     }
-    case "speech_state": {
-      const current = speechState();
-      const targetConv = current.conversationId;
-      if (targetConv && ev.transcript.trim()) {
-        chatDrafts.set({
-          ...chatDrafts(),
-          [targetConv]: mergeVoiceDraft(current.baseDraft, ev.transcript),
-        });
-      }
-      speechState.set({
-        active: ev.active,
-        conversationId: ev.active ? targetConv : (ev.error ? targetConv : null),
-        baseDraft: ev.active ? current.baseDraft : "",
-        transcript: ev.transcript,
-        error: ev.error ?? null,
-      });
+    case "speech_state":
+      applySpeechEvent(ev);
       return;
-    }
     default:
       return;
   }
@@ -761,6 +753,13 @@ export async function sendToBifang(
   if (speechState().active && speechState().conversationId === conversationId) {
     stopVoiceInput();
   }
+  if (usesHost(conversationId)) {
+    if (attachments.length || text.length > 16000 || !text.trim()) {
+      runtimeNotice.set("远端对话支持 1 到 16000 个字符的文字，暂不支持附件。");
+      return;
+    }
+    return hostSession.chat(text);
+  }
   const cfg = modelConfig();
   const model = cfg.mode === "managed" ? "托管模型" : cfg.model;
   const previous = appState();
@@ -805,6 +804,7 @@ export async function sendToBifang(
 export async function cancelBifangTurn(conversationId = activeConversationId()): Promise<void> {
   const turnId = activeTurnFor(conversationId);
   if (!turnId) return;
+  if (usesHost(conversationId) && hostSession.running() === turnId) return hostSession.cancel();
   await cancelAgentTurn(turnId).catch(() => {});
 }
 

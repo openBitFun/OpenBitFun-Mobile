@@ -59,17 +59,17 @@ export function MemoryRow(p: { item: MemoryItem; inNow?: boolean }) {
   const busy = () => memoryWrites()[p.item.id] === "pending";
   const failed = () => memoryWrites()[p.item.id] === "failed";
 
-  return <View>{!p.inNow && editing() ? <View class="border-b border-border bg-card px-4 py-3.5 gap-3">
+  return <View>{!p.inNow && editing() ? <View class="border-b border-border ios:border-separator bg-card ios:bg-grouped-row px-4 py-3.5 gap-3">
     <Input testID={"memory-edit-input-" + p.item.id} value={textDraft()} onChange={({ value }) => textDraft.set(value)}
       placeholder="编辑记忆内容…" class="min-h-11 rounded-xl border border-border bg-background px-3 text-foreground"/>
-    <View class="flex-row flex-wrap gap-1.5">
+    <View class="flex-row flex-wrap rounded-xl bg-secondary ios:bg-grouped-fill p-1">
       {EDIT_SCOPES.map(scope => {
         const active = () => scopeDraft() === scope;
         return <Button testID={`memory-edit-scope-${p.item.id}-${scope}`}
           accessibilityLabel={"设为" + scope}
           onPress={() => { hapticSelection(); scopeDraft.set(scope); }}
-          class={`min-h-9 rounded-full px-3 justify-center border ${active() ? "bg-primary border-primary" : "bg-secondary border-border"}`}>
-          <Copy size={12} bold={active()} class={active() ? "text-primary-foreground" : "text-muted-foreground"}>{scope}</Copy>
+          class={`min-h-11 flex-1 items-center rounded-lg justify-center ${active() ? "bg-card ios:bg-grouped-row" : ""}`}>
+          <Copy size={14} bold={active()} muted={!active()}>{scope}</Copy>
         </Button>;
       })}
     </View>
@@ -86,16 +86,12 @@ export function MemoryRow(p: { item: MemoryItem; inNow?: boolean }) {
         title={busy() ? "保存中…" : "保存"} disabled={busy() || !textDraft().trim()}
         onPress={() => void saveEdit()}/>
     </View>
-  </View> : <View class={`${p.inNow ? "border-t" : "border-b"} border-border bg-card pl-4 pr-3 py-3.5 flex-row items-center gap-2`}>
+  </View> : <View class={`${p.inNow ? "border-t" : "border-b"} border-border ios:border-separator bg-card ios:bg-grouped-row pl-4 pr-3 py-3.5 flex-row items-center gap-2`}>
     <View class="min-w-0 flex-1 gap-1">
       <Copy size={15}>{p.item.text}</Copy>
       <View class="flex-row flex-wrap items-center gap-1.5">
-        {!p.inNow ? <View class="rounded-full bg-secondary px-2 py-0.5">
-          <Copy size={11} bold muted>{p.item.scope}</Copy>
-        </View> : null}
-        {!p.inNow && p.item.conversationId ? <View class="rounded-full bg-accent px-2 py-0.5">
-          <Copy size={11} bold class="text-accent-foreground">仅专题</Copy>
-        </View> : null}
+        {!p.inNow ? <Copy size={13} muted>{p.item.scope}</Copy> : null}
+        {!p.inNow && p.item.conversationId ? <Copy size={13} muted>仅专题</Copy> : null}
         <Copy size={12} muted lines={1}>{p.item.source}</Copy>
       </View>
       {failed() ? <Copy size={13} class="text-obf-warning-ink">删除失败，请重试。</Copy> : null}

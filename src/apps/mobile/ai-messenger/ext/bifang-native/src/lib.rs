@@ -996,21 +996,31 @@ impl Speech {
     }
 
     /// Starts live voice dictation into the EventHub (`speech_state` events).
-    pub async fn start(locale: Option<String>) -> Result<(), String> {
+    pub async fn start(session_id: f64, locale: Option<String>) -> Result<(), String> {
         #[cfg(target_os = "ios")]
         {
             let rt = bridge::runtime()?;
             let events = rt.events();
+            let session_id = session_id as u64;
+            speech::request(session_id);
             return bridge::run_on_tokio(async move {
-                speech::start(locale, events).await.map_err(|e| e.to_string())
+                speech::start(locale, session_id, events).await.map_err(|e| e.to_string())
             })
             .await;
         }
         #[cfg(not(target_os = "ios"))]
         {
-            let _ = locale;
+            let _ = (locale, session_id);
             Err("当前设备暂不支持原生语音识别".into())
         }
+    }
+
+    /// Loudest microphone buffer since the last read, normalized to 0..1.
+    pub fn level() -> f64 {
+        #[cfg(target_os = "ios")]
+        { speech::level() }
+        #[cfg(not(target_os = "ios"))]
+        { 0.0 }
     }
 
     /// Stops active voice dictation and returns the final recognized text.

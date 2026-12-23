@@ -39,7 +39,7 @@ test("save, amend and reopen a task without sending it or overwriting another dr
   await app.screenshot(".nsh/review/13-task-detail.png");
   await app.press("id:task-archive");
   await app.waitFor("text:已收起");
-  await app.press("label:返回");
+  await app.back();
   await app.waitFor(task);
   expect(app.value(input)).toBe(original);
   await app.waitFor("text:已收起");
@@ -47,7 +47,7 @@ test("save, amend and reopen a task without sending it or overwriting another dr
   await app.waitFor("text:恢复到此刻");
   await app.press("id:task-archive");
   await app.waitFor("text:本机草稿");
-  await app.press("label:返回");
+  await app.back();
   await app.waitFor("id:open-conversations");
   await app.press("id:open-conversations");
   await app.waitFor("id:thread-primary");

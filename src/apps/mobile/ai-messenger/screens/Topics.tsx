@@ -101,9 +101,9 @@ export function TopicsScreen(p: { close: () => void; revision: () => number }) {
         <Button testID={"thread-" + conv.id} selected={active}
           accessibilityLabel={label + (conv.unreadCount ? "，" + conv.unreadCount + " 条未读" : "") + (hasDraft() ? "，有草稿" : "")}
           onPress={() => { hapticSelection(); select(conv.id); }}
-          class={`min-w-0 flex-1 min-h-12 px-3 py-2 flex-row items-center gap-3 rounded-2xl active:opacity-60 ${active ? "bg-card border border-border" : ""}`}>
+          class={`min-w-0 flex-1 min-h-12 px-3 py-2 flex-row items-center gap-3 rounded-2xl active:opacity-60 ${active ? "bg-card" : ""}`}>
           <View class="w-6 items-center justify-center">
-            {direct ? <View class="rounded-full bg-card border border-border items-center justify-center" style={{ width: Math.max(28, 21 * fontScale()), height: Math.max(28, 21 * fontScale()) }}>
+            {direct ? <View class="rounded-full bg-card items-center justify-center" style={{ width: Math.max(28, 21 * fontScale()), height: Math.max(28, 21 * fontScale()) }}>
               <Copy bold size={13}>{Array.from(label)[0]}</Copy>
             </View> : <ControlIcon name={conv.kind === "primary" ? "chat" : "topic"} size={19} tone={active ? "link" : "default"}/>}
           </View>
@@ -124,11 +124,11 @@ export function TopicsScreen(p: { close: () => void; revision: () => number }) {
         {isTopic ? <Button testID={"topic-manage-" + conv.id} accessibilityLabel={"管理专题：" + label}
           expanded={managing()}
           onPress={() => startManageTopic(conv)}
-          class={`h-11 w-10 items-center justify-center rounded-xl active:bg-card ${managing() ? "bg-card border border-border" : ""}`}>
+          class={`h-11 w-10 items-center justify-center rounded-xl active:bg-card ${managing() ? "bg-card" : ""}`}>
           <ControlIcon name={managing() ? "close" : "edit"} size={15} tone={managing() ? "default" : "muted"}/>
         </Button> : null}
       </View>
-      {managing() ? <View class="mx-2 mb-1.5 rounded-2xl border border-border bg-card p-3 gap-2.5">
+      {managing() ? <View class="mx-2 mb-1.5 rounded-[14px] bg-card p-3 gap-2.5">
         <View class="flex-row items-center gap-2">
           <Input testID={"topic-rename-input-" + conv.id} accessibilityLabel="专题重命名" value={renameDraft()}
             onChange={({ value }) => renameDraft.set(value)}
@@ -223,7 +223,7 @@ export function TopicsScreen(p: { close: () => void; revision: () => number }) {
     <Scroll class="flex-1" keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" contentClass="px-3 pt-2 pb-4 gap-0.5">
       {state().conversations.filter(c => c.kind === "primary").map(threadRow)}
       <Button selected={activeTab() === "此刻"} onPress={() => { hapticSelection(); p.close(); activeTab.set("此刻"); }}
-        class={`min-h-12 px-3 flex-row gap-3 items-center rounded-2xl active:opacity-60 ${activeTab() === "此刻" ? "bg-card border border-border" : ""}`}>
+        class={`min-h-12 px-3 flex-row gap-3 items-center rounded-2xl active:opacity-60 ${activeTab() === "此刻" ? "bg-card" : ""}`}>
         <View class="w-6 items-center"><ControlIcon name="now" size={19} tone={activeTab() === "此刻" ? "link" : "default"}/></View>
         <Copy size={15} bold={activeTab() === "此刻"}>此刻</Copy>
       </Button>

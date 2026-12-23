@@ -1,0 +1,35 @@
+[Unit]
+Description=Bifang local code model
+After=network.target
+Before=bifang.service
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=bifang-model
+WorkingDirectory=/opt/bifang/model
+LoadCredential=review.key:/etc/bifang/review.key
+ExecStart=/opt/bifang/model/llama-server --model /opt/bifang/model/weights.gguf --alias qwen2.5-coder --host 127.0.0.1 --port 18375 --api-key-file %d/review.key --no-webui --no-slots --threads 2 --parallel 1 --ctx-size 16384 --n-predict 768 --temp 0 --no-context-shift --log-disable
+Restart=on-failure
+RestartSec=5
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+LockPersonality=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=3G
+CPUQuota=200%
+TasksMax=96
+
+[Install]
+WantedBy=multi-user.target

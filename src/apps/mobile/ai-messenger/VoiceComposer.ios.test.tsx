@@ -1,0 +1,62 @@
+import { expect, open, test } from "nsh/test";
+
+const input = "id:chat-message-input";
+const voice = "id:chat-voice";
+const phrase = "明早帮我看看 GitHub 上新合入的改动";
+
+test("dictation previews speech, discards on cancel and only commits to an editable draft", async () => {
+  const app = await open("./testing/VoiceComposerApp.tsx");
+  await app.waitFor("id:welcome-skip-login");
+  await app.press("id:welcome-skip-login");
+  await app.waitFor(voice);
+  expect(app.layout(voice)!.width).toBeGreaterThanOrEqual(44);
+  await app.wait(450);
+  await app.screenshot(".nsh/review/voice-idle.png");
+  await app.paste(input, { text: "晨报" });
+  await app.press(voice);
+  await app.waitFor("text:晨报 " + phrase);
+  expect(app.shows("label:发给毕方")).toBe(false);
+  expect(app.shows(input)).toBe(false);
+  expect(app.shows("id:chat-attach")).toBe(false);
+  await app.press("id:speech-cancel");
+  await app.waitFor(input);
+  expect(app.value(input)).toBe("晨报");
+  await app.clear(input);
+  await app.press(voice);
+  await app.waitFor("text:" + phrase);
+  await app.wait(3800);
+  expect(app.layout("id:speech-stop")!.width).toBeGreaterThanOrEqual(44);
+  expect(app.layout("id:speech-cancel")!.height).toBeGreaterThanOrEqual(44);
+  await app.screenshot(".nsh/review/voice-active.png");
+  await app.press("id:speech-stop");
+  await app.waitFor(input);
+  expect(app.value(input)).toBe(phrase);
+  expect(app.enabled("label:发给毕方")).toBe(true);
+  expect(app.layout(input)!.width).toBeGreaterThanOrEqual(app.layout(voice)!.width * 5);
+  expect(app.layout(input)!.y + app.layout(input)!.height <= app.layout(voice)!.y + 1).toBe(true);
+  await app.wait(350);
+  await app.screenshot(".nsh/review/voice-finished.png");
+  await app.press(voice);
+  await app.waitFor("label:关闭听写提示");
+  expect(app.value(input)).toBe(phrase);
+  expect(app.shows("label:打开系统设置")).toBe(true);
+  await app.press("label:关闭听写提示");
+  expect(app.shows("label:关闭听写提示")).toBe(false);
+}, 60_000);
+
+test("dark dictation keeps its controls visible and ends on opening conversations", async () => {
+  const app = await open("./testing/VoiceComposerApp.tsx", { colorScheme: "dark" });
+  await app.waitFor("id:welcome-skip-login");
+  await app.press("id:welcome-skip-login");
+  await app.waitFor(voice);
+  await app.press(voice);
+  await app.waitFor("text:" + phrase);
+  await app.wait(3600);
+  await app.screenshot(".nsh/review/voice-dark.png");
+  await app.press("id:open-conversations");
+  await app.waitFor("id:thread-primary");
+  await app.press("id:thread-primary");
+  await app.waitFor(input);
+  expect(app.value(input)).toBe(phrase);
+  expect(app.shows("id:speech-listening-bar")).toBe(false);
+}, 60_000);

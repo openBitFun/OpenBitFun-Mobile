@@ -27,18 +27,12 @@ export function WelcomeScreen() {
     <Scroll class="flex-1" contentClass="grow justify-between px-6 pt-5 pb-3 gap-6">
       <View class="grow justify-center py-6">
         <View class="items-center gap-5">
-          <View class="h-28 w-28 rounded-[34px] border border-border bg-card items-center justify-center">
+          <View class="h-28 w-28 items-center justify-center">
             <BifangSprite mood={pendingLogin() ? "running" : "idle"} size={88} interactive/>
           </View>
           <View class="items-center gap-2">
-            <Copy bold size={28}>毕方</Copy>
+            <Copy bold size={34}>毕方</Copy>
             <Copy size={15} muted class="text-center">记得你的习惯，也接得上电脑上的工作</Copy>
-          </View>
-          <View class="flex-row flex-wrap justify-center gap-2 pt-1">
-            {(["记得偏好", "接续电脑工作", "操作前先确认"] as const).map(tag =>
-              <View class="rounded-full border border-border bg-card px-3 py-1">
-                <Copy size={12} muted>{tag}</Copy>
-              </View>)}
           </View>
         </View>
       </View>
@@ -52,6 +46,8 @@ export function WelcomeScreen() {
             title={busy() ? "正在前往登录…" : "登录 OpenBitFun"} onPress={() => void startSignIn()}/>
           <Action variant="secondary" testID="welcome-configure-byo" title="连接自己的模型"
             onPress={openByoSetup}/>
+          <Action variant="secondary" testID="welcome-connect-host" title="连接远端毕方"
+            onPress={() => navigation.push({ name: "settings_plugins", setupHost: true })}/>
           <View role="button" focusable testID="welcome-skip-login" onPress={enterWorkspace}
             class="min-h-11 items-center justify-center active:opacity-60">
             <Copy size={13} muted>先浏览工作区</Copy>

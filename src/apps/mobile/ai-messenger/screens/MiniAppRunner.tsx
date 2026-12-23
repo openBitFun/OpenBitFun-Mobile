@@ -1,5 +1,5 @@
 import { Clipboard, effect, Keyboard, keyboardFrame, platform, safeArea, signal, View } from "nsh";
-import { Button, Input, Sheet } from "nsh/base";
+import { Button, Input, NavPage } from "nsh/base";
 import { NativeWaterTracker } from "../components/NativeWaterTracker";
 import { NativeUiApp } from "../components/NativeUiApp";
 import { MiniAppWebHost, type MiniAppCalendarRequest } from "../components/MiniAppWebHost";
@@ -34,12 +34,13 @@ import {
   saveMiniAppState,
   revertMiniAppRevision,
   setMiniAppOrientation,
+  miniAppOrientation,
   toggleMiniAppHideCoverPreview,
   toggleMiniAppPinned,
   toggleMiniAppSaved,
   toggleMiniAppShareNowDigest,
 } from "../store";
-import { ControlIcon, Copy } from "../ui";
+import { TaskSheet, ControlIcon, Copy } from "../ui";
 
 const QUICK_EDIT_SUGGESTIONS = ["改配色", "改布局", "加一个统计", "加一项输入"] as const;
 
@@ -187,9 +188,7 @@ export function MiniAppRunnerScreen(p: {
     void markMiniAppOpened(p.id);
   }
 
-  const glassChrome = platform.os === "ios";
-  const floatingPillClass = glassChrome ? "" : "bg-card border border-border";
-  const floatingGlassStyle = glassChrome ? { glassEffect: "regular" as const } : undefined;
+  const native = platform.os === "ios";
 
   function flashBanner(msg: string) {
     localBanner.set(msg);
@@ -258,8 +257,24 @@ export function MiniAppRunnerScreen(p: {
     return null;
   };
 
+  const runnerOrientations = () => {
+    const mode = miniAppOrientation();
+    if (mode === "portrait") return ["portrait" as const];
+    if (mode === "landscape") return ["landscape" as const, "landscape-left" as const, "landscape-right" as const];
+    return undefined;
+  };
+
+  function openMenu() {
+    hapticSelection();
+    confirmingReset.set(false);
+    confirmingDelete.set(false);
+    showCapabilities.set(false);
+    menuOpen.set(true);
+  }
+
   if (!available()) {
-    return <View class="flex-1 bg-background items-center justify-center px-6 gap-4">
+    return <NavPage title="小应用" headerVisible={native}>
+    <View class="flex-1 bg-background ios:bg-grouped items-center justify-center px-6 gap-4">
       <View class="h-14 w-14 rounded-2xl bg-secondary items-center justify-center">
         <ControlIcon name="apps" size={24} tone="muted"/>
       </View>
@@ -267,14 +282,23 @@ export function MiniAppRunnerScreen(p: {
         <Copy bold size={17}>找不到这个小应用了。</Copy>
         <Copy size={13} muted class="text-center">它可能已被删除，或尚未完成校验。</Copy>
       </View>
-      <Button testID="miniapp-missing-back" onPress={() => { hapticSelection(); navigation.pop(); }}
+      {native ? null : <Button testID="miniapp-missing-back" onPress={() => { hapticSelection(); navigation.pop(); }}
         class="min-h-11 rounded-full bg-primary px-6 justify-center active:opacity-80">
         <Copy size={14} bold class="text-primary-foreground">返回</Copy>
-      </Button>
-    </View>;
+      </Button>}
+    </View></NavPage>;
   }
 
-  return <View testID={"miniapp-runner-" + p.id} class="flex-1 bg-background">
+  return <NavPage title={centerStatus()?.text ?? title()} headerVisible={native} headerTransparent headerShadowVisible={false}
+    headerClass="text-label tint-label" ios={{
+      supportedOrientations: runnerOrientations(),
+      headerRightItems: [
+        ...(centerStatus()?.canRevert ? [{ key: "miniapp-runner-quick-revert", label: "撤销", symbol: "arrow.uturn.backward",
+          onPress: () => void revertMiniAppRevision(p.id) }] : []),
+        { key: "miniapp-runner-menu", symbol: "ellipsis", label: "小应用操作", onPress: openMenu }
+      ]
+    }} android={{ supportedOrientations: runnerOrientations() }}>
+    <View testID={"miniapp-runner-" + p.id} class="flex-1 bg-background">
     {isWater() ? <NativeWaterTracker
       title={title()}
       source={record()?.source ?? ""}
@@ -308,18 +332,16 @@ export function MiniAppRunnerScreen(p: {
       onCalendarRequest={req => calendarRequest.set(req)}
     />}
 
-    <View class="absolute left-0 right-0" style={{ top: safeArea().top + 4, pointerEvents: "box-none" }}>
+    {native ? null : <View class="absolute left-0 right-0" style={{ top: safeArea().top + 4, pointerEvents: "box-none" }}>
       <View class="px-4 pb-1 flex-row items-center justify-between gap-2" style={{ pointerEvents: "box-none" }}>
         <Button testID="miniapp-runner-back" accessibilityLabel="返回"
           onPress={() => { hapticSelection(); navigation.pop(); }}
-          class={`w-10 h-10 rounded-full items-center justify-center active:opacity-60 ${floatingPillClass}`}
-          style={floatingGlassStyle}>
+          class="w-10 h-10 rounded-full items-center justify-center active:opacity-60 bg-card border border-border">
           <ControlIcon name="back" size={20}/>
         </Button>
 
         {centerStatus() ? <View
-          class={`min-h-9 rounded-full px-3.5 flex-row items-center gap-2 ${floatingPillClass}`}
-          style={floatingGlassStyle}>
+          class="min-h-9 rounded-full px-3.5 flex-row items-center gap-2 bg-card border border-border">
           <Copy size={12} bold lines={1}>{centerStatus()!.text}</Copy>
           {centerStatus()!.canRevert ? <Button testID="miniapp-runner-quick-revert"
             onPress={() => void revertMiniAppRevision(p.id)}
@@ -329,228 +351,21 @@ export function MiniAppRunnerScreen(p: {
         </View> : <View/>}
 
         <Button testID="miniapp-runner-menu" accessibilityLabel="小应用操作" hasPopup
-          onPress={() => {
-            hapticSelection();
-            confirmingReset.set(false);
-            confirmingDelete.set(false);
-            showCapabilities.set(false);
-            menuOpen.set(true);
-          }}
-          class={`w-10 h-10 rounded-full items-center justify-center active:opacity-60 ${floatingPillClass}`}
-          style={floatingGlassStyle}>
+          onPress={openMenu}
+          class="w-10 h-10 rounded-full items-center justify-center active:opacity-60 bg-card border border-border">
           <ControlIcon name="more" size={20}/>
         </Button>
       </View>
-    </View>
+    </View>}
 
-    <Sheet open={menuOpen()} side="bottom" closeOnSwipe accessibilityLabel="小应用操作"
-      onOpenChange={e => {
-        menuOpen.set(e.open);
-        if (!e.open) {
-          confirmingReset.set(false);
-          confirmingDelete.set(false);
-        }
-      }}
-      popupClass="bg-card rounded-t-3xl border-t border-border">
-      <View class="px-5 pt-4 gap-2.5" style={{ paddingBottom: Math.max(20, safeArea().bottom + 12) }}>
-        <View class="flex-row items-center justify-between gap-3 pb-1">
-          <View class="min-w-0 flex-1 gap-0.5">
-            <Copy bold size={17} lines={1}>{title()}</Copy>
-            <Copy size={12} muted lines={1}>
-              {isCustom()
-                ? `个人小应用 · 第 ${Math.max(1, record()?.sourceRevision ?? 1)} 版${pinned() ? " · 已置顶到此刻" : ""}`
-                : (pinned() ? "内置小应用 · 已置顶到此刻" : "内置小应用 · 离线本地存储")}
-            </Copy>
-          </View>
-          <Button accessibilityLabel="关闭菜单" onPress={() => menuOpen.set(false)}
-            class="h-10 w-10 rounded-full bg-secondary items-center justify-center active:opacity-70">
-            <ControlIcon name="close" size={16}/>
-          </Button>
-        </View>
-
-        {isCustom() ? <Button testID="miniapp-runner-edit"
-          onPress={() => {
-            hapticSelection();
-            menuOpen.set(false);
-            editOpen.set(true);
-          }}
-          class="min-h-12 rounded-2xl bg-primary px-4 flex-row items-center justify-between active:opacity-85">
-          <View class="flex-row items-center gap-3">
-            <ControlIcon name="edit" size={18} inverted/>
-            <Copy size={15} bold class="text-primary-foreground">让毕方改一改</Copy>
-          </View>
-          <Copy size={12} class="text-primary-foreground">保留数据</Copy>
-        </Button> : null}
-
-        {isCustom() && record()?.prevSource ? <Button testID="miniapp-runner-revert"
-          onPress={() => {
-            menuOpen.set(false);
-            void revertMiniAppRevision(p.id);
-          }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
-          <View class="flex-row items-center gap-3">
-            <ControlIcon name="refresh" size={18} tone="link"/>
-            <Copy size={15} bold>撤销上次修改</Copy>
-          </View>
-          <Copy size={12} muted>保留当前数据</Copy>
-        </Button> : null}
-
-        {isCustom() ? <Button testID="miniapp-runner-toggle-save"
-          onPress={() => {
-            void toggleMiniAppSaved(p.id);
-            menuOpen.set(false);
-          }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
-          <View class="flex-row items-center gap-3">
-            <ControlIcon name="memory" size={18} tone={saved() ? "link" : "default"}/>
-            <Copy size={15} bold>{saved() ? "移出小应用收藏" : "收藏到小应用"}</Copy>
-          </View>
-          {saved() ? <Copy size={12} bold class="text-obf-link">已收藏</Copy> : null}
-        </Button> : null}
-
-        <Button testID="miniapp-runner-toggle-pin"
-          onPress={() => {
-            void toggleMiniAppPinned(p.id);
-            menuOpen.set(false);
-          }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
-          <View class="flex-row items-center gap-3">
-            <ControlIcon name="pin" size={18} tone={pinned() ? "link" : "default"}/>
-            <Copy size={15} bold>{pinned() ? "从「此刻」取消置顶" : "置顶到「此刻」"}</Copy>
-          </View>
-          {pinned() ? <Copy size={12} bold class="text-obf-link">已置顶</Copy> : null}
-        </Button>
-
-        <Button testID="miniapp-runner-toggle-cover"
-          onPress={() => {
-            void toggleMiniAppHideCoverPreview(p.id);
-            menuOpen.set(false);
-          }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
-          <View class="flex-row items-center gap-3">
-            <ControlIcon name="eyeOff" size={18} tone={hideCover() ? "link" : "default"}/>
-            <Copy size={15} bold>{hideCover() ? "显示封面预览" : "隐藏封面预览"}</Copy>
-          </View>
-          {hideCover() ? <Copy size={12} bold class="text-obf-link">已隐藏</Copy> : null}
-        </Button>
-
-        {isCustom() ? <Button testID="miniapp-runner-toggle-digest"
-          onPress={() => {
-            void toggleMiniAppShareNowDigest(p.id);
-            menuOpen.set(false);
-          }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
-          <View class="flex-row items-center gap-3 min-w-0 flex-1">
-            <ControlIcon name="now" size={18} tone={shareNowDigest() ? "link" : "default"}/>
-            <View class="gap-0.5 min-w-0 flex-1">
-              <Copy size={15} bold lines={1}>在「此刻」展示数据摘要</Copy>
-              <Copy size={11} muted lines={1}>仅本地计算进度，不上传模型</Copy>
-            </View>
-          </View>
-          {shareNowDigest() ? <Copy size={12} bold class="text-obf-link">已授权</Copy> : null}
-        </Button> : null}
-
-        <Button testID="miniapp-runner-copy-link"
-          onPress={() => void copyQuickLink()}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
-          <View class="flex-row items-center gap-3">
-            <ControlIcon name="link" size={18} tone="default"/>
-            <Copy size={15} bold>复制直达链接</Copy>
-          </View>
-          <Copy size={12} muted>快捷方式</Copy>
-        </Button>
-
-        <Button testID="miniapp-runner-capabilities"
-          onPress={() => { hapticSelection(); showCapabilities.set(!showCapabilities()); }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
-          <View class="flex-row items-center gap-3">
-            <ControlIcon name="shield" size={18} tone="default"/>
-            <Copy size={15} bold>当前宿主能力矩阵</Copy>
-          </View>
-          <Copy size={12} muted>{caps().platform}</Copy>
-        </Button>
-
-        {showCapabilities() ? <View class="rounded-2xl border border-border bg-background p-3.5 gap-1.5">
-          <Copy size={12} muted>
-            {`沙箱运行时：WebView + ${caps().sqlite ? "SQLite" : "Web 存储"} · 搜图代理：${caps().imageSearch ? "可用" : "不支持"}`}
-          </Copy>
-          <Copy size={12} muted>
-            {`系统日历：${caps().calendarMutate ? "读写改删可用" : (caps().calendarRead ? "只读/创建" : "当前平台降级为剪贴板")}`}
-          </Copy>
-          <Copy size={12} muted>
-            {`方向锁定：${caps().orientationLock ? "支持" : "桌面端不支持"} · 捷径入口：${caps().desktopShortcut}`}
-          </Copy>
-        </View> : null}
-
-        {isCustom() && record()?.conversationId && p.source !== "chat" ? <Button testID="miniapp-runner-origin"
-          onPress={jumpToSourceMessage}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center justify-between active:opacity-75">
-          <View class="flex-row items-center gap-3">
-            <ControlIcon name="chat" size={18} tone="default"/>
-            <Copy size={15} bold>查看来源对话</Copy>
-          </View>
-          <ControlIcon name="chevron" size={16} tone="muted"/>
-        </Button> : null}
-
-        {confirmingReset() ? <View class="rounded-2xl border border-border bg-background p-3.5 gap-2.5">
-          <Copy size={13} muted>将清空该小应用保存在本机的全部录入数据，应用本身会保留。</Copy>
-          <View class="flex-row gap-2">
-            <Button onPress={() => confirmingReset.set(false)}
-              class="flex-1 min-h-10 rounded-xl bg-secondary items-center justify-center active:opacity-75">
-              <Copy size={13} bold>取消</Copy>
-            </Button>
-            <Button testID="miniapp-runner-reset-confirm" disabled={resetting()}
-              onPress={() => void confirmReset()}
-              class="flex-1 min-h-10 rounded-xl bg-destructive items-center justify-center disabled:opacity-50 active:opacity-80">
-              <Copy size={13} bold class="text-destructive-foreground">{resetting() ? "重置中…" : "确认重置"}</Copy>
-            </Button>
-          </View>
-        </View> : <Button testID="miniapp-runner-reset"
-          onPress={() => {
-            hapticSelection();
-            confirmingDelete.set(false);
-            confirmingReset.set(true);
-          }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center gap-3 active:opacity-75">
-          <ControlIcon name="refresh" size={18} tone="danger"/>
-          <Copy size={15} bold class="text-destructive">重置应用数据</Copy>
-        </Button>}
-
-        {isCustom() ? (confirmingDelete() ? <View class="rounded-2xl border border-border bg-background p-3.5 gap-2.5">
-          <Copy size={13} muted>将彻底删除此小应用及其保存在本机的数据，无法恢复。</Copy>
-          <View class="flex-row gap-2">
-            <Button onPress={() => confirmingDelete.set(false)}
-              class="flex-1 min-h-10 rounded-xl bg-secondary items-center justify-center active:opacity-75">
-              <Copy size={13} bold>取消</Copy>
-            </Button>
-            <Button testID="miniapp-runner-delete-confirm" disabled={deleting()}
-              onPress={() => void confirmDelete()}
-              class="flex-1 min-h-10 rounded-xl bg-destructive items-center justify-center disabled:opacity-50 active:opacity-80">
-              <Copy size={13} bold class="text-destructive-foreground">{deleting() ? "删除中…" : "彻底删除"}</Copy>
-            </Button>
-          </View>
-        </View> : <Button testID="miniapp-runner-delete"
-          onPress={() => {
-            hapticSelection();
-            confirmingReset.set(false);
-            confirmingDelete.set(true);
-          }}
-          class="min-h-12 rounded-2xl bg-secondary px-4 flex-row items-center gap-3 active:opacity-75">
-          <ControlIcon name="trash" size={18} tone="danger"/>
-          <Copy size={15} bold class="text-destructive">彻底删除</Copy>
-        </Button>) : null}
-      </View>
-    </Sheet>
-
-    <Sheet open={editOpen()} side="bottom" closeOnSwipe accessibilityLabel="让毕方改一改"
-      onOpenChange={e => editOpen.set(e.open)}
-      popupClass="bg-card rounded-t-3xl border-t border-border">
-      <View class="px-5 pt-4 gap-3"
+    <TaskSheet open={menuOpen() || editOpen()} title={editOpen() ? "让毕方改一改" : "小应用操作"}
+      close={() => { menuOpen.set(false); editOpen.set(false); }}>
+      {editOpen() ? <View class="px-5 pt-4 gap-3"
         style={{ paddingBottom: Math.max(20, keyboardFrame().height || safeArea().bottom + 12) }}>
         <View class="flex-row items-center justify-between gap-3">
           <Copy bold size={17}>让毕方改一改</Copy>
           <Button accessibilityLabel="关闭修改框" onPress={() => editOpen.set(false)}
-            class="h-10 w-10 rounded-full bg-secondary items-center justify-center active:opacity-70">
+            class="h-11 w-11 items-center justify-center active:opacity-70">
             <ControlIcon name="close" size={16}/>
           </Button>
         </View>
@@ -583,12 +398,198 @@ export function MiniAppRunnerScreen(p: {
             <Copy size={13} bold class="text-primary-foreground">发送修改</Copy>
           </Button>
         </View>
-      </View>
-    </Sheet>
+      </View> :
+      <View class="px-5 pt-4 gap-1 pb-5">
+        <View class="flex-row items-center justify-between gap-3 pb-1">
+          <View class="min-w-0 flex-1 gap-0.5">
+            <Copy bold size={17} lines={1}>{title()}</Copy>
+            <Copy size={12} muted lines={1}>
+              {isCustom()
+                ? `个人小应用 · 第 ${Math.max(1, record()?.sourceRevision ?? 1)} 版${pinned() ? " · 已置顶到此刻" : ""}`
+                : (pinned() ? "内置小应用 · 已置顶到此刻" : "内置小应用 · 离线本地存储")}
+            </Copy>
+          </View>
+          <Button accessibilityLabel="关闭菜单" onPress={() => menuOpen.set(false)}
+            class="h-11 w-11 items-center justify-center active:opacity-70">
+            <ControlIcon name="close" size={16}/>
+          </Button>
+        </View>
 
-    <Sheet open={!!calendarRequest()} side="bottom" closeOnSwipe accessibilityLabel="确认日历操作"
-      onOpenChange={e => { if (!e.open) dismissCalendarRequest(false); }}
-      popupClass="bg-card rounded-t-3xl border-t border-border">
+        {isCustom() ? <Button testID="miniapp-runner-edit"
+          onPress={() => {
+            hapticSelection();
+            menuOpen.set(false);
+            editOpen.set(true);
+          }}
+          class="min-h-12 rounded-2xl bg-primary px-4 flex-row items-center justify-between active:opacity-85">
+          <View class="flex-row items-center gap-3">
+            <ControlIcon name="edit" size={18} inverted/>
+            <Copy size={15} bold class="text-primary-foreground">让毕方改一改</Copy>
+          </View>
+          <Copy size={12} class="text-primary-foreground">保留数据</Copy>
+        </Button> : null}
+
+        {isCustom() && record()?.prevSource ? <Button testID="miniapp-runner-revert"
+          onPress={() => {
+            menuOpen.set(false);
+            void revertMiniAppRevision(p.id);
+          }}
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
+          <View class="flex-row items-center gap-3">
+            <ControlIcon name="refresh" size={18} tone="link"/>
+            <Copy size={15} bold>撤销上次修改</Copy>
+          </View>
+          <Copy size={12} muted>保留当前数据</Copy>
+        </Button> : null}
+
+        {isCustom() ? <Button testID="miniapp-runner-toggle-save"
+          onPress={() => {
+            void toggleMiniAppSaved(p.id);
+            menuOpen.set(false);
+          }}
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
+          <View class="flex-row items-center gap-3">
+            <ControlIcon name="memory" size={18} tone={saved() ? "link" : "default"}/>
+            <Copy size={15} bold>{saved() ? "移出小应用收藏" : "收藏到小应用"}</Copy>
+          </View>
+          {saved() ? <Copy size={12} bold class="text-obf-link">已收藏</Copy> : null}
+        </Button> : null}
+
+        <Button testID="miniapp-runner-toggle-pin"
+          onPress={() => {
+            void toggleMiniAppPinned(p.id);
+            menuOpen.set(false);
+          }}
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
+          <View class="flex-row items-center gap-3">
+            <ControlIcon name="pin" size={18} tone={pinned() ? "link" : "default"}/>
+            <Copy size={15} bold>{pinned() ? "从「此刻」取消置顶" : "置顶到「此刻」"}</Copy>
+          </View>
+          {pinned() ? <Copy size={12} bold class="text-obf-link">已置顶</Copy> : null}
+        </Button>
+
+        <Button testID="miniapp-runner-toggle-cover"
+          onPress={() => {
+            void toggleMiniAppHideCoverPreview(p.id);
+            menuOpen.set(false);
+          }}
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
+          <View class="flex-row items-center gap-3">
+            <ControlIcon name="eyeOff" size={18} tone={hideCover() ? "link" : "default"}/>
+            <Copy size={15} bold>{hideCover() ? "显示封面预览" : "隐藏封面预览"}</Copy>
+          </View>
+          {hideCover() ? <Copy size={12} bold class="text-obf-link">已隐藏</Copy> : null}
+        </Button>
+
+        {isCustom() ? <Button testID="miniapp-runner-toggle-digest"
+          onPress={() => {
+            void toggleMiniAppShareNowDigest(p.id);
+            menuOpen.set(false);
+          }}
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
+          <View class="flex-row items-center gap-3 min-w-0 flex-1">
+            <ControlIcon name="now" size={18} tone={shareNowDigest() ? "link" : "default"}/>
+            <View class="gap-0.5 min-w-0 flex-1">
+              <Copy size={15} bold lines={1}>在「此刻」展示数据摘要</Copy>
+              <Copy size={11} muted lines={1}>仅本地计算进度，不上传模型</Copy>
+            </View>
+          </View>
+          {shareNowDigest() ? <Copy size={12} bold class="text-obf-link">已授权</Copy> : null}
+        </Button> : null}
+
+        <Button testID="miniapp-runner-copy-link"
+          onPress={() => void copyQuickLink()}
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
+          <View class="flex-row items-center gap-3">
+            <ControlIcon name="link" size={18} tone="default"/>
+            <Copy size={15} bold>复制直达链接</Copy>
+          </View>
+          <Copy size={12} muted>快捷方式</Copy>
+        </Button>
+
+        <Button testID="miniapp-runner-capabilities"
+          onPress={() => { hapticSelection(); showCapabilities.set(!showCapabilities()); }}
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
+          <View class="flex-row items-center gap-3">
+            <ControlIcon name="shield" size={18} tone="default"/>
+            <Copy size={15} bold>当前宿主能力矩阵</Copy>
+          </View>
+          <Copy size={12} muted>{caps().platform}</Copy>
+        </Button>
+
+        {showCapabilities() ? <View class="px-2 pb-3 gap-1.5">
+          <Copy size={12} muted>
+            {`沙箱运行时：WebView + ${caps().sqlite ? "SQLite" : "Web 存储"} · 搜图代理：${caps().imageSearch ? "可用" : "不支持"}`}
+          </Copy>
+          <Copy size={12} muted>
+            {`系统日历：${caps().calendarMutate ? "读写改删可用" : (caps().calendarRead ? "只读/创建" : "当前平台降级为剪贴板")}`}
+          </Copy>
+          <Copy size={12} muted>
+            {`方向锁定：${caps().orientationLock ? "支持" : "桌面端不支持"} · 捷径入口：${caps().desktopShortcut}`}
+          </Copy>
+        </View> : null}
+
+        {isCustom() && record()?.conversationId && p.source !== "chat" ? <Button testID="miniapp-runner-origin"
+          onPress={jumpToSourceMessage}
+          class="min-h-12 border-t border-border px-1 flex-row items-center justify-between active:opacity-75">
+          <View class="flex-row items-center gap-3">
+            <ControlIcon name="chat" size={18} tone="default"/>
+            <Copy size={15} bold>查看来源对话</Copy>
+          </View>
+          <ControlIcon name="chevron" size={16} tone="muted"/>
+        </Button> : null}
+
+        {confirmingReset() ? <View class="rounded-2xl border border-border bg-background p-3.5 gap-2.5">
+          <Copy size={13} muted>将清空该小应用保存在本机的全部录入数据，应用本身会保留。</Copy>
+          <View class="flex-row gap-2">
+            <Button onPress={() => confirmingReset.set(false)}
+              class="flex-1 min-h-10 rounded-xl bg-secondary items-center justify-center active:opacity-75">
+              <Copy size={13} bold>取消</Copy>
+            </Button>
+            <Button testID="miniapp-runner-reset-confirm" disabled={resetting()}
+              onPress={() => void confirmReset()}
+              class="flex-1 min-h-10 rounded-xl bg-destructive items-center justify-center disabled:opacity-50 active:opacity-80">
+              <Copy size={13} bold class="text-destructive-foreground">{resetting() ? "重置中…" : "确认重置"}</Copy>
+            </Button>
+          </View>
+        </View> : <Button testID="miniapp-runner-reset"
+          onPress={() => {
+            hapticSelection();
+            confirmingDelete.set(false);
+            confirmingReset.set(true);
+          }}
+          class="min-h-12 border-t border-border px-1 flex-row items-center gap-3 active:opacity-75">
+          <ControlIcon name="refresh" size={18} tone="danger"/>
+          <Copy size={15} bold class="text-destructive">重置应用数据</Copy>
+        </Button>}
+
+        {isCustom() ? (confirmingDelete() ? <View class="rounded-2xl border border-border bg-background p-3.5 gap-2.5">
+          <Copy size={13} muted>将彻底删除此小应用及其保存在本机的数据，无法恢复。</Copy>
+          <View class="flex-row gap-2">
+            <Button onPress={() => confirmingDelete.set(false)}
+              class="flex-1 min-h-10 rounded-xl bg-secondary items-center justify-center active:opacity-75">
+              <Copy size={13} bold>取消</Copy>
+            </Button>
+            <Button testID="miniapp-runner-delete-confirm" disabled={deleting()}
+              onPress={() => void confirmDelete()}
+              class="flex-1 min-h-10 rounded-xl bg-destructive items-center justify-center disabled:opacity-50 active:opacity-80">
+              <Copy size={13} bold class="text-destructive-foreground">{deleting() ? "删除中…" : "彻底删除"}</Copy>
+            </Button>
+          </View>
+        </View> : <Button testID="miniapp-runner-delete"
+          onPress={() => {
+            hapticSelection();
+            confirmingReset.set(false);
+            confirmingDelete.set(true);
+          }}
+          class="min-h-12 border-t border-border px-1 flex-row items-center gap-3 active:opacity-75">
+          <ControlIcon name="trash" size={18} tone="danger"/>
+          <Copy size={15} bold class="text-destructive">彻底删除</Copy>
+        </Button>) : null}
+      </View>}
+    </TaskSheet>
+
+    <TaskSheet open={!!calendarRequest()} title="确认日历操作" close={() => dismissCalendarRequest(false)}>
       {calendarRequest() ? (() => {
         const req = calendarRequest()!;
         const info = formatCalendarActionSummary(req.action, req.params);
@@ -599,11 +600,11 @@ export function MiniAppRunnerScreen(p: {
           <View class="flex-row items-center justify-between gap-3">
             <Copy bold size={17}>{info.actionLabel}</Copy>
             <Button accessibilityLabel="关闭" onPress={() => dismissCalendarRequest(false)}
-              class="h-10 w-10 rounded-full bg-secondary items-center justify-center active:opacity-70">
+              class="h-11 w-11 items-center justify-center active:opacity-70">
               <ControlIcon name="close" size={16}/>
             </Button>
           </View>
-          <View class="rounded-2xl border border-border bg-background p-3.5 gap-1.5">
+          <View class="px-2 pb-3 gap-1.5">
             <Copy bold size={15}>{info.title}</Copy>
             <Copy size={13} muted>{info.timeLabel}</Copy>
             {info.locationLabel ? <Copy size={13} muted>{`地点：${info.locationLabel}`}</Copy> : null}
@@ -630,6 +631,7 @@ export function MiniAppRunnerScreen(p: {
           </View>
         </View>;
       })() : null}
-    </Sheet>
-  </View>;
+    </TaskSheet>
+    </View>
+  </NavPage>;
 }

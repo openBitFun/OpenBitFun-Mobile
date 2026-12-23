@@ -1,0 +1,34 @@
+[Unit]
+Description=Bifang personal automation host
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=bifang
+WorkingDirectory=/opt/bifang
+StateDirectory=bifang
+StateDirectoryMode=0700
+UMask=0077
+EnvironmentFile=/etc/bifang/automation.env
+ExecStart=/opt/bifang/node /opt/bifang/cli.mjs serve
+Restart=on-failure
+RestartSec=5
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryMax=768M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

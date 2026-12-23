@@ -58,16 +58,13 @@ export function CalendarEvents(p: { onVisible: (visible: boolean) => void; onCou
   }
 
   return <View>{items().length ? <View class="px-4 gap-2">
-    <View class="px-1 flex-row items-center gap-2">
-      <ControlIcon name="calendar" size={16} tone="link"/>
-      <Copy size={16} bold>近期日程</Copy>
-    </View>
-    <View class="rounded-2xl border border-border bg-card overflow-hidden">
+    <Copy size={13} muted class="px-4">近期日程</Copy>
+    <View class="rounded-[14px] bg-card ios:bg-grouped-row overflow-hidden">
       {items().map((ev, idx) => <Button testID={"calendar-event-" + ev.id}
         onPress={() => prepareEvent(ev)}
-        class={`min-h-14 px-4 py-3 flex-row items-center gap-3 active:bg-secondary ${idx > 0 ? "border-t border-border" : ""}`}>
+        class={`min-h-14 px-4 py-3 flex-row items-center gap-3 active:bg-secondary ${idx > 0 ? "border-t border-border ios:border-separator" : ""}`}>
         <View class="min-w-0 flex-1 gap-0.5">
-          <Copy size={15} bold lines={1}>{ev.title}</Copy>
+          <Copy size={17} lines={1}>{ev.title}</Copy>
           <Copy size={13} class="text-obf-link" lines={1}>{eventTime(ev)}{ev.location ? " · " + ev.location : ""}</Copy>
         </View>
         <ControlIcon name="chevron" size={16} tone="muted"/>

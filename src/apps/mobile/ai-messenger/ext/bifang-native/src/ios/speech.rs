@@ -23,10 +23,13 @@ use objc2_speech::{
     SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus,
 };
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::oneshot;
 
 struct ActiveSpeech {
+    session_id: u64,
+    power: Arc<AtomicU32>,
     engine: Retained<AVAudioEngine>,
     request: Retained<SFSpeechAudioBufferRecognitionRequest>,
     task: Retained<SFSpeechRecognitionTask>,
@@ -41,6 +44,9 @@ unsafe impl Send for ActiveSpeech {}
 struct SendRequest(Retained<SFSpeechAudioBufferRecognitionRequest>);
 unsafe impl Send for SendRequest {}
 unsafe impl Sync for SendRequest {}
+
+// A stop during iOS permission prompts invalidates the pending start.
+static REQUESTED: AtomicU64 = AtomicU64::new(0);
 
 static ACTIVE_SPEECH: OnceLock<Mutex<Option<ActiveSpeech>>> = OnceLock::new();
 
@@ -111,8 +117,47 @@ async fn ensure_speech_and_mic_access() -> Result<()> {
     Ok(())
 }
 
-fn teardown_active() -> String {
-    let prev = active_slot().lock().unwrap().take();
+// No allocations, locks or UI callbacks on the audio render thread. Only
+// retain peak mean-square power between reads, never the microphone samples.
+fn meter(buffer: &AVAudioPCMBuffer, power: &AtomicU32) {
+    unsafe {
+        let frames = buffer.frameLength() as usize;
+        let channels = buffer.floatChannelData();
+        if frames == 0 || channels.is_null() {
+            return;
+        }
+        // AVAudioPCMBuffer guarantees frameLength readable frames per channel
+        // at its reported stride, including interleaved input.
+        let samples = (*channels).as_ptr();
+        let stride = buffer.stride();
+        let mut sum = 0.0_f32;
+        for i in 0..frames {
+            let sample = *samples.add(i * stride);
+            sum += sample * sample;
+        }
+        if sum.is_finite() {
+            // Positive IEEE-754 floats have the same ordering as their bits.
+            power.fetch_max((sum / frames as f32).to_bits(), Ordering::Relaxed);
+        }
+    }
+}
+
+pub fn level() -> f64 {
+    let slot = active_slot().lock().unwrap();
+    let Some(active) = slot.as_ref() else { return 0.0 };
+    let power = f32::from_bits(active.power.swap(0, Ordering::Relaxed)) as f64;
+    // Speech range of -55 to -10 dBFS. Silence maps to a flat baseline.
+    ((10.0 * power.log10() + 55.0) / 45.0).clamp(0.0, 1.0)
+}
+
+fn teardown_active(session: Option<u64>) -> String {
+    let prev = {
+        let mut slot = active_slot().lock().unwrap();
+        if session.is_some() && slot.as_ref().map(|s| s.session_id) != session {
+            return String::new();
+        }
+        slot.take()
+    };
     let Some(active) = prev else {
         return String::new();
     };
@@ -131,9 +176,22 @@ fn teardown_active() -> String {
     active.latest_text.lock().unwrap().clone()
 }
 
-pub async fn start(locale: Option<String>, events: Arc<EventHub>) -> Result<()> {
+pub fn request(session_id: u64) {
+    REQUESTED.store(session_id, Ordering::Release);
+}
+
+pub async fn start(locale: Option<String>, session_id: u64, events: Arc<EventHub>) -> Result<()> {
     ensure_speech_and_mic_access().await?;
-    let _ = teardown_active();
+    // A second request can finish its permission prompt while the first is
+    // setting up its audio tap. Only the latest session may own the engine.
+    static START_LOCK: Mutex<()> = Mutex::new(());
+    let _setup = START_LOCK.lock().unwrap();
+    if REQUESTED.load(Ordering::Acquire) != session_id {
+        return Ok(());
+    }
+    let _ = teardown_active(None);
+    let power = Arc::new(AtomicU32::new(0));
+    let tap_power = power.clone();
 
     let locale_id = locale
         .map(|s| s.trim().to_string())
@@ -196,20 +254,22 @@ pub async fn start(locale: Option<String>, events: Arc<EventHub>) -> Result<()> 
                     let is_final = res.isFinal();
                     *latest_for_cb.lock().unwrap() = transcript.clone();
                     events_for_cb.push(NativeEvent::SpeechState {
+                        session_id,
                         active: !is_final,
                         transcript,
                         is_final,
                         error: None,
                     });
                     if is_final {
-                        let _ = teardown_active();
+                        let _ = teardown_active(Some(session_id));
                     }
                     return;
                 }
                 if let Some(err) = error.as_ref() {
                     let msg = err.localizedDescription().to_string();
-                    let final_text = teardown_active();
+                    let final_text = teardown_active(Some(session_id));
                     events_for_cb.push(NativeEvent::SpeechState {
+                        session_id,
                         active: false,
                         transcript: final_text,
                         is_final: true,
@@ -224,6 +284,7 @@ pub async fn start(locale: Option<String>, events: Arc<EventHub>) -> Result<()> 
         let req_for_tap = SendRequest(request.clone());
         let tap_block = RcBlock::new(
             move |buffer: NonNull<AVAudioPCMBuffer>, _when: NonNull<AVAudioTime>| {
+                meter(buffer.as_ref(), &tap_power);
                 req_for_tap.0.appendAudioPCMBuffer(buffer.as_ref());
             },
         );
@@ -246,6 +307,8 @@ pub async fn start(locale: Option<String>, events: Arc<EventHub>) -> Result<()> 
         }
 
         ActiveSpeech {
+            session_id,
+            power,
             engine,
             request,
             task,
@@ -254,7 +317,12 @@ pub async fn start(locale: Option<String>, events: Arc<EventHub>) -> Result<()> 
     };
 
     *active_slot().lock().unwrap() = Some(active);
+    if REQUESTED.load(Ordering::Acquire) != session_id {
+        teardown_active(Some(session_id));
+        return Ok(());
+    }
     events.push(NativeEvent::SpeechState {
+        session_id,
         active: true,
         transcript: String::new(),
         is_final: false,
@@ -264,8 +332,10 @@ pub async fn start(locale: Option<String>, events: Arc<EventHub>) -> Result<()> 
 }
 
 pub fn stop(events: Arc<EventHub>) -> String {
-    let transcript = teardown_active();
+    let session_id = REQUESTED.swap(0, Ordering::AcqRel);
+    let transcript = teardown_active(Some(session_id));
     events.push(NativeEvent::SpeechState {
+        session_id,
         active: false,
         transcript: transcript.clone(),
         is_final: true,

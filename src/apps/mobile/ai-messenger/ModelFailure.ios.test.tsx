@@ -32,7 +32,7 @@ test("an unreachable model keeps the request editable without resending", async 
   await app.waitFor("id:model-test-button");
   await app.press("id:model-test-button");
   await app.waitFor("text:连接失败，请检查网络、接口地址、模型名称和密钥。", { timeout: 45000 });
-  await app.press("label:返回");
+  await app.back();
   await app.waitFor(input);
   expect(app.value(input)).toBe("先列出议题\n\n" + request);
   expect(app.texts().filter(text => text === request).length).toBe(1);

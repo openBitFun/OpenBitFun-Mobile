@@ -53,7 +53,7 @@ test("skipping login enters a zero-mock 3-tab X-style workspace (对话 / 此刻
     await app.screenshot(".nsh/review/03-now-tab.png");
     expect(app.texts()).not.toContain("晨间设备与日程简报");
 
-    // Switch to 我的 tab and inspect clean 5-row menu
+    // Verify the grouped settings and both provider routes.
     await selectMainTab(app, "我的");
     await app.waitFor("id:me-row-account");
     await app.waitFor("id:me-row-model");
@@ -61,6 +61,26 @@ test("skipping login enters a zero-mock 3-tab X-style workspace (对话 / 此刻
     await app.waitFor("id:me-row-wardrobe");
     await app.waitFor("id:me-row-notifications");
     await app.screenshot(".nsh/review/04-me-tab.png");
+    await app.press("id:me-row-plugins");
+    await app.waitFor("id:connector-gmail");
+    await app.screenshot(".nsh/review/connectors.png");
+    await app.press("id:connector-gmail");
+    await app.waitFor("id:connector-connect-gmail");
+    expect(app.texts()).toContain("邮件搜索");
+    expect(app.texts()).not.toContain("Pull Requests");
+    await app.screenshot(".nsh/review/connector-gmail.png");
+    await app.press("id:connector-connect-gmail");
+    await app.waitFor("id:plugin-host");
+    await app.press("text:取消");
+    await app.waitFor("id:plugin-host", { state: "gone" });
+    await app.waitFor("id:connector-connect-gmail");
+    await app.back();
+    await app.waitFor("id:connector-github");
+    await app.press("id:connector-github");
+    await app.waitFor("id:connector-connect-github");
+    expect(app.texts()).toContain("Pull Requests");
+    expect(app.texts()).not.toContain("邮件搜索");
+    await app.screenshot(".nsh/review/connector-github.png");
   });
 }, 120_000);
 
@@ -89,9 +109,9 @@ test("model settings screen saves BYO key via bifang-native without echoing plai
     await app.waitFor("text:claude-sonnet-4-5");
     expect(app.enabled("id:model-test-button")).toBe(false);
     expect(app.enabled("id:model-save-button")).toBe(false);
-    await app.press("label:返回");
-    await app.waitFor("id:me-open-login");
-    await app.press("id:me-open-login");
+    await app.back();
+    await app.waitFor("id:me-row-account");
+    await app.press("id:me-row-account");
     await app.waitFor("id:relay-sign-in");
   });
 }, 120_000);

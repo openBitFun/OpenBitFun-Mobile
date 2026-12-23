@@ -19,7 +19,7 @@ test("a memory proposal reflects native save and removal", async () => {
   app.onDialog(() => "删除");
   await tap("text:删除");
   await app.waitFor("text:还没有记忆");
-  await tap("label:返回");
+  await app.back();
   await tap("id:read-native");
   await app.waitFor("text:原生缺失");
   await tap("id:open-conversations");

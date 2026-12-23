@@ -1,6 +1,6 @@
 import { keyboardFrame, signal, View } from "nsh";
 import { AlertDialog, Input } from "nsh/base";
-import { Copy } from "../ui";
+import { Copy, Screen } from "../ui";
 import { navigation, openChat, type OutboundDraft } from "../navigation";
 import { resolveDraftRecipient } from "../domain/model";
 import { messageAttempt, appState, authState, previewEdits, directTransport } from "../store";
@@ -52,20 +52,13 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
     if (submitted && current() && top?.name === "outbound_preview" && top.draft.editKey === key) openChat(draft.threadId);
   }
 
-  return <View class="flex-1 bg-background">
-    <View class="min-h-14 flex-row items-center justify-between px-4 py-2">
-      <View role="button" focusable accessibilityLabel="返回草稿" onPress={() => navigation.pop()}
-        class="min-h-11 min-w-16 justify-center">
-        <Copy size={15} bold class="text-obf-link">返回</Copy>
-      </View>
-      <Copy size={17} bold>站内单聊</Copy>
-      <View role="button" focusable testID="send-outbound-preview" accessibilityLabel={"确认发给" + draft.recipient}
+  return <Screen title="站内单聊" back={() => navigation.pop()}
+    action={<View role="button" focusable testID="send-outbound-preview" accessibilityLabel={"确认发给" + draft.recipient}
         disabled={!enabled()} onPress={() => void send()}
-        class="min-h-10 min-w-16 items-center justify-center rounded-full bg-primary px-4 disabled:opacity-40 active:opacity-80">
-        <Copy size={14} bold class="text-primary-foreground">{busy() ? "提交中" : unknown() ? "重发" : "发送"}</Copy>
-      </View>
-    </View>
-    <View class="mx-4 mt-1 rounded-2xl border border-border bg-card px-4 py-3.5 flex-row items-center gap-3">
+        class="min-h-10 min-w-16 items-center justify-center px-2 disabled:opacity-40 active:opacity-80">
+        <Copy size={17} bold class="text-obf-link">{busy() ? "提交中" : unknown() ? "重发" : "发送"}</Copy>
+      </View>}>
+    <View class="mx-4 mt-1 rounded-[14px] bg-card ios:bg-grouped-row px-4 py-3.5 flex-row items-center gap-3">
       <View class="h-10 w-10 rounded-full bg-secondary items-center justify-center">
         <Copy size={15} bold>{Array.from(draft.recipient)[0] ?? "人"}</Copy>
       </View>
@@ -84,7 +77,7 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
         <Copy size={13} bold class="text-obf-warning-ink">发送结果未知，前往会话核对 ›</Copy>
       </View> : null}
     <View class="flex-1 px-4 pt-3" style={{ paddingBottom: keyboardFrame().height + 12 }}>
-      {!current() ? null : <View class="flex-1 rounded-3xl border border-border bg-card p-4">
+      {!current() ? null : <View class="flex-1 rounded-[14px] bg-card ios:bg-grouped-row p-4">
         {busy() || edit()?.status === "submitted" ? <Copy size={16}>{body()}</Copy> : <Input multiline testID="outbound-preview-body" accessibilityLabel="消息正文"
           placeholder="输入消息正文" defaultValue={body()}
           onChange={({ value }) => { if (composing()) pending = value; else update(value); }}
@@ -96,5 +89,5 @@ export function OutboundPreview(p: { draft: OutboundDraft }) {
           class="flex-1 min-h-12 text-foreground"/>}
       </View>}
     </View>
-  </View>;
+  </Screen>;
 }
