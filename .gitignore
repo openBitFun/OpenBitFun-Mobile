@@ -174,3 +174,6 @@ AGENTS.override.md
 /src/apps/automation/*.pem
 /src/apps/automation/*.sqlite*
 /src/apps/automation/credentials*
+
+# Cached third-party CC0 source kits used only at Blender bake time.
+/scripts/blender/.cc0-cache/

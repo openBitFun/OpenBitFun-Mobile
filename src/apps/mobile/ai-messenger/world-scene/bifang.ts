@@ -243,7 +243,7 @@ export function createBifangRig(opts: { glowTex: THREE.CanvasTexture; initialCol
   function applyAppearance(input: { colorHex: string; finish: BifangFinish; mood: BifangMood }) {
     const col = new THREE.Color(input.colorHex);
     smoothMat.color.copy(col);
-    plush.uniforms.tint.value.copy(col);
+    plush.setColor(col);
     const isPlush = input.finish === "plush";
     plushGroup.visible = isPlush;
     smoothBody.visible = !isPlush;
@@ -299,8 +299,10 @@ export function createBifangRig(opts: { glowTex: THREE.CanvasTexture; initialCol
     mood: BifangMood;
     sun: THREE.DirectionalLight;
     hemi: THREE.HemisphereLight;
-    lamp: THREE.PointLight;
-    paneLight: THREE.Color;
+    lampPos: THREE.Vector3;
+    lampColor: THREE.Color;
+    lampIntensity: number;
+    rimColor: THREE.Color;
     touch: THREE.Vector3 | null;
     close: boolean;
     scale: number;
@@ -335,21 +337,22 @@ export function createBifangRig(opts: { glowTex: THREE.CanvasTexture; initialCol
     orbGlow.scale.setScalar(0.54 + 0.045 * Math.sin(time * 3) + gesture.joy * 0.25);
 
     if (plushGroup.visible) {
-      plush.setDetail(params.close);
-      const u = plush.uniforms;
-      u.paneLight.value.copy(params.paneLight);
-      u.lampPos.value.copy(params.lamp.position);
-      u.lampColor.value.copy(params.lamp.color).multiplyScalar(params.lamp.intensity);
-      u.floorBounce.value.copy(hemi.groundColor).multiplyScalar(hemi.intensity * 0.65);
-      u.sun.value.subVectors(sun.position, sun.target.position).normalize();
-      u.sunlight.value.copy(sun.color).multiplyScalar(0.48 * sun.intensity);
-      u.ambient.value
-        .copy(hemi.color)
-        .multiplyScalar(0.54 * hemi.intensity)
-        .addScalar(0.19);
-      u.sway.value.set(antennaTiltZ * 0.72, gesture.stretch, -antennaTiltX * 0.72);
-      u.pressure.value = pressure;
-      if (touch) u.touch.value.copy(touch);
+      plush.update({
+        dt,
+        now: time,
+        sun,
+        hemi,
+        lampPos: params.lampPos,
+        lampColor: params.lampColor,
+        lampIntensity: params.lampIntensity,
+        rimColor: params.rimColor,
+        close: params.close,
+        drowsiness: asleep,
+        touch,
+        scale: size,
+        worldVelX,
+        worldVelZ,
+      });
     }
     if (runningArcGroup.visible) {
       orbGroup.getWorldQuaternion(arcRotation);

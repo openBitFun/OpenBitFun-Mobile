@@ -85,7 +85,8 @@ export function WorldHubSheet(p: {
           </Copy>
         </View>
         <Button accessibilityLabel="关闭" onPress={p.onClose}
-          class="h-8 w-8 rounded-full bg-secondary/80 items-center justify-center active:opacity-70">
+          class={`h-9 w-9 rounded-full items-center justify-center active:opacity-60 ${isIOS ? "" : "bg-secondary/80"}`}
+          style={isIOS ? { glassEffect: "regular", overflow: "hidden" } : undefined}>
           <ControlIcon name="close" size={16} tone="muted"/>
         </Button>
       </View>

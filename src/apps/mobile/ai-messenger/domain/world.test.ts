@@ -327,3 +327,39 @@ test("scenePreset switches cleanly and defaults to cozy-cabin for legacy archive
   const restored = await archive.load();
   assert.equal(restored?.scenePreset, "cozy-cabin");
 });
+
+test("projectWorldSnapshot defaults bifang.form to mascot and respects chibi override", () => {
+  const now = new Date(2026, 11, 22, 14, 0).getTime();
+  const base = createDefaultWorldState(now);
+  const state = createCleanState();
+
+  const defaultSnap = projectWorldSnapshot({
+    state,
+    world: base,
+    wardrobe: defaultWardrobe,
+    activeTurn: false,
+    modelReady: true,
+    now,
+  });
+  assert.equal(defaultSnap.bifang.form, "mascot");
+
+  const legacySnap = projectWorldSnapshot({
+    state,
+    world: base,
+    wardrobe: { color: "bifang", finish: "plush" },
+    activeTurn: false,
+    modelReady: true,
+    now,
+  });
+  assert.equal(legacySnap.bifang.form, "mascot");
+
+  const chibiSnap = projectWorldSnapshot({
+    state,
+    world: base,
+    wardrobe: { color: "bifang", finish: "plush", form: "chibi" },
+    activeTurn: false,
+    modelReady: true,
+    now,
+  });
+  assert.equal(chibiSnap.bifang.form, "chibi");
+});

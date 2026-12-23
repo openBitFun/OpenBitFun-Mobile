@@ -43,6 +43,7 @@ export interface WorldAgentNpc {
   speech: string | null;
   progress: number | null;
   targetAgentId: string | null;
+  preferredDeskSlot?: number;
   isSubagent?: boolean;
   parentNpcId?: string | null;
   deviceId: string | null;

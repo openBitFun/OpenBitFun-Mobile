@@ -492,13 +492,51 @@ function applyScenario(baseSessions, scenario, preset, now) {
   return { sessions: cloned, world: effectiveWorld, now: effectiveNow };
 }
 
+// In-memory command state for interactive multi-agent dispatch preview.
+// ~/.openbitfun remains strictly read-only.
+let dispatchedSeq = 1;
+const dispatchedSessions = [];
+const spawnedFairies = [];
+const sessionOverrides = new Map();
+
+function mergeCommandState(sessions, now) {
+  const merged = [...sessions, ...dispatchedSessions, ...spawnedFairies].map(s => {
+    const ov = sessionOverrides.get(s.id);
+    if (!ov) return s;
+    return { ...s, ...ov, updatedAt: ov.updatedAt ?? now };
+  });
+  return merged.filter(s => !s.dismissed);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = "";
+    req.on("data", chunk => {
+      raw += chunk;
+      if (raw.length > 64 * 1024) {
+        reject(new Error("Payload too large"));
+        req.destroy();
+      }
+    });
+    req.on("end", () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
 function buildPayload(scenarioRaw, presetRaw) {
   const allowed = new Set(["live", "idle", "busy", "approval", "night"]);
   const scenario = allowed.has(scenarioRaw) ? scenarioRaw : "live";
   const preset = presetRaw === "ai-office" ? "ai-office" : "cozy-cabin";
   const now = Date.now();
   const scan = getCachedScan(now);
-  const { sessions, world, now: effectiveNow } = applyScenario(scan.sessions, scenario, preset, now);
+  const { sessions: baseSessions, world, now: effectiveNow } = applyScenario(scan.sessions, scenario, preset, now);
+  const sessions = scenario === "idle" ? [] : mergeCommandState(baseSessions, effectiveNow);
 
   const state = createCleanState();
   state.devices = [
@@ -513,7 +551,7 @@ function buildPayload(scenarioRaw, presetRaw) {
       compatible: true,
     },
   ];
-  const dioramaSessions = sessions.slice(0, scenario === "busy" || scenario === "night" ? 8 : MAX_DIORAMA_SESSIONS);
+  const dioramaSessions = sessions.slice(0, scenario === "busy" || scenario === "night" ? 12 : Math.max(MAX_DIORAMA_SESSIONS, 8));
   state.remoteSessions = dioramaSessions;
   state.runtime = {
     mobile: true,
@@ -530,12 +568,20 @@ function buildPayload(scenarioRaw, presetRaw) {
     now: effectiveNow,
   });
 
+  // Preserve preferredDeskSlot metadata on projected NPCs
+  for (const agent of snapshot.agents) {
+    const match = dioramaSessions.find(s => agent.sessionId === s.id || agent.id === `session:${s.id}`);
+    if (match && typeof match.preferredDeskSlot === "number") {
+      agent.preferredDeskSlot = match.preferredDeskSlot;
+    }
+  }
+
   return {
     source: "openbitfun-local",
     scenario,
     preset,
     openbitfunRunning: scan.running,
-    sessionCount: scan.sessions.length,
+    sessionCount: scan.sessions.length + dispatchedSessions.length,
     displayedCount: snapshot.agents.length,
     rawSessions: dioramaSessions,
     snapshot,
@@ -573,8 +619,17 @@ function serveStatic(reqPath, res) {
   fs.createReadStream(resolved).pipe(res);
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type",
+    });
+    res.end();
+    return;
+  }
   if (url.pathname === "/api/openbitfun/snapshot") {
     try {
       const scenario = url.searchParams.get("scenario") || "live";
@@ -582,6 +637,114 @@ const server = http.createServer((req, res) => {
       sendJson(res, 200, buildPayload(scenario, preset));
     } catch (error) {
       sendJson(res, 500, { error: String(error?.message || error) });
+    }
+    return;
+  }
+  if (url.pathname === "/api/openbitfun/dispatch" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const now = Date.now();
+      const allowedChars = new Set(["gpt", "deepseek", "claude", "gemini", "generic"]);
+      const character = allowedChars.has(body.character) ? body.character : "claude";
+      const title = String(body.title || body.prompt || "新指派任务").trim().slice(0, 36);
+      const prompt = String(body.prompt || title).trim().slice(0, 120);
+      const scenario = url.searchParams.get("scenario") || String(body.scenario || "busy");
+      const preset = url.searchParams.get("preset") || String(body.preset || "ai-office");
+      const sessionId = `cmd-${dispatchedSeq++}`;
+      const session = {
+        id: sessionId,
+        deviceId: DEVICE_ID,
+        workspaceName: "OpenBitFun-Mobile",
+        title,
+        status: "running",
+        headline: `执行中：${prompt}`,
+        recentSteps: [`指挥台指派：${prompt}`],
+        updatedLabel: "刚刚",
+        agentType: character,
+        preferredDeskSlot: typeof body.deskSlot === "number" ? body.deskSlot : undefined,
+        updatedAt: now,
+      };
+      dispatchedSessions.unshift(session);
+      if (body.spawnSubagent) {
+        spawnedFairies.push({
+          id: `sub-${sessionId}-fairy`,
+          deviceId: DEVICE_ID,
+          workspaceName: session.workspaceName,
+          title: "SubTask",
+          status: "running",
+          headline: `伴随协作：${title}`,
+          recentSteps: ["子任务：并行协作"],
+          updatedLabel: "刚刚",
+          agentType: character,
+          parentSessionId: sessionId,
+          relationshipKind: "subagent",
+          updatedAt: now,
+        });
+      }
+      sendJson(res, 200, { ok: true, session, payload: buildPayload(scenario, preset) });
+    } catch (error) {
+      sendJson(res, 400, { ok: false, error: String(error?.message || error) });
+    }
+    return;
+  }
+  if (url.pathname === "/api/openbitfun/session-action" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const rawId = String(body.sessionId || "").replace(/^session:/, "");
+      const action = String(body.action || "");
+      const scenario = url.searchParams.get("scenario") || String(body.scenario || "busy");
+      const preset = url.searchParams.get("preset") || String(body.preset || "ai-office");
+      const now = Date.now();
+      if (!rawId) {
+        sendJson(res, 400, { ok: false, error: "Missing sessionId" });
+        return;
+      }
+      if (action === "request_approval") {
+        sessionOverrides.set(rawId, {
+          status: "awaiting_approval",
+          headline: "已上楼至 2F 指挥台等待你确认",
+          updatedAt: now,
+        });
+      } else if (action === "approve") {
+        sessionOverrides.set(rawId, {
+          status: "running",
+          headline: "已批准，正在返回 1F 工位继续执行",
+          updatedAt: now,
+        });
+      } else if (action === "complete") {
+        sessionOverrides.set(rawId, {
+          status: "completed",
+          headline: "任务已完成，前往休闲区庆祝！",
+          updatedAt: now,
+        });
+      } else if (action === "fail") {
+        sessionOverrides.set(rawId, {
+          status: "failed",
+          headline: "执行遇到异常，等待排查",
+          updatedAt: now,
+        });
+      } else if (action === "spawn_fairy") {
+        const fairyId = `sub-${rawId}-${dispatchedSeq++}`;
+        spawnedFairies.push({
+          id: fairyId,
+          deviceId: DEVICE_ID,
+          workspaceName: "OpenBitFun-Mobile",
+          title: `Helper-${dispatchedSeq}`,
+          status: "running",
+          headline: "已召唤伴随精灵协助处理",
+          recentSteps: ["子任务：伴随协作"],
+          updatedLabel: "刚刚",
+          agentType: body.character || "gemini",
+          parentSessionId: rawId,
+          relationshipKind: "subagent",
+          updatedAt: now,
+        });
+      } else if (action === "dismiss") {
+        sessionOverrides.set(rawId, { dismissed: true });
+      }
+      sendJson(res, 200, { ok: true, payload: buildPayload(scenario, preset) });
+    } catch (error) {
+      sendJson(res, 400, { ok: false, error: String(error?.message || error) });
     }
     return;
   }

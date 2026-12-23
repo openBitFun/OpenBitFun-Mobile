@@ -1,5 +1,6 @@
 export type BifangColor = "bifang" | "black" | "orange" | "cyan" | "lavender" | "tomato";
 export type BifangFinish = "plush" | "smooth";
+export type BifangForm = "mascot" | "chibi";
 
 export interface BifangColorOption {
   key: BifangColor;
@@ -21,12 +22,14 @@ export const BIFANG_COLORS: readonly BifangColorOption[] = [
 export interface Wardrobe {
   color: BifangColor;
   finish: BifangFinish;
+  form?: BifangForm;
 }
 
-export const defaultWardrobe: Wardrobe = { color: "bifang", finish: "plush" };
+export const defaultWardrobe: Wardrobe = { color: "bifang", finish: "plush", form: "mascot" };
 
 export function isWardrobe(value: unknown): value is Wardrobe {
   return typeof value === "object" && value !== null &&
     "color" in value && BIFANG_COLORS.some(option => option.key === value.color) &&
-    "finish" in value && (value.finish === "smooth" || value.finish === "plush");
+    "finish" in value && (value.finish === "smooth" || value.finish === "plush") &&
+    (!("form" in value) || value.form === undefined || value.form === "mascot" || value.form === "chibi");
 }

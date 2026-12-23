@@ -7,7 +7,7 @@ import { createCleanState, reduce, withoutChatRecords, type Action } from "./dom
 import { composePromptWithAttachments, type StagedAttachment } from "./domain/attachments";
 import { listMiniAppCatalog, type MiniAppOrientationMode, type MiniAppRecord, type MiniAppSummary } from "./domain/miniapp.ts";
 import type { AttachmentRef, State } from "./domain/types.ts";
-import { defaultWardrobe, type BifangColor, type BifangFinish } from "./domain/appearance";
+import { defaultWardrobe, type BifangColor, type BifangFinish, type BifangForm } from "./domain/appearance";
 import { chatReadingArchive, liveArchive, type ChatReadingPosition } from "./domain/personal-storage";
 import {
   addWorldGoal,
@@ -363,6 +363,7 @@ export const recoveryItems = signal<RecoveryItem[]>([]);
 const wardrobe = signal(defaultWardrobe);
 export const bifangColor = () => wardrobe().color;
 export const bifangFinish = () => wardrobe().finish;
+export const bifangForm = (): BifangForm => wardrobe().form ?? "mascot";
 export const wardrobeBounce = signal<number>(0);
 
 export const worldState = signal<WorldState>(createDefaultWorldState());
@@ -1283,6 +1284,14 @@ export function setBifangColor(color: BifangColor) {
 export function setBifangFinish(finish: BifangFinish) {
   if (!archiveReady() || bifangFinish() === finish) return;
   wardrobe.set({ ...wardrobe(), finish });
+  void archive.save(appState(), wardrobe());
+  wardrobeBounce.set(wardrobeBounce() + 1);
+  if (isAvailable) Haptics.selection();
+}
+
+export function setBifangForm(form: BifangForm) {
+  if (!archiveReady() || bifangForm() === form) return;
+  wardrobe.set({ ...wardrobe(), form });
   void archive.save(appState(), wardrobe());
   wardrobeBounce.set(wardrobeBounce() + 1);
   if (isAvailable) Haptics.selection();

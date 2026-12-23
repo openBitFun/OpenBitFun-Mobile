@@ -14,19 +14,22 @@ import {
   addGoal,
   bifangColor,
   bifangFinish,
+  bifangForm,
   changeRoomTheme,
   changeScenePreset,
   changeTimeOverride,
+  hapticSelection,
   setBifangColor,
   setBifangFinish,
+  setBifangForm,
   stepGoal,
   worldState,
 } from "../store";
 import { Action, ControlIcon, Copy, FormField } from "../ui";
 
 const SCENE_PRESETS: readonly { key: ScenePreset; label: string; desc: string }[] = [
-  { key: "cozy-cabin", label: "毕方小屋", desc: "暖木绘本小屋与露天花园" },
-  { key: "ai-office", label: "AI 公司大楼", desc: "2.5D 现代开放办公层、多工位与城市全景窗" },
+  { key: "cozy-cabin", label: "暖木海湾", desc: "暖木生活广场与开放式 3D 海湾小岛" },
+  { key: "ai-office", label: "星空工坊", desc: "深色星夜工坊材质与全息光效主题" },
 ];
 
 const ROOM_THEMES: readonly { key: RoomTheme; label: string; desc: string }[] = [
@@ -99,42 +102,65 @@ export function WorldInteractSheet(p: {
     if (target === "mirror") {
       return <View class="gap-4">
         <View class="gap-2">
-          <Copy size={13} bold muted>毕方材质</Copy>
+          <Copy size={13} bold muted>毕方主形象</Copy>
           <View class="flex-row rounded-2xl bg-secondary p-1 gap-1">
-            {(["plush", "smooth"] as const).map(item => {
-              const active = () => bifangFinish() === item;
-              return <Button onPress={() => setBifangFinish(item)}
-                class={`flex-1 min-h-10 items-center justify-center rounded-xl ${active() ? "bg-card border border-border" : ""}`}>
+            {([
+              { key: "mascot", label: "3D 毛绒小毕方" },
+              { key: "chibi", label: "Q 版娘化毕方" },
+            ] as const).map(item => {
+              const active = () => bifangForm() === item.key;
+              return <Button onPress={() => { hapticSelection(); setBifangForm(item.key); }}
+                class={`flex-1 min-h-10 items-center justify-center rounded-xl active:opacity-70 ${active() ? "bg-card border border-border" : ""}`}>
                 <Copy size={13} bold={active()} muted={!active()}>
-                  {item === "plush" ? "3D 毛绒" : "3D 光滑"}
+                  {item.label}
                 </Copy>
               </Button>;
             })}
           </View>
+          <Copy size={11} muted>
+            同屏只显示所选主形象；桌面端派出 ACP 会话时将由对应模型的娘化角色出场
+          </Copy>
         </View>
 
-        <View class="gap-2">
-          <Copy size={13} bold muted>毕方配色（箱庭内同步变色）</Copy>
-          <View class="flex-row flex-wrap gap-2">
-            {BIFANG_COLORS.map(opt => {
-              const active = () => bifangColor() === opt.key;
-              return <Button onPress={() => setBifangColor(opt.key)}
-                class={`min-h-10 flex-row items-center gap-2 rounded-2xl px-3 py-2 bg-card border ${active() ? "border-primary" : "border-border"}`}
-                style={{ width: "31%" }}>
-                <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: opt.hex }}/>
-                <Copy size={12} bold={active()} lines={1} class="flex-1">{opt.name}</Copy>
-              </Button>;
-            })}
+        {bifangForm() === "mascot" ? <>
+          <View class="gap-2">
+            <Copy size={13} bold muted>毕方材质</Copy>
+            <View class="flex-row rounded-2xl bg-secondary p-1 gap-1">
+              {(["plush", "smooth"] as const).map(item => {
+                const active = () => bifangFinish() === item;
+                return <Button onPress={() => { hapticSelection(); setBifangFinish(item); }}
+                  class={`flex-1 min-h-10 items-center justify-center rounded-xl active:opacity-70 ${active() ? "bg-card border border-border" : ""}`}>
+                  <Copy size={13} bold={active()} muted={!active()}>
+                    {item === "plush" ? "3D 毛绒" : "3D 光滑"}
+                  </Copy>
+                </Button>;
+              })}
+            </View>
           </View>
-        </View>
+
+          <View class="gap-2">
+            <Copy size={13} bold muted>毕方配色（箱庭内同步变色）</Copy>
+            <View class="flex-row flex-wrap gap-2">
+              {BIFANG_COLORS.map(opt => {
+                const active = () => bifangColor() === opt.key;
+                return <Button onPress={() => { hapticSelection(); setBifangColor(opt.key); }}
+                  class={`min-h-10 flex-row items-center gap-2 rounded-2xl px-3 py-2 bg-card border active:opacity-70 ${active() ? "border-primary" : "border-border"}`}
+                  style={{ width: "31%" }}>
+                  <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: opt.hex }}/>
+                  <Copy size={12} bold={active()} lines={1} class="flex-1">{opt.name}</Copy>
+                </Button>;
+              })}
+            </View>
+          </View>
+        </> : null}
 
         <View class="gap-2">
           <Copy size={13} bold muted>箱庭场景</Copy>
           <View class="gap-2">
             {SCENE_PRESETS.map(s => {
               const active = () => (world.scenePreset ?? "cozy-cabin") === s.key;
-              return <Button onPress={() => changeScenePreset(s.key)}
-                class={`flex-row items-center justify-between rounded-2xl border px-3.5 py-2.5 ${active() ? "border-primary bg-accent/50" : "border-border bg-card"}`}>
+              return <Button onPress={() => { hapticSelection(); changeScenePreset(s.key); }}
+                class={`flex-row items-center justify-between rounded-2xl border px-3.5 py-2.5 active:opacity-70 ${active() ? "border-primary bg-accent/50" : "border-border bg-card"}`}>
                 <View class="gap-0.5">
                   <Copy size={14} bold={active()}>{s.label}</Copy>
                   <Copy size={12} muted>{s.desc}</Copy>
@@ -150,8 +176,8 @@ export function WorldInteractSheet(p: {
           <View class="gap-2">
             {ROOM_THEMES.map(t => {
               const active = () => world.roomTheme === t.key;
-              return <Button onPress={() => changeRoomTheme(t.key)}
-                class={`flex-row items-center justify-between rounded-2xl border px-3.5 py-2.5 ${active() ? "border-primary bg-accent/50" : "border-border bg-card"}`}>
+              return <Button onPress={() => { hapticSelection(); changeRoomTheme(t.key); }}
+                class={`flex-row items-center justify-between rounded-2xl border px-3.5 py-2.5 active:opacity-70 ${active() ? "border-primary bg-accent/50" : "border-border bg-card"}`}>
                 <View class="gap-0.5">
                   <Copy size={14} bold={active()}>{t.label}</Copy>
                   <Copy size={12} muted>{t.desc}</Copy>
@@ -221,8 +247,8 @@ export function WorldInteractSheet(p: {
       <View class="gap-2">
         {TIME_OPTIONS.map(opt => {
           const active = () => world.timeOverride === opt.key;
-          return <Button onPress={() => changeTimeOverride(opt.key)}
-            class={`flex-row items-center justify-between rounded-2xl border px-3.5 py-2.5 ${active() ? "border-primary bg-accent/50" : "border-border bg-card"}`}>
+          return <Button onPress={() => { hapticSelection(); changeTimeOverride(opt.key); }}
+            class={`flex-row items-center justify-between rounded-2xl border px-3.5 py-2.5 active:opacity-70 ${active() ? "border-primary bg-accent/50" : "border-border bg-card"}`}>
             <Copy size={14} bold={active()}>{opt.label}</Copy>
             {active() ? <ControlIcon name="check" size={18} tone="link"/> : null}
           </Button>;
@@ -247,7 +273,9 @@ export function WorldInteractSheet(p: {
       </View>
       <View class="flex-row items-center justify-between px-5 pb-3 border-b border-border">
         <Copy bold size={18}>{sheetTitle(p.target)}</Copy>
-        <Button testID="world-sheet-close" accessibilityLabel="关闭" onPress={closeSheet} class="h-8 w-8 rounded-full bg-secondary items-center justify-center">
+        <Button testID="world-sheet-close" accessibilityLabel="关闭" onPress={closeSheet}
+          class={`h-9 w-9 rounded-full items-center justify-center active:opacity-60 ${platform.os === "ios" ? "" : "bg-secondary"}`}
+          style={platform.os === "ios" ? { glassEffect: "regular", overflow: "hidden" } : undefined}>
           <ControlIcon name="close" size={16} tone="muted"/>
         </Button>
       </View>

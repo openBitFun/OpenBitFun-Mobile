@@ -58,49 +58,48 @@ const OFFLINE_SLOTS: &[(f32, f32)] = &[
 ];
 
 const OFFICE_WORK_SLOTS: &[(f32, f32, bool)] = &[
-    (1.60, -0.18, true),
-    (1.52, 1.56, true),
-    (0.58, -1.62, true),
-    (1.86, -1.62, true),
-    (0.32, 0.25, false),
-    (0.38, 1.15, false),
+    (1.54, 0.72, true),
+    (0.28, 0.72, true),
+    (1.62, 2.12, true),
+    (2.08, -1.18, true),
+    (0.95, 1.45, false),
 ];
 const OFFICE_AWAITING_SLOTS: &[(f32, f32)] = &[
-    (-1.48, -0.38),
-    (-1.36, 0.35),
-    (-0.62, 0.12),
-    (-1.82, 0.35),
+    (-0.65, -0.78),
+    (-1.85, -0.78),
+    (-0.25, -1.55),
+    (-2.35, -1.55),
 ];
 const OFFICE_CELEBRATING_SLOTS: &[(f32, f32)] = &[
-    (-0.88, 1.48),
-    (0.22, 1.62),
-    (-0.85, 2.40),
-    (0.65, 2.42),
+    (-1.35, 1.65),
+    (-0.55, 1.85),
+    (-1.95, 2.10),
 ];
 const OFFICE_FAILED_SLOTS: &[(f32, f32)] = &[
-    (2.06, 2.18),
-    (-0.15, 2.38),
-    (0.62, 0.58),
-    (-1.52, -1.05),
+    (0.25, 2.08),
+    (-0.35, 2.25),
+    (2.28, 2.05),
 ];
 const OFFICE_REST_SLOTS: &[(f32, f32)] = &[
-    (0.36, 1.48),
-    (-1.62, -1.08),
-    (-0.85, 2.42),
-    (0.52, 2.42),
-    (-0.88, 1.18),
-    (-0.22, 0.65),
+    (-1.18, 1.45),
+    (0.35, 1.85),
+    (-2.35, 2.15),
+    (2.35, 2.15),
 ];
 const OFFICE_OFFLINE_SLOTS: &[(f32, f32)] = &[
-    (-2.32, 2.08),
-    (-2.32, 1.42),
-    (2.38, 2.46),
-    (-2.32, 2.48),
+    (-2.35, 2.15),
+    (2.35, 2.15),
+    (-0.35, 2.25),
+    (0.35, 1.85),
 ];
 
 fn floor_y_at_preset(x: f32, z: f32, is_office: bool) -> f32 {
     if is_office {
-        return 0.03;
+        if (0.46..=1.48).contains(&x) && (-1.42..=-0.50).contains(&z) {
+            let t = ((1.48 - x) / (1.48 - 0.46)).clamp(0.0, 1.0);
+            return 0.03 + t * (1.62 - 0.03);
+        }
+        return if x <= 0.45 && z <= -0.35 { 1.62 } else { 0.03 };
     }
     floor_y_at(x, z)
 }
@@ -419,14 +418,29 @@ fn is_slot_clear(x: f32, z: f32, placed: &[(f32, f32)], min_dist: f32, is_office
         return false;
     }
     if is_office {
-        if (x + 2.02).hypot(z + 2.04) < 0.88 {
-            return false;
-        }
-        if x > -0.18 && x < 2.60 && z > -1.48 && z < -0.44 {
-            return false;
-        }
-        if (x + 2.32).hypot(z - 0.95) < 0.68 || (x + 1.38).hypot(z - 1.02) < 0.48 {
-            return false;
+        if x <= 0.45 && z <= -0.35 {
+            if (x + 1.35).hypot(z + 1.78) < 0.70 {
+                return false;
+            }
+        } else {
+            if (x + 2.54).hypot(z - 1.04) < 0.68 || (x + 1.62).hypot(z - 1.12) < 0.48 {
+                return false;
+            }
+            if (0.45..=1.50).contains(&x) && (-1.45..=-0.45).contains(&z) {
+                return false;
+            }
+            if (0.90..=2.18).contains(&x) && (-0.18..=0.48).contains(&z) {
+                return false;
+            }
+            if (-0.36..=0.88).contains(&x) && (-0.18..=0.48).contains(&z) {
+                return false;
+            }
+            if (0.98..=2.26).contains(&x) && (1.24..=1.90).contains(&z) {
+                return false;
+            }
+            if (1.44..=2.72).contains(&x) && (-2.10..=-1.46).contains(&z) {
+                return false;
+            }
         }
     } else {
         // Keep away from Bifang's resting spot and central tea table

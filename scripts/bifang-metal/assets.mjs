@@ -36,7 +36,7 @@ const harness = inject(
   fixed,
   "window.__worldDebug = {",
   `
-  window.lab = {THREE,cabinRoot,studioRoot,gardenRoot,waterSurface,officeRoot:officeScene.officeRoot,artifactGroup,foliageGroup,
+  window.lab = {THREE,cabinRoot,studioRoot,gardenRoot,waterSurface,officeRoot:officeScene.officeRoot,officeReady:officeScene.ready,artifactGroup,foliageGroup,
     rebuildPlant,monitorScreen,macLed,updateMonitorCanvas,bifangVisual,bifangShadow,sunLight,winSkyMat,shade:lightCabin, camera,
     calTex,calCanvas,stickyGroup,postcard,STICKY_HEX,cabinPins,tuneStations,deskPost,seal,sealMat,props,paws,bakeLife,
     themed:[wallMat,wainscotMat,capMat,trimMat,plinthMat,quiltMat,quiltAccentMat,throwMat,deskWoodMat,curtainMat,floorMat,rugMat]};
@@ -48,7 +48,7 @@ async function bundle(contents) {
     // Agent companion sheets are imported by the shared WebGL scene. Keep the
     // asset exporter self-contained so the native preview can still bundle
     // that scene for its calibration harness.
-    loader: { ".webp": "dataurl" },
+    loader: { ".webp": "dataurl", ".glb": "dataurl" },
     bundle: true,
     write: false,
     minify: true,
@@ -248,7 +248,7 @@ try {
                 normal.x,
                 normal.y,
                 normal.z,
-                1 - uv.y,
+                mat.map && mat.map.flipY === false ? uv.y : 1 - uv.y,
                 color.r * (c ? c.getX(i) : 1),
                 color.g * (c ? c.getY(i) : 1),
                 color.b * (c ? c.getZ(i) : 1),
@@ -293,6 +293,7 @@ try {
         });
       }
       if (officeRoot) {
+        if (window.lab.officeReady) await window.lab.officeReady;
         const prevVis = officeRoot.visible;
         officeRoot.visible = true;
         officeRoot.updateMatrixWorld(true);
@@ -340,8 +341,18 @@ try {
     await binary("scene.bin", array);
     const sky = skies.map(indexOfTexture);
     for (const [tex, i] of textures) {
-      const image = native && tex === calTex ? calendar : tex.image;
-      await window.save(i + ".png", image.toDataURL().split(",")[1]);
+      let image = native && tex === calTex ? calendar : tex.image;
+      let dataUrl;
+      if (image && typeof image.toDataURL === "function") {
+        dataUrl = image.toDataURL();
+      } else {
+        const c = document.createElement("canvas");
+        c.width = image.width || image.naturalWidth || 1;
+        c.height = image.height || image.naturalHeight || 1;
+        c.getContext("2d").drawImage(image, 0, 0, c.width, c.height);
+        dataUrl = c.toDataURL();
+      }
+      await window.save(i + ".png", dataUrl.split(",")[1]);
     }
     await window.save("moon.png", moon);
     const cam = sunLight.shadow.camera;

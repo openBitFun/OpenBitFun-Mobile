@@ -1,4 +1,4 @@
-import type { BifangColor, BifangFinish, Wardrobe } from "./appearance.ts";
+import type { BifangColor, BifangFinish, BifangForm, Wardrobe } from "./appearance.ts";
 import { cabinRadio, type Cartridge, type RadioLight } from "./cabinStations.ts";
 import { cabinWork, shelfArtifacts } from "./cabinWork.ts";
 import type { State } from "./types.ts";
@@ -6,6 +6,7 @@ import {
   projectWorldAgentEncounters,
   projectWorldAgents,
   selectActiveWorldRoster,
+  type WorldAgentCharacter,
   type WorldAgentEncounter,
   type WorldAgentNpc,
 } from "./worldAgents.ts";
@@ -73,6 +74,7 @@ export interface WorldSnapshot {
   bifang: {
     color: BifangColor;
     finish: BifangFinish;
+    form?: BifangForm;
     mood: BifangMood;
     activity: BifangWorldActivity;
     modelReady: boolean;
@@ -112,7 +114,14 @@ export type WorldToAppMessage =
   | { type: "interact"; target: WorldInteractTarget }
   | { type: "agent_interact"; agentId: string }
   | { type: "bifang_pet" }
-  | { type: "background_tap" };
+  | { type: "background_tap" }
+  | {
+      type: "dispatch_agent";
+      character: WorldAgentCharacter;
+      prompt: string;
+      deskSlot?: number;
+      spawnSubagent?: boolean;
+    };
 
 export type CabinCue = { seq: number; kind: "deliver" | "check"; color?: WorldNote["color"]; slot?: number };
 
@@ -343,6 +352,7 @@ export function projectWorldSnapshot(input: {
     bifang: {
       color: wardrobe.color,
       finish: wardrobe.finish,
+      form: wardrobe.form ?? "mascot",
       mood,
       activity,
       modelReady,

@@ -4,6 +4,7 @@ import {
   Keyboard,
   keyboardFrame,
   lifecycle,
+  platform,
   safeArea,
   reduceMotion,
   signal,
@@ -15,7 +16,6 @@ import {
 import { Button } from "nsh/base";
 import { cartridgeArt } from "../world/cartridges";
 import { CabinPins } from "../components/CabinPins";
-import { WorldWaypoints } from "../components/WorldWaypoints";
 import { BifangAvatar } from "../components/BifangCompanion";
 import { WorldDialogueLayer } from "../components/WorldDialogueLayer";
 import { WorldHubSheet } from "../components/WorldHubSheet";
@@ -263,11 +263,13 @@ export function WorldScreen() {
 
   function handleRoomSelect(room: RoomId) {
     if (room === worldState().activeRoom) return;
-    traveling.set(!!markers() && sceneReady());
+    if (useCabin()) {
+      traveling.set(!!markers() && sceneReady());
+      markers.set(null);
+    }
     closeUp.set(false);
     bubble.set("");
     nativeAgentMarkers.set([]);
-    markers.set(null);
     if (webError()) {
       webReady.set(false);
       webError.set(null);
@@ -352,6 +354,10 @@ export function WorldScreen() {
       case "background_tap":
         handleBackgroundTap();
         break;
+      case "dispatch_agent":
+        bubble.set(`已向指挥台派发任务：${msg.prompt}`);
+        openChat("primary");
+        break;
     }
   }
 
@@ -378,7 +384,10 @@ export function WorldScreen() {
     };
   });
   const activeRoom = () => worldState().activeRoom;
-  const pillClass = "bg-card/70 border border-white/25";
+  const isAiOffice = () => (worldState().scenePreset ?? "cozy-cabin") === "ai-office";
+  const isIOS = platform.os === "ios";
+  const glassFallbackClass = isIOS ? "" : "bg-card/85 border border-border/70";
+  const glassStyle = isIOS ? { glassEffect: "regular" as const, overflow: "hidden" as const } : undefined;
   const moodDotClass = () => {
     const mood = snap().bifang.mood;
     if (mood === "awaiting") return "bg-obf-warning-ink";
@@ -462,7 +471,7 @@ export function WorldScreen() {
       )}
     </View>
 
-    {activeRoom() === "cabin" && sceneReady() && markers() && !closeUp() && !hubOpen() && !activeSheet() &&
+    {!isAiOffice() && activeRoom() === "cabin" && sceneReady() && markers() && !closeUp() && !hubOpen() && !activeSheet() &&
      worldDialogueMode() === "ambient" && !keyboardFrame().height && !bubble() ? (
       <CabinPins positions={markers()!.positions} aspect={markers()!.aspect} work={snap().workstation}
         todos={boardNotes(worldState()).filter(n => !n.done).length}
@@ -500,12 +509,6 @@ export function WorldScreen() {
       </View>
     ) : null}
 
-    {sceneReady() && markers() && !closeUp() && !activeSheet() && !hubOpen() &&
-      worldDialogueMode() !== "veil" && !keyboardFrame().height ? (
-      <WorldWaypoints room={activeRoom()} positions={markers()!.positions}
-        aspect={markers()!.aspect} visit={travel}/>
-    ) : null}
-
     <View class={`absolute inset-0 bg-background transition-opacity duration-150 motion-reduce:transition-none ${
       covered() ? "opacity-100" : "opacity-0"
     }`} style={{ pointerEvents: covered() ? "auto" : "none" }}>
@@ -518,25 +521,53 @@ export function WorldScreen() {
     </View>
 
     {traveling() ? <View testID="world-passage" class="absolute inset-0"/> : null}
-    {/* Minimal floating top chrome */}
-    <View class="absolute left-0 right-0 px-4" style={{ top: safeArea().top + 6, pointerEvents: "box-none" }}>
+    {/* Native iOS 26 Liquid Glass floating top chrome */}
+    <View class="absolute left-0 right-0 px-4" style={{ top: safeArea().top + 8, pointerEvents: "box-none" }}>
       <View class="flex-row items-center justify-between gap-2" style={{ pointerEvents: "box-none" }}>
-        <View testID="world-room-indicator" class={`flex-row items-center gap-1.5 rounded-full px-2.5 py-1.5 ${pillClass}`}>
-          <View class="h-1.5 w-1.5 rounded-full bg-obf-brand-dot"/>
-          <Copy size={11} bold>{ROOMS.find(room => room.key === activeRoom())?.label ?? "小屋"}</Copy>
-          {moodDotClass() ? (
-            <View class="pl-1 items-center justify-center">
-              <View class={`h-2 w-2 rounded-full ${moodDotClass()}`}/>
-            </View>
-          ) : null}
-        </View>
+        {isAiOffice() ? (
+          <Button
+            testID="world-room-indicator"
+            accessibilityLabel="切换箱庭场景"
+            onPress={() => {
+              hapticSelection();
+              activeSheet.set("mirror");
+            }}
+            class={`h-10 rounded-full px-3.5 flex-row items-center gap-2 active:opacity-70 ${glassFallbackClass}`}
+            style={glassStyle}>
+            <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
+            <Copy size={13} bold lines={1}>星空工坊</Copy>
+            <ControlIcon name="chevron" size={13} tone="muted"/>
+          </Button>
+        ) : (
+          <View
+            testID="world-room-indicator"
+            class={`h-10 rounded-full p-1 flex-row items-center ${glassFallbackClass}`}
+            style={glassStyle}>
+            {ROOMS.map(room => {
+              const selected = () => activeRoom() === room.key;
+              return <Button
+                testID={"world-waypoint-" + room.key}
+                accessibilityLabel={"前往" + room.label}
+                onPress={() => travel(room.key)}
+                class={`h-8 rounded-full px-3 flex-row items-center justify-center gap-1 active:opacity-65 ${selected() ? "bg-card/90" : ""}`}>
+                <Copy size={13} bold={selected()} muted={!selected()} lines={1}>{room.label}</Copy>
+                {room.key === "cabin" && selected() && moodDotClass() ? (
+                  <View class={`h-1.5 w-1.5 rounded-full ${moodDotClass()}`}/>
+                ) : null}
+              </Button>;
+            })}
+          </View>
+        )}
 
-        <View class="flex-row items-center gap-2" style={{ pointerEvents: "box-none" }}>
+        <View
+          class={`h-10 rounded-full px-1 flex-row items-center gap-0.5 ${glassFallbackClass}`}
+          style={glassStyle}>
           {useCabin() && nativeReady() && !traveling() && targetVisibleRatio() > 0.34 ? (
-            <Button testID="world-camera"
+            <Button
+              testID="world-camera"
               accessibilityLabel={closeUp() ? "看小屋" : "看毕方"}
               onPress={() => { hapticSelection(); closeUp.set(!closeUp()); }}
-              class={`w-8 h-8 rounded-full items-center justify-center ${pillClass}`}>
+              class="h-9 w-9 rounded-full items-center justify-center active:opacity-55">
               <ControlIcon name={closeUp() ? "zoomOut" : "zoomIn"} size={18}/>
             </Button>
           ) : null}
@@ -547,10 +578,10 @@ export function WorldScreen() {
               hapticSelection();
               activeSheet.set("mirror");
             }}
-            class={`w-8 h-8 rounded-full items-center justify-center ${pillClass}`}>
-            <ControlIcon name="palette" size={17}/>
+            class="h-9 w-9 rounded-full items-center justify-center active:opacity-55">
+            <ControlIcon name="palette" size={18}/>
           </Button>
-
+          <View class="w-[1px] h-4 bg-border/60"/>
           <Button
             testID="world-hub-button"
             accessibilityLabel="世界总览与设置"
@@ -559,9 +590,9 @@ export function WorldScreen() {
               hapticSelection();
               hubOpen.set(true);
             }}
-            class={`w-8 h-8 rounded-full items-center justify-center ${pillClass}`}>
+            class="h-9 w-9 rounded-full items-center justify-center active:opacity-55">
             <View style={{ position: "relative" }}>
-              <ControlIcon name="menu" size={17}/>
+              <ControlIcon name="menu" size={18}/>
               {hasAttentionDot() ? (
                 <View
                   class="h-2 w-2 rounded-full bg-obf-warning-ink"
