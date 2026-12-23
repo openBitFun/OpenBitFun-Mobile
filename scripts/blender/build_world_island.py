@@ -201,14 +201,34 @@ def add_sphere(name, tx, ty, tz, rx, ry, rz, mat_name, segs=12, rings=8, parent=
     return obj
 
 
-def add_ico(name, tx, ty, tz, rx, ry, rz, mat_name, subdiv=2, warp_seed=0.0, parent=None, smooth=False):
+def add_puff(name, tx, ty, tz, rx, ry, rz, mat_name, segs=10, rings=6, warp_seed=0.0, warp_amp=0.09, parent=None, smooth=True):
+    """Smooth organic foliage puff using warped UV sphere (~1/3 tris of subdiv=2 ico)."""
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=segs, ring_count=rings, radius=1.0, location=to_bl(tx, ty, tz))
+    obj = bpy.context.active_object
+    obj.name = name
+    for v in obj.data.vertices:
+        n = 1.0 + warp_amp * math.sin(v.co.x * 3.1 + warp_seed) * math.cos(v.co.y * 2.7 - warp_seed)
+        n += (warp_amp * 0.55) * math.sin(v.co.z * 3.8 + warp_seed * 1.7)
+        v.co.x *= rx * n
+        v.co.y *= rz * n
+        v.co.z *= ry * n
+    obj.data.update()
+    obj.data.materials.clear()
+    obj.data.materials.append(MATS[mat_name])
+    set_smooth(obj, smooth)
+    if parent:
+        obj.parent = parent
+    return obj
+
+
+def add_ico(name, tx, ty, tz, rx, ry, rz, mat_name, subdiv=2, warp_seed=0.0, warp_amp=0.14, parent=None, smooth=False):
     bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=subdiv, radius=1.0, location=to_bl(tx, ty, tz))
     obj = bpy.context.active_object
     obj.name = name
     if warp_seed != 0.0:
         for v in obj.data.vertices:
-            n = 1.0 + 0.14 * math.sin(v.co.x * 3.1 + warp_seed) * math.cos(v.co.y * 2.7 - warp_seed)
-            n += 0.08 * math.sin(v.co.z * 3.8 + warp_seed * 1.7)
+            n = 1.0 + warp_amp * math.sin(v.co.x * 3.1 + warp_seed) * math.cos(v.co.y * 2.7 - warp_seed)
+            n += (warp_amp * 0.55) * math.sin(v.co.z * 3.8 + warp_seed * 1.7)
             v.co.x *= rx * n
             v.co.y *= rz * n
             v.co.z *= ry * n
@@ -275,7 +295,27 @@ def make_empty(name, tx=0.0, ty=0.0, tz=0.0):
     return emp
 
 
-def join_children_preserve_empty(empty_obj, target_name):
+def add_torus(name, tx, ty, tz, major_r, minor_r, mat_name, major_segs=32, minor_segs=10, rot_x_deg=0.0, rot_y_deg=0.0, rot_z_deg=0.0, parent=None, smooth=True):
+    bpy.ops.mesh.primitive_torus_add(
+        major_radius=major_r,
+        minor_radius=minor_r,
+        major_segments=major_segs,
+        minor_segments=minor_segs,
+        location=to_bl(tx, ty, tz),
+    )
+    obj = bpy.context.active_object
+    obj.name = name
+    obj.rotation_euler = Euler((math.radians(rot_x_deg), math.radians(rot_z_deg), math.radians(rot_y_deg)), "XYZ")
+    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+    obj.data.materials.clear()
+    obj.data.materials.append(MATS[mat_name])
+    set_smooth(obj, smooth)
+    if parent:
+        obj.parent = parent
+    return obj
+
+
+def join_children_preserve_empty(empty_obj, target_name, pivot_three=None):
     meshes = [c for c in empty_obj.children if c.type == "MESH"]
     if not meshes:
         return None
@@ -289,6 +329,13 @@ def join_children_preserve_empty(empty_obj, target_name):
     joined.name = target_name
     joined.parent = None
     bpy.data.objects.remove(empty_obj, do_unlink=True)
+    if pivot_three is not None:
+        pivot_bl = to_bl(*pivot_three)
+        offset = joined.location - pivot_bl
+        for v in joined.data.vertices:
+            v.co += offset
+        joined.data.update()
+        joined.location = pivot_bl
     joined.name = target_name
     return joined
 
@@ -400,8 +447,8 @@ def place_cc0_glb(rel_path: str, tx: float, ty: float, tz: float, target_max=Non
 # ---------------------------------------------------------------------------
 def build_island_terrain():
     bm = bmesh.new()
-    rings = 26
-    segs = 60
+    rings = 20
+    segs = 48
     max_r = 15.6
 
     center_v = bm.verts.new(to_bl(0.0, sample_terrain_y(0.0, 0.0), 0.0))
@@ -471,9 +518,15 @@ def build_island_terrain():
 def build_plaza_and_paths():
     root = make_empty("PlazaAndPaths")
 
-    add_cyl("Plaza_Base", 0.0, 0.012, 0.0, 4.95, 5.15, 0.06, "M_PlazaStone", segs=40, parent=root, smooth=False, bevel=0.018)
-    add_cyl("Plaza_InnerRing", 0.0, 0.025, 0.0, 2.25, 2.30, 0.045, "M_PathStone", segs=36, parent=root, smooth=False, bevel=0.01)
+    add_cyl("Plaza_Base", 0.0, 0.012, 0.0, 4.95, 5.15, 0.06, "M_PlazaStone", segs=32, parent=root, smooth=False, bevel=0.018)
+    add_cyl("Plaza_InnerRing", 0.0, 0.025, 0.0, 2.25, 2.30, 0.045, "M_PathStone", segs=28, parent=root, smooth=False, bevel=0.01)
     add_cyl("Plaza_CenterAccent", 0.0, 0.032, 0.0, 0.72, 0.72, 0.04, "M_WoodWarm", segs=28, parent=root, smooth=False, bevel=0.008)
+    # Plaza compass mosaic rim: beveled outer stone border, terracotta inlay ring & brass cardinal ticks
+    add_torus("Plaza_MosaicRim", 0.0, 0.042, 0.0, 2.28, 0.055, "M_PlazaStone", major_segs=28, minor_segs=6, parent=root, smooth=True)
+    add_torus("Plaza_MosaicInnerAccent", 0.0, 0.046, 0.0, 0.79, 0.036, "M_RoofTile", major_segs=24, minor_segs=6, parent=root, smooth=True)
+    for c_idx, c_ang in enumerate((0, 90, 180, 270)):
+        crad = math.radians(c_ang)
+        add_box(f"Plaza_CompassTick_{c_idx}", math.cos(crad) * 1.50, 0.046, math.sin(crad) * 1.50, 0.42, 0.028, 0.09, "M_MetalTrim", bevel=0.0, rot_y_deg=-c_ang, parent=root)
 
     cy = 0.28
     add_cyl("Cabin_Deck", -4.6, cy - 0.14, -4.0, 3.25, 3.45, 0.32, "M_WoodWarm", segs=28, parent=root, smooth=False, bevel=0.03)
@@ -499,11 +552,11 @@ def build_plaza_and_paths():
     pier_y = 0.14
     for i in range(13):
         pz = 7.82 + i * 0.32
-        add_box(f"Pier_Plank_{i}", 0.0, pier_y - 0.035, pz, 2.34, 0.07, 0.27, "M_WoodWarm" if i % 2 == 0 else "M_WoodDark", bevel=0.012, parent=root)
+        add_box(f"Pier_Plank_{i}", 0.0, pier_y - 0.035, pz, 2.34, 0.07, 0.27, "M_WoodWarm" if i % 2 == 0 else "M_WoodDark", bevel=0.0, parent=root)
     for sx in (-0.98, 0.98):
         add_box(f"Pier_Beam_{sx:.1f}", sx, pier_y - 0.12, 9.85, 0.16, 0.12, 4.10, "M_WoodDark", bevel=0.01, parent=root)
         for pz in (8.2, 9.8, 11.45):
-            add_cyl(f"Pier_Post_{sx:.1f}_{pz:.1f}", sx, -0.35, pz, 0.11, 0.12, 1.65, "M_WoodDark", segs=10, parent=root, bevel=0.015)
+            add_cyl(f"Pier_Post_{sx:.1f}_{pz:.1f}", sx, -0.35, pz, 0.11, 0.12, 1.65, "M_WoodDark", segs=10, parent=root, bevel=0.0)
             add_cyl(f"Pier_Cap_{sx:.1f}_{pz:.1f}", sx, 0.50, pz, 0.13, 0.13, 0.08, "M_MetalTrim", segs=10, parent=root, bevel=0.01)
         # Draped rope along pier bollards
         add_tube_curve(f"Pier_Rope_{sx:.1f}", [
@@ -511,15 +564,17 @@ def build_plaza_and_paths():
         ], 0.025, 0.025, "M_Sand", sides=6, parent=root)
         add_sphere(f"Pier_Lantern_{sx:.1f}", sx, 0.65, 11.45, 0.11, 0.13, 0.11, "M_LanternGlow", segs=10, rings=8, parent=root)
 
-    # Stylized moored wooden rowboat next to southern pier
+    # Stylized moored wooden rowboat next to southern pier (kept as standalone Prop_Rowboat for gentle bobbing)
     bx, by, bz = 2.45, -0.26, 10.45
-    add_ico("Boat_Hull", bx, by, bz, 0.62, 0.26, 1.28, "M_WoodWarm", subdiv=2, parent=root, smooth=True)
-    add_box("Boat_Rim", bx, by + 0.18, bz, 0.92, 0.10, 2.05, "M_WoodDark", bevel=0.04, rot_y_deg=18, parent=root)
-    add_box("Boat_BenchA", bx, by + 0.16, bz - 0.35, 0.86, 0.06, 0.24, "M_PlasterWall", bevel=0.015, rot_y_deg=18, parent=root)
-    add_box("Boat_BenchB", bx, by + 0.16, bz + 0.35, 0.86, 0.06, 0.24, "M_PlasterWall", bevel=0.015, rot_y_deg=18, parent=root)
     add_tube_curve("Boat_Rope", [(1.04, 0.32, 10.1), (1.75, 0.05, 10.25), (bx - 0.3, by + 0.22, bz - 0.5)], 0.022, 0.022, "M_Sand", sides=6, parent=root)
-
     join_children_preserve_empty(root, "Env_PlazaAndPaths")
+
+    boat_root = make_empty("Prop_Rowboat")
+    add_ico("Boat_Hull", bx, by, bz, 0.62, 0.26, 1.28, "M_WoodWarm", subdiv=2, parent=boat_root, smooth=True)
+    add_box("Boat_Rim", bx, by + 0.18, bz, 0.92, 0.10, 2.05, "M_WoodDark", bevel=0.04, rot_y_deg=18, parent=boat_root)
+    add_box("Boat_BenchA", bx, by + 0.16, bz - 0.35, 0.86, 0.06, 0.24, "M_PlasterWall", bevel=0.015, rot_y_deg=18, parent=boat_root)
+    add_box("Boat_BenchB", bx, by + 0.16, bz + 0.35, 0.86, 0.06, 0.24, "M_PlasterWall", bevel=0.015, rot_y_deg=18, parent=boat_root)
+    join_children_preserve_empty(boat_root, "Prop_Rowboat", pivot_three=(bx, by, bz))
 
 
 # ---------------------------------------------------------------------------
@@ -711,7 +766,7 @@ def build_interactive_landmarks():
     bk_ry = Vector((-math.sin(bk_yaw), math.cos(bk_yaw), 0.0))
     bk_origin = to_bl(bx, by, bz)
 
-    def add_bk_box(name, lx, ly, lz, sx, sy, sz, mat_name, tilt_y=0.0):
+    def add_bk_box(name, lx, ly, lz, sx, sy, sz, mat_name, tilt_y=0.0, bevel=0.016):
         p = bk_origin + bk_rx * lx + bk_ry * lz + Vector((0.0, 0.0, ly))
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=p)
         obj = bpy.context.active_object
@@ -720,7 +775,8 @@ def build_interactive_landmarks():
         rot_m = Matrix.Rotation(bk_yaw, 4, "Z") @ Matrix.Rotation(math.radians(tilt_y), 4, "Y")
         obj.rotation_euler = rot_m.to_euler("XYZ")
         bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
-        apply_bevel(obj, width=min(0.016, min(sx, sy, sz) * 0.25), segments=1)
+        if bevel > 0.0:
+            apply_bevel(obj, width=min(bevel, min(sx, sy, sz) * 0.25), segments=1)
         obj.data.materials.clear()
         obj.data.materials.append(MATS[mat_name])
         obj.parent = bk
@@ -736,7 +792,7 @@ def build_interactive_landmarks():
             ox = -0.44 + bi * 0.22
             bh = 0.25 + ((bi + r_idx) % 3) * 0.055
             tilt = -9 if (bi == 4 and r_idx == 1) else 0
-            add_bk_box(f"Bk_Book_{r_idx}_{bi}", ox, row + 0.04 + bh * 0.5, -0.04, 0.14, bh, 0.28, col_mat, tilt_y=tilt)
+            add_bk_box(f"Bk_Book_{r_idx}_{bi}", ox, row + 0.04 + bh * 0.5, -0.04, 0.14, bh, 0.28, col_mat, tilt_y=tilt, bevel=0.0)
     join_children_preserve_empty(bk, "Landmark_Bookshelf")
 
     # 4. Hollow brass torus Mirror
@@ -862,7 +918,7 @@ def build_string_lights():
             py = a[1] + (b[1] - a[1]) * t - sag
             pts.append((px, py, pz))
             if 0 < i < steps and i % 2 == 0:
-                add_sphere(f"Bulb_{s_idx}_{i}", px, py - 0.06, pz, 0.055, 0.065, 0.055, "M_LanternGlow", segs=8, rings=6, parent=root)
+                add_sphere(f"Bulb_{s_idx}_{i}", px, py - 0.06, pz, 0.055, 0.065, 0.055, "M_LanternGlow", segs=6, rings=4, parent=root)
         add_tube_curve(f"Cable_{s_idx}", pts, 0.016, 0.016, "M_WoodDark", sides=5, parent=root)
     join_children_preserve_empty(root, "Env_StringLights")
 
@@ -908,8 +964,8 @@ def build_nature_and_surroundings():
             (0.22, 0.42, 0.14, 0.48, 0.40, 0.46, "M_FoliageA"),
         ]
         for p_i, (ox, oy, oz, rx_p, ry_p, rz_p, mat_n) in enumerate(puffs):
-            add_ico(f"Tree_P_{idx}_{p_i}", cx_t + ox * sc, cy_t + oy * sc, cz_t + oz * sc,
-                    rx_p * sc, ry_p * sc, rz_p * sc, mat_n, subdiv=1, warp_seed=idx * 3.1 + p_i * 1.4, parent=root, smooth=True)
+            add_puff(f"Tree_P_{idx}_{p_i}", cx_t + ox * sc, cy_t + oy * sc, cz_t + oz * sc,
+                     rx_p * sc, ry_p * sc, rz_p * sc, mat_n, segs=8, rings=5, warp_seed=idx * 3.1 + p_i * 1.4, warp_amp=0.09, parent=root, smooth=True)
 
     # Low sculpted garden & cabin bushes
     bushes = [
@@ -919,8 +975,59 @@ def build_nature_and_surroundings():
     ]
     for idx, (bx, bz, sc) in enumerate(bushes):
         by = sample_terrain_y(bx, bz)
-        add_ico(f"BushA_{idx}", bx, by + 0.24 * sc, bz, 0.48 * sc, 0.34 * sc, 0.44 * sc, "M_FoliageA", subdiv=1, warp_seed=idx * 2.3, parent=root, smooth=True)
-        add_ico(f"BushB_{idx}", bx + 0.26 * sc, by + 0.18 * sc, bz + 0.14 * sc, 0.32 * sc, 0.24 * sc, 0.30 * sc, "M_FoliageB", subdiv=1, warp_seed=idx * 4.1, parent=root, smooth=True)
+        add_puff(f"BushA_{idx}", bx, by + 0.24 * sc, bz, 0.48 * sc, 0.34 * sc, 0.44 * sc, "M_FoliageA", segs=7, rings=4, warp_seed=idx * 2.3, warp_amp=0.09, parent=root, smooth=True)
+        add_puff(f"BushB_{idx}", bx + 0.26 * sc, by + 0.18 * sc, bz + 0.14 * sc, 0.32 * sc, 0.24 * sc, 0.30 * sc, "M_FoliageB", segs=7, rings=4, warp_seed=idx * 4.1, warp_amp=0.09, parent=root, smooth=True)
+
+    # Wooden crossroads signpost at (-1.6, y, -0.8) pointing to Cabin, Studio & Garden
+    sp_x, sp_z = -1.6, -0.8
+    sp_y = sample_terrain_y(sp_x, sp_z)
+    add_cyl("Sign_Plinth", sp_x, sp_y + 0.08, sp_z, 0.14, 0.18, 0.16, "M_PathStone", segs=8, parent=root, bevel=0.015)
+    add_cyl("Sign_Post", sp_x, sp_y + 0.82, sp_z, 0.055, 0.068, 1.56, "M_WoodDark", segs=8, parent=root, bevel=0.0)
+    add_sphere("Sign_Finial", sp_x, sp_y + 1.64, sp_z, 0.075, 0.085, 0.075, "M_MetalTrim", segs=6, rings=4, parent=root)
+    sign_arms = [
+        ((-4.6, -4.0), 1.42, "M_RoofTile"),   # Cabin (NW)
+        ((4.8, -3.6), 1.24, "M_FabricAccent"),  # Studio (NE)
+        ((0.4, 5.2), 1.06, "M_WoodWarm"),     # Garden (S)
+    ]
+    for a_idx, ((tx_t, tz_t), h_off, board_mat) in enumerate(sign_arms):
+        ddx, ddz = tx_t - sp_x, tz_t - sp_z
+        dlen = max(0.01, math.hypot(ddx, ddz))
+        ux, uz = ddx / dlen, ddz / dlen
+        ang_deg = math.degrees(math.atan2(-ddz, ddx))
+        add_box(f"Sign_Arm_{a_idx}", sp_x + ux * 0.28, sp_y + h_off, sp_z + uz * 0.28, 0.56, 0.13, 0.045, board_mat, bevel=0.0, rot_y_deg=ang_deg, parent=root)
+        add_cyl(f"Sign_Tip_{a_idx}", sp_x + ux * 0.60, sp_y + h_off, sp_z + uz * 0.60, 0.01, 0.095, 0.14, board_mat, segs=4, rot_x_deg=0.0, rot_y_deg=ang_deg, rot_z_deg=90, parent=root, bevel=0.0)
+
+    # Stylized red-cap garden mushrooms near campfire & tree roots
+    mush_clusters = [
+        (-4.9, 5.5, 1.0), (-2.3, 4.9, 0.88), (-5.8, 5.8, 0.92),
+        (-7.7, -2.2, 0.95), (7.6, -4.8, 0.88),
+    ]
+    for m_idx, (mx_c, mz_c, m_sc) in enumerate(mush_clusters):
+        my_c = sample_terrain_y(mx_c, mz_c)
+        for sub, (ox, oz, s) in enumerate([(0.0, 0.0, 1.0), (0.18, 0.13, 0.65)]):
+            ms = m_sc * s
+            add_cyl(f"Mush_Stem_{m_idx}_{sub}", mx_c + ox, my_c + 0.09 * ms, mz_c + oz, 0.036 * ms, 0.048 * ms, 0.18 * ms, "M_PlasterWall", segs=6, parent=root, bevel=0.0)
+            add_sphere(f"Mush_Cap_{m_idx}_{sub}", mx_c + ox, my_c + 0.18 * ms, mz_c + oz, 0.11 * ms, 0.068 * ms, 0.11 * ms, "M_RoofTile", segs=8, rings=5, parent=root)
+
+    # Short wooden post-and-rail fence accents along western meadow rim
+    fence_runs = [
+        [(-8.0, 0.6), (-8.5, 1.8), (-8.3, 3.0)],
+        [(-7.6, -6.2), (-6.7, -7.2), (-5.6, -7.8)],
+    ]
+    for f_idx, pts in enumerate(fence_runs):
+        for p_i, (fx_p, fz_p) in enumerate(pts):
+            fy_p = sample_terrain_y(fx_p, fz_p)
+            add_cyl(f"Fence_Post_{f_idx}_{p_i}", fx_p, fy_p + 0.34, fz_p, 0.058, 0.068, 0.68, "M_WoodDark", segs=8, parent=root, bevel=0.0)
+            add_sphere(f"Fence_Cap_{f_idx}_{p_i}", fx_p, fy_p + 0.70, fz_p, 0.068, 0.042, 0.068, "M_WoodWarm", segs=6, rings=4, parent=root)
+            if p_i < len(pts) - 1:
+                nx_p, nz_p = pts[p_i + 1]
+                ny_p = sample_terrain_y(nx_p, nz_p)
+                mid_x, mid_z = 0.5 * (fx_p + nx_p), 0.5 * (fz_p + nz_p)
+                mid_y = 0.5 * (fy_p + ny_p)
+                seg_len = math.hypot(nx_p - fx_p, nz_p - fz_p)
+                seg_ang = math.degrees(math.atan2(-(nz_p - fz_p), nx_p - fx_p))
+                for ry_off in (0.28, 0.52):
+                    add_box(f"Fence_Rail_{f_idx}_{p_i}_{ry_off:.2f}", mid_x, mid_y + ry_off, mid_z, seg_len, 0.065, 0.055, "M_WoodWarm", bevel=0.0, rot_y_deg=seg_ang, parent=root)
 
     rocks = [
         (-10.2, 0.5, 0.95, 0.55), (10.4, 1.0, 1.05, 0.60), (-5.8, 8.5, 1.15, 0.65),
@@ -968,7 +1075,9 @@ def generate_world_box_uvs():
         if obj.type != "MESH":
             continue
         mesh = obj.data
-        uv_layer = mesh.uv_layers.active or mesh.uv_layers.new(name="UVMap")
+        while len(mesh.uv_layers) > 0:
+            mesh.uv_layers.remove(mesh.uv_layers[0])
+        uv_layer = mesh.uv_layers.new(name="UVMap")
         mw = obj.matrix_world
         rot_m = mw.to_3x3()
         mats = list(mesh.materials)
@@ -980,6 +1089,12 @@ def generate_world_box_uvs():
                 scale = 0.28
             elif mname in ("M_PlazaStone", "M_PathStone"):
                 scale = 0.44
+            if mname in ("M_FoliageA", "M_FoliageB"):
+                for li in poly.loop_indices:
+                    v_idx = mesh.loops[li].vertex_index
+                    wp = mw @ mesh.vertices[v_idx].co
+                    uv_layer.data[li].uv = ((wp.x + wp.z * 0.45) * scale, (wp.y + wp.z * 0.45) * scale)
+                continue
             wn = (rot_m @ poly.normal).normalized()
             ax, ay, az = abs(wn.x), abs(wn.y), abs(wn.z)
             for li in poly.loop_indices:
@@ -1068,10 +1183,19 @@ def bake_vertex_ao():
 
         for poly in mesh.polygons:
             mat = mats[poly.material_index] if poly.material_index < len(mats) else None
-            skip = mat is not None and mat.name in EMISSIVE_OR_GLASS
+            mname = mat.name if mat else ""
+            skip = mat is not None and mname in EMISSIVE_OR_GLASS
+            is_foliage = mname in ("M_FoliageA", "M_FoliageB")
             for li in poly.loop_indices:
                 v_idx = mesh.loops[li].vertex_index
-                ao = 1.0 if skip else vert_ao[v_idx]
+                if skip:
+                    ao = 1.0
+                else:
+                    ao = vert_ao[v_idx]
+                    if is_foliage:
+                        wn_z = (rot_m @ mesh.vertices[v_idx].normal).normalized().z
+                        canopy_grad = 0.72 + 0.32 * (wn_z * 0.5 + 0.5)
+                        ao = max(0.42, min(1.0, ao * canopy_grad))
                 col_attr.data[li].color = (ao, ao, ao, 1.0)
 
 

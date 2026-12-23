@@ -3,6 +3,7 @@
 import { build } from "esbuild";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -10,6 +11,21 @@ const repoRoot = path.resolve(__dirname, "..");
 const appDir = path.join(repoRoot, "src/apps/mobile/ai-messenger");
 const entry = path.join(appDir, "world-scene/index.ts");
 const outDir = path.join(appDir, "world");
+
+const glbGzipPlugin = {
+  name: "glb-gzip-dataurl",
+  setup(buildCtx) {
+    buildCtx.onLoad({ filter: /\.glb$/ }, args => {
+      const raw = fs.readFileSync(args.path);
+      const gz = zlib.gzipSync(raw, { level: 9 });
+      const dataUrl = `data:application/octet-stream+gzip;base64,${gz.toString("base64")}`;
+      return {
+        contents: `export default ${JSON.stringify(dataUrl)};`,
+        loader: "js",
+      };
+    });
+  },
+};
 
 async function compile(previewMode) {
   const result = await build({
@@ -19,7 +35,8 @@ async function compile(previewMode) {
     write: false,
     format: "iife",
     target: ["safari16", "chrome110"],
-    loader: { ".webp": "dataurl", ".glb": "dataurl" },
+    loader: { ".webp": "dataurl" },
+    plugins: [glbGzipPlugin],
     define: {
       __WORLD_PREVIEW__: previewMode ? "true" : "false",
     },

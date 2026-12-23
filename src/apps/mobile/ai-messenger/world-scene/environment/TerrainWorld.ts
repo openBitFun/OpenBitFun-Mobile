@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { RoomTheme, ScenePreset, TimeOfDay } from "../../domain/world.ts";
+import { loadGlb } from "../engine/glbLoader.ts";
 import { OBSTACLES, sampleTerrainY } from "../engine/NavWorld.ts";
 import { createStylizedTextures, type StylizedTextureLibrary, type TexturePair } from "./StylizedTextures.ts";
 import worldIslandUrl from "../assets/world_island.glb";
@@ -88,24 +88,7 @@ const STARLIGHT_FOUNDRY_THEME: ThemeColors = {
 };
 
 function loadGlbFromUrl(url: string): Promise<THREE.Group> {
-  const loader = new GLTFLoader();
-  if (url.startsWith("data:")) {
-    return new Promise((resolve, reject) => {
-      try {
-        const comma = url.indexOf(",");
-        if (comma < 0) throw new Error("Invalid data URL");
-        const binary = atob(url.slice(comma + 1));
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-        loader.parse(bytes.buffer, "", gltf => resolve(gltf.scene), reject);
-      } catch (err) {
-        reject(err);
-      }
-    });
-  }
-  return new Promise((resolve, reject) => {
-    loader.load(url, gltf => resolve(gltf.scene), undefined, reject);
-  });
+  return loadGlb(url).then(gltf => gltf.scene);
 }
 
 function textureForMaterial(name: string, lib: StylizedTextureLibrary): { pair: TexturePair; bump: number } | null {
@@ -147,6 +130,8 @@ export class TerrainWorld {
   private readonly waterMat: THREE.ShaderMaterial;
   private readonly grassMesh: THREE.InstancedMesh;
   private readonly flowersMesh: THREE.InstancedMesh;
+  private rowboat: THREE.Object3D | null = null;
+  private rowboatBaseY = -0.26;
   private readonly ripples: Array<{ mesh: THREE.Mesh; age: number; maxAge: number; active: boolean }> = [];
   private rippleCursor = 0;
   private currentPreset: ScenePreset = "cozy-cabin";
@@ -228,7 +213,7 @@ export class TerrainWorld {
 
           col = mix(col, uFoamColor, clamp(ring1 * 0.80 + ring2 + ring3 + crest, 0.0, 0.86));
           col += vec3(1.0, 0.96, 0.88) * spec;
-          float horizonFade = smoothstep(28.0, 74.0, r);
+          float horizonFade = smoothstep(24.0, 68.0, r);
           col = mix(col, uHorizonColor, horizonFade);
           float alpha = mix(0.78, 0.98, deep);
           gl_FragColor = vec4(col, alpha);
@@ -320,6 +305,11 @@ export class TerrainWorld {
             this.terrainMeshes.push(mesh);
           }
         });
+        const boat = gltfRoot.getObjectByName("Prop_Rowboat");
+        if (boat) {
+          this.rowboat = boat;
+          this.rowboatBaseY = boat.position.y;
+        }
         this.group.add(gltfRoot);
         this.applyTheme(this.currentPreset, this.currentRoomTheme, this.currentTime);
       })
@@ -454,6 +444,11 @@ export class TerrainWorld {
 
   update(dt: number, nowSec: number): void {
     this.waterMat.uniforms.uTime.value = nowSec;
+    if (this.rowboat) {
+      this.rowboat.position.y = this.rowboatBaseY + Math.sin(nowSec * 1.45) * 0.045;
+      this.rowboat.rotation.x = Math.sin(nowSec * 1.15 + 0.6) * 0.036;
+      this.rowboat.rotation.z = Math.cos(nowSec * 1.32) * 0.042;
+    }
     for (const r of this.ripples) {
       if (!r.active) continue;
       r.age += dt;

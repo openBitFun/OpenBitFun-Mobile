@@ -146,6 +146,7 @@ export class BifangActor {
     lampIntensity: number;
     rimColor: THREE.Color;
     close: boolean;
+    nearbyAgentPos?: THREE.Vector3 | null;
   }): void {
     const { dt, nowSec, camera, moveRight, moveForward, camForwardXZ, camRightXZ } = params;
 
@@ -190,6 +191,13 @@ export class BifangActor {
       const toCam = Math.atan2(camera.position.x - this.root.position.x, camera.position.z - this.root.position.z);
       const diff = toCam - this.yaw;
       this.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 6);
+    } else if (params.nearbyAgentPos) {
+      const toAgent = Math.atan2(
+        params.nearbyAgentPos.x - this.root.position.x,
+        params.nearbyAgentPos.z - this.root.position.z,
+      );
+      const diff = toAgent - this.yaw;
+      this.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 4.5);
     }
 
     const groundY = sampleWalkY(this.root.position.x, this.root.position.z);

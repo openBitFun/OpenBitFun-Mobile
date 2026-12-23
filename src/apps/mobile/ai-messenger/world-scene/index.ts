@@ -109,7 +109,7 @@ function boot(): void {
     snapshot = next;
     const mood = atmosphere.apply(next.environment.scenePreset, next.environment.timeOfDay);
     terrain.applyTheme(next.environment.scenePreset, next.environment.roomTheme, next.environment.timeOfDay);
-    terrain.setWaterPalette(mood.waterColor, mood.waterFoam, atmosphere.getSunDirection(), mood.fogColor);
+    terrain.setWaterPalette(mood.waterColor, mood.waterFoam, atmosphere.getSunDirection(), mood.skyBot);
     bifang.applySnapshot(next);
     agents.sync(next.agents, next.encounters);
     props.applySnapshot(next, agents.getOccupiedDesks());
@@ -269,6 +269,7 @@ function boot(): void {
       lampIntensity: atmosphere.lampIntensity,
       rimColor: atmosphere.rimColor,
       close: cameraRig.getMode() === "closeup",
+      nearbyAgentPos: agents.findNearestAgent(bifangPos.x, bifangPos.z, 2.6),
     });
 
     agents.update(dt, nowSec, bifangPos);

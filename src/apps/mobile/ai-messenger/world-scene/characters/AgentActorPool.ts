@@ -1,73 +1,21 @@
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { WorldAgentActivity, WorldAgentCharacter, WorldAgentEncounter, WorldAgentNpc } from "../../domain/worldAgents.ts";
+import { loadGlb } from "../engine/glbLoader.ts";
 import { AGENT_SLOTS, resolveMovement, sampleWalkY, steerToward } from "../engine/NavWorld.ts";
 import { SubagentFairy } from "./SubagentFairy.ts";
-import agentChibiUrl from "../assets/agent_chibi.glb";
+import critterDeepseekUrl from "../assets/critter_deepseek.glb";
+import critterGptUrl from "../assets/critter_gpt.glb";
+import critterClaudeUrl from "../assets/critter_claude.glb";
+import critterGeminiUrl from "../assets/critter_gemini.glb";
+import critterGenericUrl from "../assets/critter_generic.glb";
 
-interface ProviderPalette {
-  hair: number;
-  iris: number;
-  outfit: number;
-  trim: number;
-  accent: number;
-  boots: number;
-  halo: number;
-  accMesh: string;
-}
-
-const PROVIDER_PALETTES: Record<WorldAgentCharacter, ProviderPalette> = {
-  claude: {
-    hair: 0xd95f2b,
-    iris: 0xf59e0b,
-    outfit: 0xf7eee0,
-    trim: 0xd95f2b,
-    accent: 0xe6b450,
-    boots: 0x4b352a,
-    halo: 0xfb923c,
-    accMesh: "Acc_Claude",
-  },
-  gpt: {
-    hair: 0xf0eef9,
-    iris: 0x10b981,
-    outfit: 0x243b4a,
-    trim: 0x5eead4,
-    accent: 0xe2e8f0,
-    boots: 0x1e293b,
-    halo: 0x34d399,
-    accMesh: "Acc_Gpt",
-  },
-  deepseek: {
-    hair: 0x3b78e7,
-    iris: 0x38bdf8,
-    outfit: 0x1f2d52,
-    trim: 0xe0f2fe,
-    accent: 0x38bdf8,
-    boots: 0x17203a,
-    halo: 0x67e8f9,
-    accMesh: "Acc_Deepseek",
-  },
-  gemini: {
-    hair: 0x9b72f2,
-    iris: 0xe879f9,
-    outfit: 0x2d2a66,
-    trim: 0xf5d0fe,
-    accent: 0xfde047,
-    boots: 0x252254,
-    halo: 0xc4b5fd,
-    accMesh: "Acc_Gemini",
-  },
-  generic: {
-    hair: 0x55968f,
-    iris: 0x2dd4bf,
-    outfit: 0xf4ede0,
-    trim: 0x3f847d,
-    accent: 0xe2a858,
-    boots: 0x4f4034,
-    halo: 0x5eead4,
-    accMesh: "Acc_Generic",
-  },
+const CRITTER_URLS: Record<WorldAgentCharacter, string> = {
+  deepseek: critterDeepseekUrl,
+  gpt: critterGptUrl,
+  claude: critterClaudeUrl,
+  gemini: critterGeminiUrl,
+  generic: critterGenericUrl,
 };
 
 const ACTIVITY_COLOR: Record<WorldAgentActivity, number> = {
@@ -82,8 +30,6 @@ const ACTIVITY_COLOR: Record<WorldAgentActivity, number> = {
   sleeping: 0x94a3b8,
   offline: 0x64748b,
 };
-
-const ALL_ACC_MESHES = ["Acc_Claude", "Acc_Gpt", "Acc_Deepseek", "Acc_Gemini", "Acc_Generic"];
 
 function animForActivity(activity: WorldAgentActivity): string {
   switch (activity) {
@@ -106,25 +52,9 @@ function animForActivity(activity: WorldAgentActivity): string {
   }
 }
 
-function loadChibiGlb(url: string): Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }> {
-  const loader = new GLTFLoader();
-  if (url.startsWith("data:")) {
-    return new Promise((resolve, reject) => {
-      try {
-        const comma = url.indexOf(",");
-        if (comma < 0) throw new Error("Invalid GLB data URL");
-        const binary = atob(url.slice(comma + 1));
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-        loader.parse(bytes.buffer, "", gltf => resolve({ scene: gltf.scene, animations: gltf.animations }), reject);
-      } catch (err) {
-        reject(err);
-      }
-    });
-  }
-  return new Promise((resolve, reject) => {
-    loader.load(url, gltf => resolve({ scene: gltf.scene, animations: gltf.animations }), undefined, reject);
-  });
+interface CritterTemplate {
+  scene: THREE.Group;
+  animations: THREE.AnimationClip[];
 }
 
 interface AgentRecord {
@@ -133,6 +63,9 @@ interface AgentRecord {
   mixer: THREE.AnimationMixer;
   actions: Map<string, THREE.AnimationAction>;
   currentAnim: string;
+  eyePivot: THREE.Object3D | null;
+  blinkTimer: number;
+  blinkAge: number;
   hitMesh: THREE.Mesh;
   statusHalo: THREE.Mesh;
   beaconOrb: THREE.Mesh;
@@ -158,8 +91,7 @@ export interface AgentLabelProjection {
 export class AgentActorPool {
   readonly group = new THREE.Group();
   readonly ready: Promise<void>;
-  private templateScene: THREE.Group | null = null;
-  private templateAnims: THREE.AnimationClip[] = [];
+  private readonly templates = new Map<WorldAgentCharacter, CritterTemplate>();
   private readonly records = new Map<string, AgentRecord>();
   private readonly fairies = new Map<string, { fairy: SubagentFairy; npc: WorldAgentNpc }>();
   private readonly encounterLines = new Map<string, THREE.Line>();
@@ -171,15 +103,20 @@ export class AgentActorPool {
   constructor(contactTex: THREE.CanvasTexture) {
     this.contactTex = contactTex;
     this.group.name = "agent-actor-pool";
-    this.ready = loadChibiGlb(agentChibiUrl)
-      .then(({ scene, animations }) => {
-        this.templateScene = scene;
-        this.templateAnims = animations;
-        this.sync(this.pendingAgents, this.pendingEncounters);
-      })
-      .catch(err => {
-        console.error("[AgentActorPool] Failed to load agent_chibi.glb:", err);
-      });
+    const entries = Object.entries(CRITTER_URLS) as Array<[WorldAgentCharacter, string]>;
+    this.ready = Promise.all(
+      entries.map(([key, url]) =>
+        loadGlb(url)
+          .then(gltf => {
+            this.templates.set(key, { scene: gltf.scene, animations: gltf.animations });
+          })
+          .catch(err => {
+            console.error(`[AgentActorPool] Failed to load critter_${key}.glb:`, err);
+          }),
+      ),
+    ).then(() => {
+      this.sync(this.pendingAgents, this.pendingEncounters);
+    });
   }
 
   private resolveCharacter(npc: WorldAgentNpc): WorldAgentCharacter {
@@ -187,33 +124,19 @@ export class AgentActorPool {
     const key = `${npc.id} ${npc.name} ${npc.role}`.toLowerCase();
     if (/deepseek|鲸/.test(key)) return "deepseek";
     if (/claude|克劳德/.test(key)) return "claude";
-    if (/gemini|星娘/.test(key)) return "gemini";
-    if (/gpt|openai|codex|龙娘/.test(key)) return "gpt";
+    if (/gemini|星娘|星猫/.test(key)) return "gemini";
+    if (/gpt|openai|codex|龙/.test(key)) return "gpt";
     return "generic";
   }
 
-  private spawnAgent(npc: WorldAgentNpc): AgentRecord {
-    const root = new THREE.Group();
-    const model = SkeletonUtils.clone(this.templateScene!) as THREE.Group;
-    model.scale.setScalar(1.06);
-
+  private spawnAgent(npc: WorldAgentNpc): AgentRecord | null {
     const charKey = this.resolveCharacter(npc);
-    const pal = PROVIDER_PALETTES[charKey] ?? PROVIDER_PALETTES.generic;
+    const tpl = this.templates.get(charKey) ?? this.templates.get("generic");
+    if (!tpl) return null;
 
-    // First hide all provider accessory nodes cleanly (handles multi-material glTF splits)
-    const accNodes: THREE.Object3D[] = [];
-    model.traverse(obj => {
-      if (ALL_ACC_MESHES.some(name => obj.name === name || obj.name.startsWith(name + "_"))) {
-        accNodes.push(obj);
-      }
-    });
-    for (const node of accNodes) {
-      const keep = node.name === pal.accMesh || node.name.startsWith(pal.accMesh + "_");
-      node.visible = keep;
-      if (!keep) {
-        node.traverse(child => { child.visible = false; });
-      }
-    }
+    const root = new THREE.Group();
+    const model = SkeletonUtils.clone(tpl.scene) as THREE.Group;
+    model.scale.setScalar(1.0);
 
     model.traverse(obj => {
       if (!(obj as THREE.Mesh).isMesh) return;
@@ -225,35 +148,19 @@ export class AgentActorPool {
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       const cloned = mats.map(raw => {
         const std = (raw as THREE.MeshStandardMaterial).clone();
-        if (hasVColor && std.name !== "M_EyeShine" && std.name !== "M_Iris" && std.name !== "M_Halo") {
+        const noVColor = std.name === "M_EyeShine" || std.name === "M_Glow" || std.name === "M_EyeIris" || std.name === "M_EyeIrisR";
+        if (hasVColor && !noVColor) {
           std.vertexColors = true;
         }
-        switch (std.name) {
-          case "M_Hair":
-            std.color.setHex(pal.hair);
-            break;
-          case "M_Iris":
-            std.color.setHex(pal.iris);
-            std.emissive.setHex(pal.iris);
-            std.emissiveIntensity = 0.28;
-            break;
-          case "M_OutfitPrimary":
-            std.color.setHex(pal.outfit);
-            break;
-          case "M_OutfitTrim":
-            std.color.setHex(pal.trim);
-            break;
-          case "M_Accent":
-            std.color.setHex(pal.accent);
-            break;
-          case "M_Boots":
-            std.color.setHex(pal.boots);
-            break;
-          case "M_Halo":
-            std.color.setHex(pal.halo);
-            std.emissive.setHex(pal.halo);
-            std.emissiveIntensity = 1.1;
-            break;
+        if (std.name === "M_Glow" || std.name === "M_StarViolet") {
+          std.emissive.copy(std.color);
+          std.emissiveIntensity = 1.25;
+        } else if (std.name === "M_EyeIris" || std.name === "M_EyeIrisR") {
+          std.emissive.copy(std.color);
+          std.emissiveIntensity = 0.28;
+        } else if (std.name === "M_EyeShine") {
+          std.emissive.setHex(0xffffff);
+          std.emissiveIntensity = 0.85;
         }
         std.needsUpdate = true;
         return std;
@@ -262,10 +169,13 @@ export class AgentActorPool {
     });
     root.add(model);
 
+    // Dedicated vertical EyePivot bone for smooth drift-free blinking
+    const eyePivot = model.getObjectByName("EyePivot") ?? null;
+
     // Status ground halo ring
     const col = ACTIVITY_COLOR[npc.activity] ?? ACTIVITY_COLOR.idle;
     const statusHalo = new THREE.Mesh(
-      new THREE.TorusGeometry(0.42, 0.025, 6, 28),
+      new THREE.TorusGeometry(0.42, 0.024, 6, 28),
       new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.78, depthWrite: false }),
     );
     statusHalo.rotation.x = -Math.PI / 2;
@@ -274,33 +184,33 @@ export class AgentActorPool {
 
     // Overhead status diamond orb (visible for awaiting / failed / delegating)
     const beaconOrb = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.11, 0),
+      new THREE.OctahedronGeometry(0.095, 0),
       new THREE.MeshBasicMaterial({ color: col }),
     );
-    beaconOrb.position.y = 1.38;
+    beaconOrb.position.y = 1.15;
     root.add(beaconOrb);
 
     // Contact shadow
     const shadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.95, 0.95),
+      new THREE.PlaneGeometry(0.92, 0.92),
       new THREE.MeshBasicMaterial({ map: this.contactTex, transparent: true, opacity: 0.65, depthWrite: false }),
     );
     shadow.rotation.x = -Math.PI / 2;
     shadow.position.y = 0.02;
     root.add(shadow);
 
-    // Generous tap hit cylinder
+    // Generous tap hit cylinder matching compact critter silhouette
     const hitMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.42, 0.42, 1.32, 10),
+      new THREE.CylinderGeometry(0.42, 0.42, 1.05, 10),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),
     );
-    hitMesh.position.y = 0.66;
+    hitMesh.position.y = 0.52;
     hitMesh.userData.agentId = npc.id;
     root.add(hitMesh);
 
     const mixer = new THREE.AnimationMixer(model);
     const actions = new Map<string, THREE.AnimationAction>();
-    for (const clip of this.templateAnims) {
+    for (const clip of tpl.animations) {
       actions.set(clip.name, mixer.clipAction(clip));
     }
 
@@ -308,11 +218,11 @@ export class AgentActorPool {
     const act = actions.get(startClip) ?? actions.get("Idle");
     if (act) act.play();
 
-    // Start near the central plaza entrance so arrivals walk visibly to desks
     const spawnX = 0.0 + (this.records.size % 3 - 1) * 0.6;
     const spawnZ = 2.4 + (this.records.size % 2) * 0.4;
     root.position.set(spawnX, sampleWalkY(spawnX, spawnZ), spawnZ);
 
+    const blinkPhase = 2.8 + ((this.records.size * 1.37) % 2.4);
     this.group.add(root);
     return {
       npc,
@@ -320,6 +230,9 @@ export class AgentActorPool {
       mixer,
       actions,
       currentAnim: startClip,
+      eyePivot,
+      blinkTimer: blinkPhase,
+      blinkAge: -1,
       hitMesh,
       statusHalo,
       beaconOrb,
@@ -344,13 +257,11 @@ export class AgentActorPool {
   sync(agents: readonly WorldAgentNpc[], encounters: readonly WorldAgentEncounter[]): void {
     this.pendingAgents = [...agents];
     this.pendingEncounters = [...encounters];
-    if (!this.templateScene) return;
+    if (this.templates.size === 0) return;
 
-    // Filter out Bifang primary mascot (rendered by BifangActor)
     const groundNpcs = agents.filter(a => !a.isSubagent && a.id !== "bifang" && a.avatar !== "bifang");
     const subNpcs = agents.filter(a => a.isSubagent);
 
-    // Sync ground rigged chibi agents
     const activeIds = new Set(groundNpcs.map(a => a.id));
     for (const [id, rec] of this.records) {
       if (!activeIds.has(id)) {
@@ -371,7 +282,9 @@ export class AgentActorPool {
       let rec = this.records.get(npc.id);
       const isNew = !rec;
       if (!rec) {
-        rec = this.spawnAgent(npc);
+        const spawned = this.spawnAgent(npc);
+        if (!spawned) continue;
+        rec = spawned;
         this.records.set(npc.id, rec);
       }
       rec.npc = npc;
@@ -412,7 +325,6 @@ export class AgentActorPool {
         rec.facingYaw = s.facingYaw;
       }
 
-      // Snap initial roster to their zone stations so frame 1 is cleanly composed
       if (isNew && !this.hasInitialSync) {
         rec.root.position.copy(rec.targetPos);
         rec.yaw = rec.facingYaw;
@@ -421,7 +333,6 @@ export class AgentActorPool {
     }
     if (groundNpcs.length > 0) this.hasInitialSync = true;
 
-    // Sync subagent fairies
     const activeFairyIds = new Set(subNpcs.map(s => s.id));
     for (const [id, entry] of this.fairies) {
       if (!activeFairyIds.has(id)) {
@@ -442,7 +353,6 @@ export class AgentActorPool {
       }
     });
 
-    // Clear old encounter arcs
     for (const line of this.encounterLines.values()) {
       this.group.remove(line);
       line.geometry.dispose();
@@ -488,6 +398,19 @@ export class AgentActorPool {
     return null;
   }
 
+  findNearestAgent(x: number, z: number, maxDist: number): THREE.Vector3 | null {
+    let bestPos: THREE.Vector3 | null = null;
+    let bestDist = maxDist;
+    for (const rec of this.records.values()) {
+      const d = Math.hypot(rec.root.position.x - x, rec.root.position.z - z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestPos = rec.root.position;
+      }
+    }
+    return bestPos;
+  }
+
   getAgentNpc(agentId: string): WorldAgentNpc | null {
     return this.records.get(agentId)?.npc ?? this.fairies.get(agentId)?.npc ?? null;
   }
@@ -520,38 +443,67 @@ export class AgentActorPool {
         this.switchAnim(rec, "Walk");
       } else {
         rec.speed = 0;
-        const diff = rec.facingYaw - rec.yaw;
+        const distToBifang = Math.hypot(bifangPos.x - rec.root.position.x, bifangPos.z - rec.root.position.z);
+        const canLookAtBifang =
+          distToBifang < 2.8 &&
+          rec.npc.activity !== "working" &&
+          rec.npc.activity !== "sleeping";
+        const desiredYaw = canLookAtBifang
+          ? Math.atan2(bifangPos.x - rec.root.position.x, bifangPos.z - rec.root.position.z)
+          : rec.facingYaw;
+        const diff = desiredYaw - rec.yaw;
         rec.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 6);
         this.switchAnim(rec, animForActivity(rec.npc.activity));
       }
       rec.root.position.y = sampleWalkY(rec.root.position.x, rec.root.position.z);
       rec.root.rotation.y = rec.yaw;
 
+      // Update animation mixer first, then apply clean EyePivot blink scaling
+      rec.mixer.update(dt);
+      if (rec.eyePivot) {
+        let blinkFactor = 1.0;
+        if (rec.npc.activity === "sleeping") {
+          blinkFactor = 0.14;
+        } else if (rec.npc.activity !== "working") {
+          if (rec.blinkAge >= 0) {
+            rec.blinkAge += dt;
+            if (rec.blinkAge >= 0.13) {
+              rec.blinkAge = -1;
+              rec.blinkTimer = 3.0 + Math.random() * 2.5;
+            } else {
+              const p = rec.blinkAge / 0.13;
+              blinkFactor = 0.14 + 0.86 * Math.abs(p * 2 - 1);
+            }
+          } else {
+            rec.blinkTimer -= dt;
+            if (rec.blinkTimer <= 0) rec.blinkAge = 0;
+          }
+        }
+        rec.eyePivot.scale.y = blinkFactor;
+      }
+
       if (rec.beaconOrb.visible) {
-        rec.beaconOrb.position.y = 1.38 + Math.sin(nowSec * 3.6) * 0.08;
+        rec.beaconOrb.position.y = 1.15 + Math.sin(nowSec * 3.6) * 0.08;
         rec.beaconOrb.rotation.y = nowSec * 2.4;
       }
-      rec.mixer.update(dt);
     }
 
-    // Subagent fairies orbit their parent Agent (or Bifang if parent absent)
     for (const { fairy, npc } of this.fairies.values()) {
       const parentId = npc.parentNpcId ?? npc.targetAgentId;
       const parentPos = (parentId && this.records.get(parentId)?.root.position) || bifangPos;
       fairy.update(nowSec, parentPos);
     }
 
-    // Update encounter curves
     for (const [key, line] of this.encounterLines) {
       const [fromId, toId] = key.split("->");
       const a = this.getAgentWorldPosition(fromId) ?? bifangPos;
       const b = this.getAgentWorldPosition(toId) ?? bifangPos;
       const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
-      mid.y += 1.25;
+      mid.y += 1.05;
       const pts = new THREE.QuadraticBezierCurve3(
-        new THREE.Vector3(a.x, a.y + 0.65, a.z),
+        new THREE.Vector3(a.x, a.y + 0.55, a.z),
         mid,
-        new THREE.Vector3(b.x, b.y + 0.65, b.z),
+        new THREE.Vector3(b.x, b.y + 0.55, b.z),
       ).getPoints(2);
       const posAttr = line.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < 3; i++) {
@@ -565,7 +517,7 @@ export class AgentActorPool {
     const out: AgentLabelProjection[] = [];
     const worldPt = new THREE.Vector3();
     for (const rec of this.records.values()) {
-      worldPt.set(rec.root.position.x, rec.root.position.y + 1.56, rec.root.position.z);
+      worldPt.set(rec.root.position.x, rec.root.position.y + 1.28, rec.root.position.z);
       worldPt.project(camera);
       const visible = worldPt.z < 1 && Math.abs(worldPt.x) < 1.02 && Math.abs(worldPt.y) < 1.02;
       out.push({

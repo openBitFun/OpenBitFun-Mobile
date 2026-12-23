@@ -83,7 +83,10 @@ export class InteractiveProps {
   private readonly flameMeshes: THREE.Mesh[] = [];
   private readonly embers: Array<{ mesh: THREE.Mesh; phase: number; speed: number; radius: number }> = [];
   private readonly petals: Array<{ mesh: THREE.Mesh; phase: number; speed: number; radius: number }> = [];
+  private readonly smokePuffs: Array<{ mesh: THREE.Mesh; phase: number; speed: number; driftX: number; driftZ: number }> = [];
   private readonly haloSprites: THREE.Sprite[] = [];
+  private readonly chimneyTop: THREE.Vector3;
+  private readonly glowTex: THREE.CanvasTexture;
   private readonly proximityRing: THREE.Mesh;
   private lastStage = -1;
   private lastNotesKey = "";
@@ -97,8 +100,17 @@ export class InteractiveProps {
 
   constructor(glowTex: THREE.CanvasTexture, foliageMap: THREE.CanvasTexture, foliageBump: THREE.CanvasTexture) {
     this.group.name = "interactive-props";
+    this.glowTex = glowTex;
     this.foliageMap = foliageMap;
     this.foliageBump = foliageBump;
+
+    // Exact top of Cabin NW stone chimney cap matching build_world_island.py
+    const cabYaw = THREE.MathUtils.degToRad(42);
+    const cabOriginBx = -4.6 - 0.50;
+    const cabOriginBy = 4.22; // -(-4.0 - 0.22)
+    const chBx = cabOriginBx + 0.86 * Math.cos(cabYaw) - 0.82 * Math.sin(cabYaw);
+    const chBy = cabOriginBy + 0.86 * Math.sin(cabYaw) + 0.82 * Math.cos(cabYaw);
+    this.chimneyTop = new THREE.Vector3(chBx, 0.28 + 3.76, -chBy);
 
     for (const anchor of LANDMARK_ANCHORS) {
       const baseY = sampleTerrainY(anchor.x, anchor.z);
@@ -230,8 +242,8 @@ export class InteractiveProps {
         new THREE.PlaneGeometry(0.80, 0.38),
         new THREE.MeshBasicMaterial({ map: tex }),
       );
-      screen.position.set(desk.x + Math.sin(rad) * 0.12, dy + 0.88, desk.z + Math.cos(rad) * 0.12);
-      screen.rotation.y = rad + Math.PI;
+      screen.position.set(desk.x + Math.sin(rad) * 0.196, dy + 0.88, desk.z + Math.cos(rad) * 0.196);
+      screen.rotation.y = rad;
       this.group.add(screen);
       this.deskScreens.push({ canvas, tex, active: false });
     });
@@ -254,6 +266,28 @@ export class InteractiveProps {
       const e = new THREE.Mesh(emberGeo, emberMat);
       this.group.add(e);
       this.embers.push({ mesh: e, phase: i * 0.85, speed: 0.55 + (i % 3) * 0.15, radius: 0.12 + (i % 4) * 0.06 });
+    }
+
+    // 8b. Lazy rising translucent cream smoke puffs from Cabin stone chimney
+    const smokeGeo = new THREE.SphereGeometry(0.18, 9, 7);
+    for (let i = 0; i < 6; i++) {
+      const puff = new THREE.Mesh(
+        smokeGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xf7f1e6,
+          transparent: true,
+          opacity: 0.34,
+          depthWrite: false,
+        }),
+      );
+      this.group.add(puff);
+      this.smokePuffs.push({
+        mesh: puff,
+        phase: i / 6,
+        speed: 0.20 + (i % 3) * 0.03,
+        driftX: 0.45 + (i % 2) * 0.25,
+        driftZ: -0.25 - (i % 3) * 0.14,
+      });
     }
 
     // 9. Soft additive light halos on lampposts, pier lanterns, cabin lantern & campfire
@@ -290,11 +324,33 @@ export class InteractiveProps {
   private rebuildGoalTree(stage: 0 | 1 | 2 | 3): void {
     this.treeGroup.clear();
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x7a5438, roughness: 0.86 });
-    const leafMatA = new THREE.MeshStandardMaterial({ color: 0x4ba862, map: this.foliageMap, bumpMap: this.foliageBump, bumpScale: 0.04, roughness: 0.78 });
-    const leafMatB = new THREE.MeshStandardMaterial({ color: 0x76cc78, map: this.foliageMap, bumpMap: this.foliageBump, bumpScale: 0.04, roughness: 0.78 });
-    const sakuraA = new THREE.MeshStandardMaterial({ color: 0xf498b3, map: this.foliageMap, bumpMap: this.foliageBump, bumpScale: 0.045, roughness: 0.76 });
-    const sakuraB = new THREE.MeshStandardMaterial({ color: 0xffc2d4, map: this.foliageMap, bumpMap: this.foliageBump, bumpScale: 0.045, roughness: 0.76 });
-    const lanternMat = new THREE.MeshBasicMaterial({ color: 0xffe07d });
+    const leafMatA = new THREE.MeshStandardMaterial({ color: 0x4ba862, vertexColors: true, map: this.foliageMap, bumpMap: this.foliageBump, bumpScale: 0.04, roughness: 0.78 });
+    const leafMatB = new THREE.MeshStandardMaterial({ color: 0x76cc78, vertexColors: true, map: this.foliageMap, bumpMap: this.foliageBump, bumpScale: 0.04, roughness: 0.78 });
+    const sakuraA = new THREE.MeshStandardMaterial({ color: 0xf498b3, vertexColors: true, map: this.foliageMap, bumpMap: this.foliageBump, bumpScale: 0.045, roughness: 0.76 });
+    const sakuraB = new THREE.MeshStandardMaterial({ color: 0xffc2d4, vertexColors: true, map: this.foliageMap, bumpMap: this.foliageBump, bumpScale: 0.045, roughness: 0.76 });
+    const lanternMat = new THREE.MeshBasicMaterial({ color: 0xffe08a });
+    const capWoodMat = new THREE.MeshStandardMaterial({ color: 0x5c3a24, roughness: 0.78 });
+
+    const tintPuffVertical = (geo: THREE.BufferGeometry): void => {
+      const pos = geo.attributes.position as THREE.BufferAttribute;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const span = Math.max(0.001, maxY - minY);
+      const colors = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        const t = (pos.getY(i) - minY) / span;
+        const shade = 0.72 + t * 0.30;
+        colors[i * 3] = Math.min(1, shade * 1.03);
+        colors[i * 3 + 1] = Math.min(1, shade);
+        colors[i * 3 + 2] = Math.min(1, shade * 0.96);
+      }
+      geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    };
 
     if (stage === 0) {
       const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.045, 0.28, 8), leafMatA);
@@ -339,7 +395,9 @@ export class InteractiveProps {
       [0.0, 1.82, 0.04, 0.24, stage >= 2 ? sakuraB : leafMatB],
     ];
     for (const [ox, oy, oz, rad, mat] of crownSpecs) {
-      const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(rad * scale, 1), mat);
+      const puffGeo = new THREE.IcosahedronGeometry(rad * scale, 2);
+      tintPuffVertical(puffGeo);
+      const puff = new THREE.Mesh(puffGeo, mat);
       puff.position.set(ox * scale, oy * scale, oz * scale);
       puff.scale.set(1.12, 0.78, 1.06);
       puff.rotation.set(ox * 2, oy * 2, oz * 2);
@@ -347,14 +405,37 @@ export class InteractiveProps {
       this.treeGroup.add(puff);
     }
 
-    // Hanging glowing wish lanterns clearly visible around lower boughs
+    // Crafted miniature hanging wish-lanterns (cord + glowing cylinder + dark wood caps + glow sprite)
     if (stage >= 2) {
       const n = stage === 2 ? 4 : 6;
+      const bodyGeo = new THREE.CylinderGeometry(0.056 * scale, 0.050 * scale, 0.145 * scale, 10);
+      const capGeo = new THREE.CylinderGeometry(0.068 * scale, 0.068 * scale, 0.022 * scale, 10);
+      const cordGeo = new THREE.CylinderGeometry(0.008 * scale, 0.008 * scale, 0.18 * scale, 6);
       for (let i = 0; i < n; i++) {
         const a = (i / n) * Math.PI * 2 + 0.35;
-        const orb = new THREE.Mesh(new THREE.SphereGeometry(0.08 * scale, 8, 6), lanternMat);
-        orb.position.set(Math.cos(a) * 0.56 * scale, (0.94 + (i % 2) * 0.14) * scale, Math.sin(a) * 0.56 * scale);
-        this.treeGroup.add(orb);
+        const lantern = new THREE.Group();
+        lantern.position.set(Math.cos(a) * 0.58 * scale, (0.94 + (i % 2) * 0.12) * scale, Math.sin(a) * 0.58 * scale);
+
+        const cord = new THREE.Mesh(cordGeo, capWoodMat);
+        cord.position.y = 0.155 * scale;
+        const body = new THREE.Mesh(bodyGeo, lanternMat);
+        const topCap = new THREE.Mesh(capGeo, capWoodMat);
+        topCap.position.y = 0.075 * scale;
+        const botCap = new THREE.Mesh(capGeo, capWoodMat);
+        botCap.position.y = -0.075 * scale;
+        const glow = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: this.glowTex,
+            color: 0xffd17a,
+            transparent: true,
+            opacity: 0.48,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          }),
+        );
+        glow.scale.set(0.46 * scale, 0.46 * scale, 1);
+        lantern.add(cord, body, topCap, botCap, glow);
+        this.treeGroup.add(lantern);
       }
     }
   }
@@ -466,6 +547,20 @@ export class InteractiveProps {
       (this.radioRing.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.78;
     } else {
       (this.radioRing.material as THREE.MeshBasicMaterial).opacity = 0;
+    }
+
+    // Lazy rising chimney smoke puffs
+    for (const s of this.smokePuffs) {
+      const cyc = (nowSec * s.speed + s.phase) % 1;
+      const sway = Math.sin(nowSec * 1.1 + s.phase * 6.28) * 0.14 * cyc;
+      s.mesh.position.set(
+        this.chimneyTop.x + s.driftX * cyc + sway,
+        this.chimneyTop.y + cyc * 2.15,
+        this.chimneyTop.z + s.driftZ * cyc + sway * 0.6,
+      );
+      s.mesh.scale.setScalar(0.55 + cyc * 1.85);
+      const fade = Math.sin(cyc * Math.PI);
+      (s.mesh.material as THREE.MeshBasicMaterial).opacity = fade * 0.36;
     }
 
     // Campfire flicker & rising embers
