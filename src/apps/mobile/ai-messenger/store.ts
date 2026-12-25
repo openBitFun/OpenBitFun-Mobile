@@ -30,7 +30,6 @@ import {
   type RoomId,
   type RoomTheme,
   type ScenePreset,
-  type StageDetent,
   type TimeOverride,
   type WorldDialogueMode,
   type WorldNote,
@@ -101,7 +100,6 @@ import {
 
 export type Tab = "对话" | "此刻" | "我的";
 
-export const stageDetent = signal<StageDetent>("split");
 export const worldDialogueMode = signal<WorldDialogueMode>("ambient");
 export const activeTab = signal<Tab>("对话");
 export const activeConversationId = signal<string>("primary");
@@ -1591,11 +1589,6 @@ function updateWorldState(updater: (current: WorldState) => WorldState): WorldSt
   worldState.set(next);
   worldStoreArchive.save(next);
   return next;
-}
-
-export function setStageDetent(next: StageDetent) {
-  hapticSelection();
-  stageDetent.set(next);
 }
 
 export function setWorldDialogueMode(next: WorldDialogueMode) {

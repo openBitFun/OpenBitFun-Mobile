@@ -238,15 +238,6 @@ export function WorldHubSheet(p: {
         <View class="gap-2.5">
           <Copy size={13} bold muted>空间与能力</Copy>
           <View class="flex-row flex-wrap gap-2">
-            {(["cartridge", "radio"] as const).map(place => <Button testID={"hub-" + place} class={tileClass}
-              onPress={() => { hapticSelection(); p.onClose(); p.onOpenInteract(place); }}>
-              <View class="flex-row items-center justify-between">
-                <ControlIcon name={place === "radio" ? "radio" : "cartridge"} size={17} tone="link"/>
-                <ControlIcon name="chevron" size={13} tone="muted"/>
-              </View>
-              <Copy size={14} bold>{place === "radio" ? "设备电台" : "小应用卡带机"}</Copy>
-              <Copy size={11} muted>{place === "radio" ? "电脑连接与会话" : "挑选卡带，切换图案"}</Copy>
-            </Button>)}
             <Button testID="hub-miniapps" onPress={() => pushRoute({ name: "miniapp_list" })} class={tileClass}>
               <View class="flex-row items-center justify-between">
                 <ControlIcon name="apps" size={16} tone="link"/>
@@ -301,8 +292,8 @@ export function WorldHubSheet(p: {
                 <ControlIcon name="palette" size={16} tone="default"/>
                 <ControlIcon name="chevron" size={13} tone="muted"/>
               </View>
-              <Copy size={14} bold>装扮与装修</Copy>
-              <Copy size={11} muted lines={1}>毕方配色与小屋风格</Copy>
+              <Copy size={14} bold>装扮与风格</Copy>
+              <Copy size={11} muted lines={1}>毕方配色与小岛风格</Copy>
             </Button>
 
             <Button onPress={() => {

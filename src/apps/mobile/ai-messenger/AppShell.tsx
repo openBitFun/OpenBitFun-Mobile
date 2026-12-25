@@ -1,5 +1,5 @@
 import { hostSession } from "./runtime/host";
-import { effect, lifecycle, platform, signal, View } from "nsh";
+import { effect, lifecycle, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
 import { navigation, type Route } from "./navigation";
 import { WorldScreen } from "./screens/WorldScreen";
@@ -22,8 +22,7 @@ import { AuthWebSheet } from "./components/AuthWebSheet";
 import { MiniAppProbeHost } from "./components/MiniAppProbeHost";
 import { MiniAppListScreen } from "./screens/MiniAppList";
 import { MiniAppRunnerScreen } from "./screens/MiniAppRunner";
-import { WelcomeScreen } from "./screens/Welcome";
-import { activeTab, appState, hapticSelection, archiveNotice, archiveReady, authState, handleAppBackgrounded, modelConfig, nativeBootReady, skippedLogin } from "./store";
+import { archiveNotice, archiveReady, handleAppBackgrounded, nativeBootReady } from "./store";
 import { Copy } from "./ui";
 
 function Page(p: { route: Route }) {

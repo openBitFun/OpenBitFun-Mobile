@@ -121,24 +121,26 @@ function boot(): void {
       bridge.emitPet();
       return;
     }
-    if (target === "window") {
-      const order: TimeOfDay[] = ["morning", "afternoon", "evening", "night"];
-      const next = structuredClone(snapshot);
-      next.environment.timeOfDay = order[(order.indexOf(next.environment.timeOfDay) + 1) % order.length];
-      applySnapshot(next);
-      previewHud?.renderTopBar();
-      markers.showBubble(`天色已切换为：${next.environment.timeOfDay === "morning" ? "清晨" : next.environment.timeOfDay === "afternoon" ? "午后" : next.environment.timeOfDay === "evening" ? "傍晚" : "深夜"}`, 1.8);
-    } else if (target === "cartridge") {
-      const cards = ["board", "code", "star", "grid"] as const;
-      const next = structuredClone(snapshot);
-      next.workstation.cartridge = cards[(cards.indexOf(next.workstation.cartridge) + 1) % cards.length];
-      applySnapshot(next);
-      markers.showBubble("已切换小应用卡带！", 1.8);
-    } else if (target === "plant") {
-      const next = structuredClone(snapshot);
-      next.environment.plantStage = ((next.environment.plantStage + 1) % 4) as 0 | 1 | 2 | 3;
-      applySnapshot(next);
-      markers.showBubble(`目标之树成长至阶段 ${next.environment.plantStage + 1}！`, 1.8);
+    if (__WORLD_PREVIEW__) {
+      if (target === "window") {
+        const order: TimeOfDay[] = ["morning", "afternoon", "evening", "night"];
+        const next = structuredClone(snapshot);
+        next.environment.timeOfDay = order[(order.indexOf(next.environment.timeOfDay) + 1) % order.length];
+        applySnapshot(next);
+        previewHud?.renderTopBar();
+        markers.showBubble(`天色已切换为：${next.environment.timeOfDay === "morning" ? "清晨" : next.environment.timeOfDay === "afternoon" ? "午后" : next.environment.timeOfDay === "evening" ? "傍晚" : "深夜"}`, 1.8);
+      } else if (target === "cartridge") {
+        const cards = ["board", "code", "star", "grid"] as const;
+        const next = structuredClone(snapshot);
+        next.workstation.cartridge = cards[(cards.indexOf(next.workstation.cartridge) + 1) % cards.length];
+        applySnapshot(next);
+        markers.showBubble("已切换小应用卡带！", 1.8);
+      } else if (target === "plant") {
+        const next = structuredClone(snapshot);
+        next.environment.plantStage = ((next.environment.plantStage + 1) % 4) as 0 | 1 | 2 | 3;
+        applySnapshot(next);
+        markers.showBubble(`目标之树成长至阶段 ${next.environment.plantStage + 1}！`, 1.8);
+      }
     }
     bridge.emitInteract(target);
   }

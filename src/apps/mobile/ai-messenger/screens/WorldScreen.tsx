@@ -63,7 +63,7 @@ const ROOMS: readonly { key: RoomId; label: string }[] = [
 ];
 
 const PET_SPEECHES = [
-  "充能完毕！有什么事可以直接在下面和我说～",
+  "充能完毕！有什么事点下方「说一句」告诉我～",
   "天线球亮着呢，电脑那边我也帮你盯着",
   "揉揉头！今天也会顺顺利利",
   "小屋、工作室和花园都为你留着状态呢",
@@ -75,7 +75,6 @@ export function WorldScreen() {
   const webError = signal<string | null>(null);
   const activeSheet = signal<Exclude<WorldInteractTarget, "bifang"> | null>(null);
   const hubOpen = signal(false);
-  const ambientHeight = signal(0);
   const attentionClock = signal(Date.now());
   let petIdx = 0;
   const markers = signal<{ positions: CabinMarkers; aspect?: number } | null>(null);
@@ -193,12 +192,7 @@ export function WorldScreen() {
   function targetVisibleRatio(): number {
     if (isLandscape()) return 0.96;
     if ((!activeSheet() && keyboardFrame().height > 0) || worldDialogueMode() === "veil") return 0.34;
-    if (worldDialogueMode() === "ambient") {
-      const available = 1 - ambientHeight() / Math.max(1, windowSize().height);
-      return Math.min(0.86, Math.max(0.62, available));
-    }
-    if (worldDialogueMode() === "clean") return useCabin() ? 0.94 : 0.84;
-    return 0.62;
+    return useCabin() ? 0.94 : 0.92;
   }
 
   // A sheet obscures the wall and pauses the native surface. Only consume
@@ -243,7 +237,7 @@ export function WorldScreen() {
   effect(() => {
     const ready = chatReady("primary");
     if (ready && !wasModelReady && sceneReady()) {
-      sendToWorld({ type: "trigger_celebrate", speech: "模型接通啦！现在直接在下面和我聊天吧～" });
+      sendToWorld({ type: "trigger_celebrate", speech: "模型接通啦！点下方「说一句」就能和我聊天啦～" });
     }
     wasModelReady = ready;
   });
@@ -296,13 +290,8 @@ export function WorldScreen() {
       Keyboard.dismiss();
       return;
     }
-    const mode = worldDialogueMode();
-    if (mode === "veil") {
-      setWorldDialogueMode("ambient");
-    } else if (mode === "ambient") {
+    if (worldDialogueMode() === "veil") {
       setWorldDialogueMode("clean");
-    } else {
-      setWorldDialogueMode("ambient");
     }
   }
 
@@ -389,7 +378,6 @@ export function WorldScreen() {
     };
   });
   const activeRoom = () => worldState().activeRoom;
-  const isAiOffice = () => (worldState().scenePreset ?? "cozy-cabin") === "ai-office";
   const isIOS = platform.os === "ios";
   const isLandscape = computed(
     () => (platform.os === "ios" || platform.os === "android") && windowSize().width > windowSize().height,
@@ -479,7 +467,7 @@ export function WorldScreen() {
       )}
     </View>
 
-    {!isAiOffice() && activeRoom() === "cabin" && sceneReady() && markers() && !closeUp() && !hubOpen() && !activeSheet() &&
+    {useCabin() && (worldState().scenePreset ?? "cozy-cabin") !== "ai-office" && activeRoom() === "cabin" && sceneReady() && markers() && !closeUp() && !hubOpen() && !activeSheet() &&
      worldDialogueMode() === "ambient" && !keyboardFrame().height && !bubble() ? (
       <CabinPins positions={markers()!.positions} aspect={markers()!.aspect} work={snap().workstation}
         todos={boardNotes(worldState()).filter(n => !n.done).length}
@@ -539,40 +527,24 @@ export function WorldScreen() {
         pointerEvents: "box-none",
       }}>
       <View class="flex-row items-center justify-between gap-2" style={{ pointerEvents: "box-none" }}>
-        {isAiOffice() ? (
-          <Button
-            testID="world-room-indicator"
-            accessibilityLabel="切换箱庭场景"
-            onPress={() => {
-              hapticSelection();
-              activeSheet.set("mirror");
-            }}
-            class={`h-10 rounded-full px-3.5 flex-row items-center gap-2 active:opacity-70 ${glassFallbackClass}`}
-            style={glassStyle}>
-            <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
-            <Copy size={13} bold lines={1}>星空工坊</Copy>
-            <ControlIcon name="chevron" size={13} tone="muted"/>
-          </Button>
-        ) : (
-          <View
-            testID="world-room-indicator"
-            class={`h-10 rounded-full p-1 flex-row items-center ${glassFallbackClass}`}
-            style={glassStyle}>
-            {ROOMS.map(room => {
-              const selected = () => activeRoom() === room.key;
-              return <Button
-                testID={"world-waypoint-" + room.key}
-                accessibilityLabel={"前往" + room.label}
-                onPress={() => travel(room.key)}
-                class={`h-8 rounded-full px-3 flex-row items-center justify-center gap-1 active:opacity-65 ${selected() ? "bg-card/90" : ""}`}>
-                <Copy size={13} bold={selected()} muted={!selected()} lines={1}>{room.label}</Copy>
-                {room.key === "cabin" && selected() && moodDotClass() ? (
-                  <View class={`h-1.5 w-1.5 rounded-full ${moodDotClass()}`}/>
-                ) : null}
-              </Button>;
-            })}
-          </View>
-        )}
+        <View
+          testID="world-room-indicator"
+          class={`h-10 rounded-full p-1 flex-row items-center ${glassFallbackClass}`}
+          style={glassStyle}>
+          {ROOMS.map(room => {
+            const selected = () => activeRoom() === room.key;
+            return <Button
+              testID={"world-waypoint-" + room.key}
+              accessibilityLabel={"前往" + room.label}
+              onPress={() => travel(room.key)}
+              class={`h-8 rounded-full px-3 flex-row items-center justify-center gap-1 active:opacity-65 ${selected() ? "bg-card/90" : ""}`}>
+              <Copy size={13} bold={selected()} muted={!selected()} lines={1}>{room.label}</Copy>
+              {room.key === "cabin" && selected() && moodDotClass() ? (
+                <View class={`h-1.5 w-1.5 rounded-full ${moodDotClass()}`}/>
+              ) : null}
+            </Button>;
+          })}
+        </View>
 
         <View
           class={`h-10 rounded-full px-1 flex-row items-center gap-0.5 ${glassFallbackClass}`}
@@ -620,15 +592,17 @@ export function WorldScreen() {
       </View>
     </View>
 
-    {/* World-native floating dialogue & frosted veil overlay (hidden in mobile landscape) */}
+    {/* World-native spatial-first dock & on-demand log veil (hidden in mobile landscape) */}
     {!isLandscape() ? (
       <WorldDialogueLayer
         clock={attentionClock()}
         state={state()}
         mode={worldDialogueMode()}
         sheetOpen={!!activeSheet()}
-        onAmbientHeight={height => ambientHeight.set(height)}
         onModeChange={(next: WorldDialogueMode) => setWorldDialogueMode(next)}
+        onAssistantReply={(speech, celebrate) => {
+          sendToWorld({ type: celebrate ? "trigger_celebrate" : "trigger_pet", speech });
+        }}
         onModelMissingPrompt={() => {
           triggerPet("我现在还是基础陪伴模式，去工作室工作台连上模型就能自由聊天啦～");
         }}

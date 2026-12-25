@@ -96,11 +96,11 @@ export function WorldDialogueLayer(p: {
   state: State;
   mode: WorldDialogueMode;
   sheetOpen: boolean;
-  onAmbientHeight: (height: number) => void;
   onModeChange: (next: WorldDialogueMode) => void;
   onModelMissingPrompt: () => void;
   onOpenStudioModel: () => void;
   onOpenHub: () => void;
+  onAssistantReply?: (text: string, celebrate?: boolean) => void;
 }) {
   const selectedMessageId = signal<string | null>(null);
   const copiedMessageId = signal<string | null>(null);
@@ -109,10 +109,16 @@ export function WorldDialogueLayer(p: {
   const attachNotice = signal<string | null>(null);
   const expandedCitations = signal<Record<string, boolean>>({});
   const composerHeight = signal(66);
+  const composerOpen = signal(false);
+  const dismissedDeliveryId = signal<string | null>(null);
   const blockedDraft = signal<string | null>(null);
   let veilRef: ViewRef | undefined;
   let jumpToLatest = () => {};
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let wasListening = false;
+  let initialReplySeeded = false;
+  let lastSpokenReplyId: string | null = null;
+  const seenFreshReplyId = signal<string | null>(null);
 
   const isIOS = platform.os === "ios";
   const glassPillClass = isIOS ? "" : "bg-card/85 border border-border/70";
@@ -158,8 +164,58 @@ export function WorldDialogueLayer(p: {
       selectedMessageId.set(null);
       attachMenuOpen.set(false);
       attachNotice.set(null);
+      composerOpen.set(false);
+      dismissedDeliveryId.set(null);
+      initialReplySeeded = false;
+      lastSpokenReplyId = null;
+      seenFreshReplyId.set(null);
       if (speechState().active && speechState().conversationId !== id) stopVoiceInput();
     }
+  });
+
+  // Track latest assistant reply: speak short excerpt via Bifang's 3D bubble
+  // and surface a single compact dismissible delivery chip instead of a chat wall.
+  effect(() => {
+    const list = messages();
+    let latest: ChatRow | undefined;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].authorId !== "user" && list[i].kind !== "system") {
+        latest = list[i];
+        break;
+      }
+    }
+    if (!initialReplySeeded) {
+      initialReplySeeded = true;
+      lastSpokenReplyId = latest && !latest.streaming ? latest.id : null;
+      return;
+    }
+    if (!latest || latest.streaming) return;
+    if (latest.id !== lastSpokenReplyId) {
+      lastSpokenReplyId = latest.id;
+      seenFreshReplyId.set(latest.id);
+      dismissedDeliveryId.set(null);
+      const celebrate = latest.kind === "miniapp" || latest.kind === "artifact";
+      let snippet = "";
+      if (latest.kind === "miniapp" && latest.miniAppCard) {
+        snippet = `小应用「${latest.miniAppCard.title}」好啦，点下面卡片就能打开～`;
+      } else if (latest.kind === "artifact") {
+        snippet = "交付物整理好啦，点一下就能查看～";
+      } else if (latest.text?.trim()) {
+        const clean = latest.text.replace(/\s+/g, " ").trim();
+        snippet = clean.length > 52 ? clean.slice(0, 50) + "…" : clean;
+      }
+      if (snippet) p.onAssistantReply?.(snippet, celebrate);
+    }
+  });
+
+  // Auto-open the temporary input bar once dictation produces a draft so users can review & send.
+  effect(() => {
+    const id = threadId();
+    const listening = speechState().active && speechState().conversationId === id;
+    if (wasListening && !listening && (chatDrafts()[id] ?? "").trim().length > 0) {
+      composerOpen.set(true);
+    }
+    wasListening = listening;
   });
 
   effect(() => {
@@ -393,6 +449,7 @@ export function WorldDialogueLayer(p: {
     const discussionOnly = !!discussions()[id];
     editDraft("");
     clearChatAttachments(id);
+    if (!showVeil()) composerOpen.set(false);
     await sendToBifang(id, text, discussionOnly, staged);
     if (usesHost(id)) requestAnimationFrame(() => requestAnimationFrame(() => {
       if (id === threadId() && usesHost(id)) jumpToLatest();
@@ -721,100 +778,6 @@ export function WorldDialogueLayer(p: {
           <Copy size={13} bold class="text-obf-link">存为草稿</Copy>
         </Button> : null}
       </View> : null}
-    </View>;
-  }
-
-  function renderAmbientMessage(message: ChatRow) {
-    const item = message.hostItem;
-    if (item?.job || item?.digest || item?.update) {
-      return <View class="items-start w-full">
-        <View class="w-full max-w-[348px] rounded-[22px] overflow-hidden" style={glassPillStyle}>
-          <HostCard item={item}/>
-        </View>
-      </View>;
-    }
-    const mine = message.authorId === "user";
-    if (message.kind === "miniapp" && message.miniAppCard) {
-      return <View class="items-start w-full">
-        <View class="w-full max-w-[348px] rounded-[22px] overflow-hidden" style={glassPillStyle}>
-          <MiniAppMessageCard conversationId={conversation().id} card={message.miniAppCard}/>
-        </View>
-      </View>;
-    }
-    if (message.kind === "artifact" && message.artifactId) {
-      const item = p.state.artifacts.find(a => a.id === message.artifactId && a.conversationId === message.conversationId);
-      if (item) {
-        return <View class="items-start w-full">
-          <View class="w-full max-w-[348px] rounded-[22px] overflow-hidden" style={glassPillStyle}>
-            <DeliveryPreview state={p.state} item={item} inChat/>
-          </View>
-        </View>;
-      }
-    }
-    if (message.kind === "task") {
-      const t = message.taskId ? taskById(p.state, message.taskId) : undefined;
-      if (t) {
-        return <View class="items-start w-full">
-          <View class="w-full max-w-[348px] rounded-[22px] overflow-hidden" style={glassPillStyle}>
-            <TaskCard state={p.state} task={t} onPress={() => navigation.push({ name: "task", id: t.id })}/>
-          </View>
-        </View>;
-      }
-    }
-    if (message.kind === "genui" && message.genUiCard) {
-      return <View class="items-start w-full">
-        <View class="w-full max-w-[348px] rounded-[22px] overflow-hidden" style={glassPillStyle}>
-          <GenUICard
-            conversationId={conversation().id}
-            cardId={message.genUiCard.cardId}
-            payloadJson={message.genUiCard.payloadJson}
-            fallbackText={message.genUiCard.fallbackText}
-            checklistState={message.genUiCard.checklistState}
-          />
-        </View>
-      </View>;
-    }
-    if (message.kind === "proposal") {
-      const prop = message.proposalId ? proposalById(p.state, message.proposalId) : undefined;
-      if (prop) return <ProposalCard state={p.state} proposal={prop}/>;
-    }
-    if (message.kind === "live_approval" && message.liveApproval) {
-      return <ApprovalCard request={message.liveApproval} clock={p.clock}/>;
-    }
-    if (message.kind === "system") {
-      return <View class="items-start">
-        <View class={`rounded-full px-3.5 py-1.5 ${glassPillClass}`} style={glassPillStyle}>
-          <Copy size={12} muted lines={2}>{message.text}</Copy>
-        </View>
-      </View>;
-    }
-    if (mine) {
-      return <View class="items-end">
-        <View class={`max-w-[78%] rounded-[20px] rounded-br-[6px] px-3.5 py-2 ${isIOS ? "bg-accent/70" : "bg-accent border border-border/60"}`}
-          style={glassPillStyle}>
-          <Copy size={14} lines={3} class="text-accent-foreground">{message.text || "（已附带内容）"}</Copy>
-        </View>
-      </View>;
-    }
-
-    const longText = (message.text?.length ?? 0) > 150;
-    return <View class="items-start">
-      <Button
-        onPress={() => switchMode("veil")}
-        class={`max-w-[90%] rounded-[22px] rounded-bl-[8px] px-4 py-3 gap-1.5 active:opacity-85 ${glassPillClass}`}
-        style={glassPillStyle}>
-        {message.toolNote ? <View class="self-start flex-row items-center gap-1.5 rounded-full bg-accent/80 px-2.5 py-0.5">
-          <View class="h-1.5 w-1.5 rounded-full bg-obf-link"/>
-          <Copy size={11} bold class="text-accent-foreground">{message.toolNote}</Copy>
-        </View> : null}
-        {message.text ? <View>
-          <RichText text={longText ? message.text.slice(0, 140) + "…" : message.text} compact bodySize={15}/>
-          {longText ? <Copy size={11} bold class="text-obf-link pt-1">点击展开完整回复 ›</Copy> : null}
-        </View> : message.streaming ? <View class="flex-row items-center gap-2 py-0.5">
-          <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
-          <Copy size={14} muted>毕方正在思考…</Copy>
-        </View> : message.replyFailure ? <Copy size={13} class="text-obf-warning-ink">上次回复中断，点击查看详情 ›</Copy> : null}
-      </Button>
     </View>;
   }
 
@@ -1166,99 +1129,181 @@ export function WorldDialogueLayer(p: {
           readLevel={speechSource.level}
           onCancel={() => { hapticSelection(); cancelVoiceInput(); }}
           onFinish={() => { hapticSelection(); stopVoiceInput(); }}/> : null}
-        trailingAction={!direct() && !isStreamingHere() && !remote() ? <Button testID="chat-attach-extra" accessibilityLabel="更多操作与附件"
-          expanded={attachMenuOpen()}
-          onPress={() => {
-            hapticSelection();
-            attachNotice.set(null);
-            attachMenuOpen.set(!attachMenuOpen());
-          }}
-          class="h-11 w-10 items-center justify-center rounded-full active:bg-secondary/60">
-          <ControlIcon name={attachMenuOpen() ? "close" : "plus"} size={18} tone={attachMenuOpen() ? "link" : "muted"}/>
-        </Button> : null}
       />
     </View>;
   }
 
-  let ambientSwipeY = 0;
+  const latestDelivery = computed((): ChatRow | null => {
+    const freshId = seenFreshReplyId();
+    if (!freshId || dismissedDeliveryId() === freshId) return null;
+    return messages().find(m => m.id === freshId && !m.streaming) ?? null;
+  });
+
+  const deliveryLabel = (msg: ChatRow): string => {
+    if (msg.kind === "miniapp" && msg.miniAppCard) {
+      return `小应用已就绪 · ${msg.miniAppCard.title}`;
+    }
+    if (msg.kind === "artifact") return "新交付物 · 点击查看";
+    if (msg.kind === "task") return "任务已更新 · 点击查看";
+    if (msg.replyFailure) return "上次回复中断 · 点击查看";
+    const clean = (msg.text ?? "").replace(/\s+/g, " ").trim();
+    return clean ? (clean.length > 24 ? clean.slice(0, 22) + "…" : clean) : "新回复 · 点击展开";
+  };
+
+  const listeningNow = () => speechState().active && speechState().conversationId === threadId();
+  const hasSpeechErrorNow = () =>
+    !speechState().active && speechState().conversationId === threadId() && !!speechState().error;
+  const showTemporaryComposer = () =>
+    composerOpen() || showSetup() || hasSpeechErrorNow() || !!discussions()[threadId()] || stagedAttachments().length > 0;
+  const dockBottom = () => Math.max(14, safeArea().bottom + 6);
+  const unreadTotal = () => p.state.conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0);
 
   return <View class="absolute inset-0" style={{ pointerEvents: "box-none" }}>
-    {/* Full-height translucent frosted veil when user expands history or types */}
+    {/* Full-height translucent frosted veil ONLY when user explicitly opens Dialogue Log or focuses keyboard */}
     {showVeil() ? historyVeilForThread(threadId()) : null}
 
-    {/* Organic floating ambient bubbles when veil is closed */}
-    {!showVeil() ? <View class="absolute left-0 right-0 bottom-0" style={{ pointerEvents: "box-none" }}>
-      {/* Soft feathered atmospheric backdrop just under the bottom composer */}
-      <View class="absolute left-0 right-0 bottom-0 bg-background/45" style={{
-        height: bottomInset() + composerHeight() + 22,
-        pointerEvents: "none",
-        backdropFilter: "blur(5px)",
-        maskImage: "linear-gradient(to top, black 0%, black 42%, rgba(0,0,0,0.45) 75%, transparent 100%)",
-      }}/>
+    {/* Spatial-first floating chips above the minimal dock (no permanent chat wall or frosted bottom slab) */}
+    {!showVeil() ? <View class="absolute left-0 right-0 px-4 gap-2 items-center" style={{
+      bottom: showTemporaryComposer() || listeningNow() ? bottomInset() + composerHeight() + 10 : dockBottom() + 56,
+      pointerEvents: "box-none",
+    }}>
+      {/* Urgent live approval chip */}
+      {liveApprovals().length > 0 ? <Button
+        testID="world-chip-approval"
+        onPress={() => { hapticSelection(); switchMode("veil"); }}
+        class={`min-h-9 rounded-full px-3.5 flex-row items-center gap-1.5 border border-obf-warning-ink/30 active:opacity-80 ${isIOS ? "bg-obf-warning/85" : "bg-obf-warning"}`}
+        style={glassPillStyle}>
+        <ControlIcon name="shield" size={14} tone="warning"/>
+        <Copy size={12} bold class="text-obf-warning-ink">
+          有 {liveApprovals().length} 项操作待确认 · 去审批 ›
+        </Copy>
+      </Button> : null}
 
-      <View class="px-3.5 gap-2" onLayout={e => p.onAmbientHeight(e.bounds.size.height)}
-        style={{ paddingBottom: bottomInset() + composerHeight() + 4, pointerEvents: "box-none" }}>
-        {/* Live approval always surfaces cleanly even in clean mode */}
-        {liveApprovals().length > 0 ? <View class="gap-2">
-          <ApprovalCard
-            request={liveApprovals()[0].liveApproval}
-            clock={p.clock}
-            onSource={() => switchMode("veil")}
-          />
-        </View> : null}
-
-        {p.mode === "clean" ? (
-          messages().length > 0 ? <View class="items-center">
-            <Button
-              testID="restore-ambient-dialogue"
-              onPress={() => switchMode("ambient")}
-              class={`min-h-8 rounded-full px-3.5 flex-row items-center gap-1.5 active:opacity-75 ${glassPillClass}`}
-              style={glassPillStyle}>
-              <ControlIcon name="chat" size={13} tone="link"/>
-              <Copy size={12} bold class="text-obf-link">最近对话 ({messages().length})</Copy>
-            </Button>
-          </View> : null
-        ) : <View class="gap-2" style={{ pointerEvents: "box-none" }}
-          onStartShouldSetResponder={() => messages().length > 0}
-          onMoveShouldSetResponder={() => messages().length > 0}
-          onResponderGrant={e => { ambientSwipeY = e.pageY; }}
-          onResponderRelease={e => {
-            if (messages().length > 0 && ambientSwipeY - e.pageY > 28) switchMode("veil");
-          }}>
-          {interruptions().length > 0 ? <RecoveryCard item={interruptions()[0]}/> : null}
-
-          {messages().length > 2 || conversation().kind !== "primary" ? <View class="items-center">
-            <Button
-              testID="ambient-expand-veil"
-              onPress={() => switchMode("veil")}
-              class={`min-h-7 rounded-full px-3 flex-row items-center gap-1 active:opacity-75 ${glassPillClass}`}
-              style={glassPillStyle}>
-              <ControlIcon name="up" size={12} tone="muted"/>
-              <Copy size={11} muted>
-                {conversation().kind !== "primary"
-                  ? `${conversation().title} · 展开全部 (${messages().length})`
-                  : `展开全部 ${messages().length} 条对话`}
-              </Copy>
-            </Button>
-          </View> : null}
-
-          {messages().length > 0 ? <View class="gap-2" style={{ pointerEvents: "box-none" }}>
-            {messages().slice(-2).map(msg => renderAmbientMessage(msg))}
-          </View> : (!direct() && ready() ? <View class="flex-row flex-wrap gap-1.5">
-            {STARTER_PROMPTS.map(starter => <Button
-              onPress={() => { hapticSelection(); editDraft(starter.prompt); }}
-              class={`min-h-8 rounded-full px-3 flex-row items-center gap-1 active:opacity-75 ${glassPillClass}`}
-              style={glassPillStyle}>
-              <Copy size={12}>{starter.label}</Copy>
-            </Button>)}
-          </View> : null)}
-        </View>}
-      </View>
+      {/* Live thinking pill or single dismissible delivery chip */}
+      {isStreamingHere() ? <View
+        testID="world-chip-thinking"
+        class={`min-h-9 rounded-full px-3.5 flex-row items-center gap-2 ${glassPillClass}`}
+        style={glassPillStyle}>
+        <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
+        <Copy size={12} muted>毕方正在思考…</Copy>
+      </View> : latestDelivery() ? <View
+        testID="world-chip-delivery"
+        class={`max-w-[92%] min-h-9 rounded-full pl-3.5 pr-1 flex-row items-center gap-1 ${glassPillClass}`}
+        style={glassPillStyle}>
+        <Button
+          onPress={() => {
+            hapticSelection();
+            const d = latestDelivery();
+            if (d) dismissedDeliveryId.set(d.id);
+            switchMode("veil");
+          }}
+          class="min-h-9 flex-row items-center gap-1.5 active:opacity-75">
+          <ControlIcon name={latestDelivery()!.kind === "miniapp" ? "apps" : "chat"} size={13} tone="link"/>
+          <Copy size={12} bold lines={1} class="max-w-[210px]">{deliveryLabel(latestDelivery()!)}</Copy>
+          <ControlIcon name="chevron" size={12} tone="muted"/>
+        </Button>
+        <Button
+          accessibilityLabel="关闭提示"
+          onPress={() => {
+            hapticSelection();
+            dismissedDeliveryId.set(latestDelivery()!.id);
+          }}
+          class="h-7 w-7 rounded-full items-center justify-center active:opacity-60">
+          <ControlIcon name="close" size={12} tone="muted"/>
+        </Button>
+      </View> : null}
     </View> : null}
 
-    {/* Unified bottom glass composer anchored consistently across all modes */}
-    <View class="absolute left-0 right-0 px-3.5" style={{ bottom: bottomInset(), pointerEvents: "box-none" }}>
-      {composerForThread(threadId())}
-    </View>
+    {/* Bottom control: full composer in veil/on-demand/listening, else ultra-minimal floating Liquid Glass dock */}
+    {showVeil() ? (
+      <View class="absolute left-0 right-0 px-3.5" style={{ bottom: bottomInset(), pointerEvents: "box-none" }}>
+        {composerForThread(threadId())}
+      </View>
+    ) : listeningNow() ? (
+      <View class="absolute left-0 right-0 px-3.5" style={{ bottom: bottomInset(), pointerEvents: "box-none" }}>
+        <VoiceComposer
+          value={voiceDraft()}
+          startedAt={speechState().startedAt}
+          readLevel={speechSource.level}
+          onCancel={() => { hapticSelection(); cancelVoiceInput(); }}
+          onFinish={() => { hapticSelection(); stopVoiceInput(); }}
+        />
+      </View>
+    ) : showTemporaryComposer() ? (
+      <View class="absolute left-0 right-0 px-3.5 gap-1.5" style={{ bottom: bottomInset(), pointerEvents: "box-none" }}>
+        <View class="flex-row justify-end">
+          <Button
+            testID="world-composer-collapse"
+            accessibilityLabel="收起输入框"
+            onPress={() => {
+              hapticSelection();
+              Keyboard.dismiss();
+              blockedDraft.set(null);
+              attachMenuOpen.set(false);
+              composerOpen.set(false);
+            }}
+            class={`min-h-7 rounded-full px-2.5 flex-row items-center gap-1 active:opacity-70 ${glassPillClass}`}
+            style={glassPillStyle}>
+            <Copy size={11} muted>收起</Copy>
+            <ControlIcon name="down" size={11} tone="muted"/>
+          </Button>
+        </View>
+        {composerForThread(threadId())}
+      </View>
+    ) : (
+      <View class="absolute left-0 right-0 items-center" style={{ bottom: dockBottom(), pointerEvents: "box-none" }}>
+        <View
+          testID="world-spatial-dock"
+          class={`h-12 rounded-full px-1.5 flex-row items-center gap-1 ${glassPillClass}`}
+          style={{
+            ...(glassPillStyle ?? {}),
+            boxShadow: "0 10px 28px rgba(0,0,0,0.16)",
+          }}>
+          {isIOS && !direct() ? (
+            <Button
+              testID="world-dock-voice"
+              accessibilityLabel="语音对话"
+              onPress={() => {
+                hapticSelection();
+                attachMenuOpen.set(false);
+                attachNotice.set(null);
+                void startVoiceInput(threadId());
+              }}
+              class="h-9 w-9 rounded-full bg-primary items-center justify-center active:opacity-80">
+              <ControlIcon name="mic" size={17} tone="inverted"/>
+            </Button>
+          ) : null}
+          <Button
+            testID="world-dock-input"
+            accessibilityLabel="对毕方说一句"
+            onPress={() => {
+              hapticSelection();
+              composerOpen.set(true);
+            }}
+            class="h-9 rounded-full px-3.5 flex-row items-center gap-1.5 active:bg-secondary/60">
+            <Copy size={13} bold>说一句</Copy>
+          </Button>
+          <View class="w-[1px] h-4 bg-border/60"/>
+          <Button
+            testID="world-dock-log"
+            accessibilityLabel="对话记录"
+            onPress={() => {
+              hapticSelection();
+              switchMode("veil");
+            }}
+            class="h-9 w-9 rounded-full items-center justify-center active:bg-secondary/60">
+            <View style={{ position: "relative" }}>
+              <ControlIcon name="chat" size={17}/>
+              {unreadTotal() > 0 || seenFreshReplyId() && dismissedDeliveryId() !== seenFreshReplyId() ? (
+                <View
+                  class="h-2 w-2 rounded-full bg-obf-brand-dot"
+                  style={{ position: "absolute", top: -2, right: -3 }}
+                />
+              ) : null}
+            </View>
+          </Button>
+        </View>
+      </View>
+    )}
   </View>;
 }

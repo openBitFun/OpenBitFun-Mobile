@@ -35,7 +35,6 @@ async function compile(previewMode) {
     write: false,
     format: "iife",
     target: ["safari16", "chrome110"],
-    loader: { ".webp": "dataurl" },
     plugins: [glbGzipPlugin],
     define: {
       __WORLD_PREVIEW__: previewMode ? "true" : "false",
