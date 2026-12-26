@@ -89,6 +89,9 @@ function boot(): void {
 
   const engine = new WorldEngine(rootEl);
   const cameraRig = new CameraRig(engine.camera);
+  if (!__WORLD_PREVIEW__ && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    cameraRig.armIntro();
+  }
   const atmosphere = new Atmosphere(engine.scene, engine.renderer, glowTex);
   const terrain = new TerrainWorld();
   const fol = terrain.getFoliageTextures();
@@ -180,6 +183,7 @@ function boot(): void {
       onTapAgent: handleAgentTap,
       onTapLandmark: handleInteract,
       onTapGround: (x, z) => {
+        cameraRig.cancelIntro();
         if (cameraRig.getMode() === "focus") {
           cameraRig.setMode("follow");
           previewHud?.renderTopBar();
@@ -219,6 +223,18 @@ function boot(): void {
       case "trigger_celebrate":
         bifang.triggerCelebrate();
         if (msg.speech) markers.showBubble(msg.speech, 3.2);
+        break;
+      case "play_intro":
+        if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+          cameraRig.cancelIntro();
+          cameraRig.setAnglesImmediate(0.62, 0.44, 8.4);
+        } else {
+          cameraRig.playIntro(() => {
+            bifang.triggerPet();
+            const p = bifang.getWorldPosition();
+            terrain.spawnMoveRipple(p.x, sampleWalkY(p.x, p.z), p.z, 0x38bdf8);
+          });
+        }
         break;
       case "set_paused":
         engine.setPaused(msg.paused);

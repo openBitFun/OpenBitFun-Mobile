@@ -136,6 +136,7 @@ export type AppToWorldMessage =
   | { type: "set_morph_variant"; variant: "fan" | "crown" | "nest" | "orbit" | "spine" | "river" | "constellation" | "tactile" | "book" | "caravan" | "cocoon" | "archipelago" }
   | { type: "trigger_pet"; speech?: string }
   | { type: "trigger_celebrate"; speech?: string }
+  | { type: "play_intro" }
   | { type: "set_paused"; paused: boolean };
 
 const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;

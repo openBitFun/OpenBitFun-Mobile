@@ -41,6 +41,8 @@ mod tools;
 mod ui_stream;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
+#[cfg(not(target_arch = "wasm32"))]
+mod world_gpu;
 
 /// What `bifang-native` exports to TSX (`import { Agent, Auth, Calendar, Devices, Im, Memory, ModelSettings, Reminders } from "bifang-native"`).
 #[native_module("bifang-native")]
@@ -56,6 +58,11 @@ fn native(registry: &mut Registry) {
         .module::<Auth>()
         .module::<Devices>()
         .module::<Im>();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use nsh_gpu::GpuRegistry;
+        registry.gpu_renderer("bifang.island", world_gpu::IslandWorld::default);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

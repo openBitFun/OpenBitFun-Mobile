@@ -17,9 +17,11 @@ import { Button } from "nsh/base";
 import { cartridgeArt } from "../world/cartridges";
 import { CabinPins } from "../components/CabinPins";
 import { BifangAvatar } from "../components/BifangCompanion";
+import { NativeIslandView } from "../components/NativeIslandView";
 import { WorldDialogueLayer } from "../components/WorldDialogueLayer";
 import { WorldHubSheet } from "../components/WorldHubSheet";
 import { WorldInteractSheet } from "../components/WorldInteractSheets";
+import { WorldSplashOverlay } from "../components/WorldSplashOverlay";
 import { pendingApprovals } from "../domain/attention";
 import {
   boardNotes,
@@ -81,19 +83,44 @@ export function WorldScreen() {
   const traveling = signal(false);
   const nativeFailed = signal(false);
   const nativeReady = signal(false);
+  const gpuFailed = signal(false);
+  const gpuReady = signal(false);
+  const petSeq = signal({ seq: 0, celebrate: false });
+  const introSeq = signal({ seq: 0, immediate: false });
   const closeUp = signal(false);
   const nativePet = signal(0);
   const nativeCue = signal<CabinCue | null>(null);
   const nativeAgentMarkers = signal<NativeAgentMarker[]>([]);
   const bubble = signal("");
   const useCabin = computed(() => nativeCabinEnabled && !nativeFailed());
-  const sceneReady = () => useCabin() ? nativeReady() : webReady() && !webError();
-  const covered = () => !webError() && (!sceneReady() || (!traveling() && !markers()));
+  const useNativeIsland = computed(() => !useCabin() && platform.os !== "web" && !gpuFailed());
+  const sceneReady = () => useCabin() ? nativeReady() : useNativeIsland() ? gpuReady() : webReady() && !webError();
+  const splashHoldDone = signal(reduceMotion());
+  const covered = computed(() =>
+    !webError() && (!splashHoldDone() || !sceneReady() || (!useNativeIsland() && !traveling() && !markers())),
+  );
+  const introChromeReady = signal(reduceMotion());
+  let introTriggered = false;
+  let introChromeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // Brief minimum cold-start brand splash hold so the opening feels deliberate.
+  effect(() => {
+    if (splashHoldDone()) return;
+    const timer = setTimeout(() => splashHoldDone.set(true), 850);
+    return () => clearTimeout(timer);
+  });
 
   // A failed WebGL startup may never post world_ready. Keep a way home.
   effect(() => {
-    if (useCabin() || webError() || markers() || lifecycle() !== "active") return;
+    if (useCabin() || useNativeIsland() || webError() || markers() || lifecycle() !== "active") return;
     const timer = setTimeout(() => webError.set("场景加载超时"), 15000);
+    return () => clearTimeout(timer);
+  });
+
+  // Fall back to WebView if the native wgpu Metal/Vulkan surface doesn't signal ready in time.
+  effect(() => {
+    if (!useNativeIsland() || gpuReady() || lifecycle() !== "active") return;
+    const timer = setTimeout(() => gpuFailed.set(true), 5000);
     return () => clearTimeout(timer);
   });
 
@@ -178,6 +205,15 @@ export function WorldScreen() {
         const id = Math.abs(nativePet()) + 1;
         nativePet.set(msg.type === "trigger_celebrate" ? -id : id);
         bubble.set(msg.speech ?? "");
+      }
+      return;
+    }
+    if (useNativeIsland()) {
+      if (msg.type === "trigger_pet" || msg.type === "trigger_celebrate") {
+        petSeq.set({ seq: petSeq().seq + 1, celebrate: msg.type === "trigger_celebrate" });
+        if (msg.speech) bubble.set(msg.speech);
+      } else if (msg.type === "play_intro") {
+        introSeq.set({ seq: introSeq().seq + 1, immediate: reduceMotion() });
       }
       return;
     }
@@ -295,8 +331,32 @@ export function WorldScreen() {
     }
   }
 
+  // Trigger the 3D aerial-to-follow intro swoop the first time the scene reveals.
   effect(() => {
-    if (!sceneReady() || !worldGreetingDue()) return;
+    if (covered() || webError() || introTriggered) return;
+    introTriggered = true;
+    if (!reduceMotion() && !useCabin()) {
+      sendToWorld({ type: "play_intro" });
+      introChromeTimer = setTimeout(() => {
+        introChromeTimer = undefined;
+        introChromeReady.set(true);
+      }, 1350);
+    } else {
+      introChromeReady.set(true);
+    }
+  });
+
+  effect(() => {
+    return () => {
+      if (introChromeTimer !== undefined) {
+        clearTimeout(introChromeTimer);
+        introChromeTimer = undefined;
+      }
+    };
+  });
+
+  effect(() => {
+    if (!sceneReady() || !introChromeReady() || !worldGreetingDue()) return;
     const timer = setTimeout(() => {
       worldGreetingDue.set(false);
       const greeting = greetingForTime(resolveTimeOfDay(worldState().timeOverride));
@@ -382,7 +442,7 @@ export function WorldScreen() {
   const isLandscape = computed(
     () => (platform.os === "ios" || platform.os === "android") && windowSize().width > windowSize().height,
   );
-  const glassFallbackClass = isIOS ? "" : "bg-card/85 border border-border/70";
+  const glassFallbackClass = isIOS ? "bg-card/75" : "bg-card/85 border border-border/70";
   const glassStyle = isIOS ? { glassEffect: "regular" as const, overflow: "hidden" as const } : undefined;
   const moodDotClass = () => {
     const mood = snap().bifang.mood;
@@ -431,6 +491,24 @@ export function WorldScreen() {
           onInteract={target => {
             if (target === "background") handleBackgroundTap();
             else if (target === "agent") return;
+            else activeSheet.set(target);
+          }}
+        />
+      ) : useNativeIsland() ? (
+        <NativeIslandView
+          snapshot={snap()}
+          ratio={targetVisibleRatio()}
+          paused={hubOpen() || !!activeSheet() || worldDialogueMode() === "veil"}
+          cameraMode={closeUp() && targetVisibleRatio() > 0.34 ? "closeup" : "follow"}
+          petSeq={petSeq()}
+          introSeq={introSeq()}
+          speech={bubble()}
+          showOverlays={!hubOpen() && !activeSheet() && worldDialogueMode() !== "veil" && !keyboardFrame().height}
+          onReady={() => gpuReady.set(true)}
+          onPet={() => triggerPet()}
+          onAgentInteract={openAgent}
+          onInteract={target => {
+            if (target === "background") handleBackgroundTap();
             else activeSheet.set(target);
           }}
         />
@@ -505,16 +583,14 @@ export function WorldScreen() {
       </View>
     ) : null}
 
-    <View class={`absolute inset-0 bg-background transition-opacity duration-150 motion-reduce:transition-none ${
-      covered() ? "opacity-100" : "opacity-0"
-    }`} style={{ pointerEvents: covered() ? "auto" : "none" }}>
-      {covered() ? (
-        <View class="flex-1 items-center justify-center pb-28 gap-3">
-          <BifangAvatar size={48} mood={snap().bifang.mood} showOrb/>
-          <Copy size={13} muted>毕方带你去{ROOMS.find(room => room.key === activeRoom())?.label}…</Copy>
-        </View>
-      ) : null}
-    </View>
+    <WorldSplashOverlay
+      visible={covered()}
+      subtitle={traveling()
+        ? `前往${ROOMS.find(room => room.key === activeRoom())?.label ?? "小岛"}…`
+        : "正在唤醒你的海湾小岛…"}
+      timeOfDay={snap().environment.timeOfDay}
+      isStarlight={(worldState().scenePreset ?? "cozy-cabin") === "ai-office"}
+    />
 
     {traveling() ? <View testID="world-passage" class="absolute inset-0"/> : null}
     {/* Native iOS 26 Liquid Glass floating top chrome */}
@@ -524,7 +600,11 @@ export function WorldScreen() {
         top: Math.max(12, safeArea().top + 8),
         paddingLeft: Math.max(16, safeArea().left + 8),
         paddingRight: Math.max(16, safeArea().right + 8),
-        pointerEvents: "box-none",
+        pointerEvents: introChromeReady() ? "box-none" : "none",
+        opacity: introChromeReady() ? 1 : 0,
+        transform: introChromeReady() || reduceMotion() ? "translateY(0px)" : "translateY(-14px)",
+        transitionProperty: reduceMotion() ? "none" : "opacity, transform",
+        transitionTimingFunction: "spring(260, 26)",
       }}>
       <View class="flex-row items-center justify-between gap-2" style={{ pointerEvents: "box-none" }}>
         <View
@@ -549,7 +629,7 @@ export function WorldScreen() {
         <View
           class={`h-10 rounded-full px-1 flex-row items-center gap-0.5 ${glassFallbackClass}`}
           style={glassStyle}>
-          {useCabin() && nativeReady() && !traveling() && targetVisibleRatio() > 0.34 ? (
+          {((useCabin() && nativeReady()) || (useNativeIsland() && gpuReady())) && !traveling() && targetVisibleRatio() > 0.34 ? (
             <Button
               testID="world-camera"
               accessibilityLabel={closeUp() ? "看小屋" : "看毕方"}
@@ -594,28 +674,38 @@ export function WorldScreen() {
 
     {/* World-native spatial-first dock & on-demand log veil (hidden in mobile landscape) */}
     {!isLandscape() ? (
-      <WorldDialogueLayer
-        clock={attentionClock()}
-        state={state()}
-        mode={worldDialogueMode()}
-        sheetOpen={!!activeSheet()}
-        onModeChange={(next: WorldDialogueMode) => setWorldDialogueMode(next)}
-        onAssistantReply={(speech, celebrate) => {
-          sendToWorld({ type: celebrate ? "trigger_celebrate" : "trigger_pet", speech });
-        }}
-        onModelMissingPrompt={() => {
-          triggerPet("我现在还是基础陪伴模式，去工作室工作台连上模型就能自由聊天啦～");
-        }}
-        onOpenStudioModel={() => {
-          handleRoomSelect("studio");
-          activeSheet.set("workbench");
-        }}
-        onOpenHub={() => {
-          Keyboard.dismiss();
-          hapticSelection();
-          hubOpen.set(true);
-        }}
-      />
+      <View
+        class="absolute inset-0"
+        style={{
+          pointerEvents: introChromeReady() ? "box-none" : "none",
+          opacity: introChromeReady() ? 1 : 0,
+          transform: introChromeReady() || reduceMotion() ? "translateY(0px)" : "translateY(22px)",
+          transitionProperty: reduceMotion() ? "none" : "opacity, transform",
+          transitionTimingFunction: "spring(260, 26)",
+        }}>
+        <WorldDialogueLayer
+          clock={attentionClock()}
+          state={state()}
+          mode={worldDialogueMode()}
+          sheetOpen={!!activeSheet()}
+          onModeChange={(next: WorldDialogueMode) => setWorldDialogueMode(next)}
+          onAssistantReply={(speech, celebrate) => {
+            sendToWorld({ type: celebrate ? "trigger_celebrate" : "trigger_pet", speech });
+          }}
+          onModelMissingPrompt={() => {
+            triggerPet("我现在还是基础陪伴模式，去工作室工作台连上模型就能自由聊天啦～");
+          }}
+          onOpenStudioModel={() => {
+            handleRoomSelect("studio");
+            activeSheet.set("workbench");
+          }}
+          onOpenHub={() => {
+            Keyboard.dismiss();
+            hapticSelection();
+            hubOpen.set(true);
+          }}
+        />
+      </View>
     ) : null}
 
     {/* Direct room-entity sheets */}

@@ -1,0 +1,1831 @@
+//! Native Rust + wgpu 3D Island game engine for NSH `gpuView("bifang.island")`.
+
+pub mod atmosphere;
+pub mod camera;
+pub mod glb;
+pub mod nav;
+pub mod plush;
+pub mod props;
+pub mod textures;
+
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::time::{Duration, Instant};
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat3, Mat4, Vec3};
+use nsh_core::JsonValue;
+use nsh_gpu::{
+    GpuContext, GpuFrame, GpuRenderer,
+    wgpu::{self as gpu, util::DeviceExt},
+};
+use serde_json::json;
+
+use atmosphere::{
+    IslandTheme, MaterialGpu, MoodState, ScenePreset, TimeOfDay, build_material_palette,
+    grass_tuft_color, hex_to_linear,
+};
+use camera::{CameraMode, CameraRig};
+use glb::{IslandVertex, MATERIAL_COUNT, ParsedIsland, parse_world_island};
+use nav::{PickHit, RoomZone, pick_world};
+use plush::{
+    ActorDrawItem, ActorVertex, BifangMood, BifangSim, FUR_MAX_INSTANCES, FurInstance,
+    FurRibbonVertex, FxVertex, MeshBuilder, bifang_color_hex, build_fur_instances,
+    build_fur_ribbon, build_puffball_core,
+};
+use props::WorldProps;
+use textures::{ScreenAtlas, build_stylized_texture_arrays, SCREEN_H, SCREEN_W};
+
+const SHADER_SRC: &str = include_str!("shader.wgsl");
+const SHADOW_SIZE: u32 = 2048;
+const MSAA_SAMPLES: u32 = 4;
+const MAX_ACTOR_SLOTS: usize = 8;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FrameUniforms {
+    vp: [[f32; 4]; 4],
+    inv_vp: [[f32; 4]; 4],
+    light_vp: [[f32; 4]; 4],
+    cam_pos: [f32; 4],
+    sun_dir: [f32; 4],
+    sun_color: [f32; 4],
+    hemi_sky: [f32; 4],
+    hemi_ground: [f32; 4],
+    fog_color: [f32; 4],
+    sky_top: [f32; 4],
+    sky_mid: [f32; 4],
+    sky_bot: [f32; 4],
+    water_color: [f32; 4],
+    water_foam: [f32; 4],
+    lamp_pos: [f32; 4],
+    lamp_color: [f32; 4],
+    rim_color: [f32; 4],
+    local_lights: [f32; 4],
+    cam_right: [f32; 4],
+    cam_up: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ActorUniforms {
+    body: [[f32; 4]; 4],
+    tint_top: [f32; 4],
+    tint_bottom: [f32; 4],
+    sway: [f32; 4],
+    scale: [f32; 4],
+}
+
+fn build_ocean_disc(radius: f32, rings: usize, segs: usize) -> (Vec<[f32; 3]>, Vec<u32>) {
+    let mut verts = Vec::with_capacity(1 + rings * segs);
+    let mut idxs = Vec::with_capacity(segs * 3 + (rings - 1) * segs * 6);
+    verts.push([0.0, -0.34, 0.0]);
+    for r in 1..=rings {
+        let rr = (r as f32 / rings as f32) * radius;
+        for s in 0..segs {
+            let a = (s as f32 / segs as f32) * std::f32::consts::TAU;
+            verts.push([a.cos() * rr, -0.34, a.sin() * rr]);
+        }
+    }
+    for s in 0..segs as u32 {
+        let next = (s + 1) % segs as u32;
+        idxs.extend_from_slice(&[0, 1 + next, 1 + s]);
+    }
+    for r in 1..rings as u32 {
+        let base_a = 1 + (r - 1) * segs as u32;
+        let base_b = 1 + r * segs as u32;
+        for s in 0..segs as u32 {
+            let next = (s + 1) % segs as u32;
+            idxs.extend_from_slice(&[
+                base_a + s,
+                base_a + next,
+                base_b + s,
+                base_a + next,
+                base_b + next,
+                base_b + s,
+            ]);
+        }
+    }
+    (verts, idxs)
+}
+
+struct GpuResources {
+    format: gpu::TextureFormat,
+    size: (u32, u32),
+    msaa_view: gpu::TextureView,
+    depth_view: gpu::TextureView,
+    shadow_view: gpu::TextureView,
+    screen_tex: gpu::Texture,
+    frame_buf: gpu::Buffer,
+    mats_buf: gpu::Buffer,
+    shadow_bg: gpu::BindGroup,
+    frame_bg: gpu::BindGroup,
+    actor_bufs: Vec<gpu::Buffer>,
+    actor_bgs: Vec<gpu::BindGroup>,
+
+    island_vbuf: gpu::Buffer,
+    island_ibuf: gpu::Buffer,
+    island_idx_count: u32,
+    island_shadow_ibuf: gpu::Buffer,
+    island_shadow_idx_count: u32,
+    glass_vbuf: Option<gpu::Buffer>,
+    glass_ibuf: Option<gpu::Buffer>,
+    glass_idx_count: u32,
+
+    ocean_vbuf: gpu::Buffer,
+    ocean_ibuf: gpu::Buffer,
+    ocean_idx_count: u32,
+
+    core_vbuf: gpu::Buffer,
+    core_ibuf: gpu::Buffer,
+    core_idx_count: u32,
+    fur_ribbon_vbuf: gpu::Buffer,
+    fur_ribbon_ibuf: gpu::Buffer,
+    fur_ribbon_idx_count: u32,
+    fur_inst_buf: gpu::Buffer,
+
+    dyn_actor_vbuf: gpu::Buffer,
+    dyn_actor_ibuf: gpu::Buffer,
+    dyn_actor_vcap: usize,
+    dyn_actor_icap: usize,
+    screen_vbuf: gpu::Buffer,
+    screen_ibuf: gpu::Buffer,
+    screen_vcap: usize,
+    screen_icap: usize,
+    fx_vbuf: gpu::Buffer,
+    fx_ibuf: gpu::Buffer,
+    fx_vcap: usize,
+    fx_icap: usize,
+    fx_add_vbuf: gpu::Buffer,
+    fx_add_ibuf: gpu::Buffer,
+    fx_add_vcap: usize,
+    fx_add_icap: usize,
+
+    sky_pipe: gpu::RenderPipeline,
+    shadow_island_pipe: gpu::RenderPipeline,
+    shadow_actor_pipe: gpu::RenderPipeline,
+    shadow_plush_pipe: gpu::RenderPipeline,
+    island_pipe: gpu::RenderPipeline,
+    screen_pipe: gpu::RenderPipeline,
+    glass_pipe: gpu::RenderPipeline,
+    ocean_pipe: gpu::RenderPipeline,
+    actor_pipe: gpu::RenderPipeline,
+    plush_core_pipe: gpu::RenderPipeline,
+    plush_fur_pipe: gpu::RenderPipeline,
+    fx_pipe: gpu::RenderPipeline,
+    fx_add_pipe: gpu::RenderPipeline,
+}
+
+fn create_depth_texture(
+    device: &gpu::Device,
+    w: u32,
+    h: u32,
+    label: &str,
+    sampled: bool,
+    sample_count: u32,
+) -> gpu::TextureView {
+    let usage = if sampled {
+        gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING
+    } else {
+        gpu::TextureUsages::RENDER_ATTACHMENT
+    };
+    let tex = device.create_texture(&gpu::TextureDescriptor {
+        label: Some(label),
+        size: gpu::Extent3d {
+            width: w.max(1),
+            height: h.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Depth32Float,
+        usage,
+        view_formats: &[],
+    });
+    tex.create_view(&gpu::TextureViewDescriptor::default())
+}
+
+fn create_msaa_color(
+    device: &gpu::Device,
+    w: u32,
+    h: u32,
+    format: gpu::TextureFormat,
+    sample_count: u32,
+) -> gpu::TextureView {
+    let tex = device.create_texture(&gpu::TextureDescriptor {
+        label: Some("island-msaa-color"),
+        size: gpu::Extent3d {
+            width: w.max(1),
+            height: h.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count,
+        dimension: gpu::TextureDimension::D2,
+        format,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    tex.create_view(&gpu::TextureViewDescriptor::default())
+}
+
+fn build_resources(
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    format: gpu::TextureFormat,
+    size: (u32, u32),
+    island: &ParsedIsland,
+    screen_atlas: &ScreenAtlas,
+) -> GpuResources {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
+        label: Some("bifang-island-wgsl"),
+        source: gpu::ShaderSource::Wgsl(SHADER_SRC.into()),
+    });
+
+    let shadow_bgl = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+        label: Some("island-shadow-bgl"),
+        entries: &[gpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: gpu::ShaderStages::VERTEX,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+
+    let frame_bgl = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+        label: Some("island-frame-bgl"),
+        entries: &[
+            gpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            gpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Buffer {
+                    ty: gpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            gpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Depth,
+                    view_dimension: gpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            gpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+            gpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: gpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            gpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: gpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            gpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            gpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: gpu::ShaderStages::FRAGMENT,
+                ty: gpu::BindingType::Texture {
+                    sample_type: gpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: gpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+        ],
+    });
+
+    let actor_bgl = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+        label: Some("island-actor-bgl"),
+        entries: &[gpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+
+    let shadow_view = create_depth_texture(device, SHADOW_SIZE, SHADOW_SIZE, "island-shadow", true, 1);
+    let depth_view = create_depth_texture(device, size.0, size.1, "island-depth", false, MSAA_SAMPLES);
+    let msaa_view = create_msaa_color(device, size.0, size.1, format, MSAA_SAMPLES);
+    let (albedo_arr_view, normal_arr_view, tex_sampler) = build_stylized_texture_arrays(device, queue);
+    let screen_tex = device.create_texture(&gpu::TextureDescriptor {
+        label: Some("island-screen-atlas"),
+        size: gpu::Extent3d {
+            width: SCREEN_W,
+            height: SCREEN_H,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        format: gpu::TextureFormat::Rgba8UnormSrgb,
+        usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    screen_atlas.upload(queue, &screen_tex);
+    let screen_view = screen_tex.create_view(&gpu::TextureViewDescriptor::default());
+
+    let shadow_sampler = device.create_sampler(&gpu::SamplerDescriptor {
+        label: Some("island-shadow-cmp"),
+        mag_filter: gpu::FilterMode::Linear,
+        min_filter: gpu::FilterMode::Linear,
+        compare: Some(gpu::CompareFunction::LessEqual),
+        ..Default::default()
+    });
+
+    let frame_buf = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("island-frame-ubo"),
+        size: std::mem::size_of::<FrameUniforms>() as u64,
+        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mats_buf = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("island-mats-ubo"),
+        size: (std::mem::size_of::<MaterialGpu>() * MATERIAL_COUNT) as u64,
+        usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let shadow_bg = device.create_bind_group(&gpu::BindGroupDescriptor {
+        label: Some("island-shadow-bg"),
+        layout: &shadow_bgl,
+        entries: &[gpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() }],
+    });
+    let frame_bg = device.create_bind_group(&gpu::BindGroupDescriptor {
+        label: Some("island-frame-bg"),
+        layout: &frame_bgl,
+        entries: &[
+            gpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() },
+            gpu::BindGroupEntry { binding: 1, resource: mats_buf.as_entire_binding() },
+            gpu::BindGroupEntry { binding: 2, resource: gpu::BindingResource::TextureView(&shadow_view) },
+            gpu::BindGroupEntry { binding: 3, resource: gpu::BindingResource::Sampler(&shadow_sampler) },
+            gpu::BindGroupEntry { binding: 4, resource: gpu::BindingResource::TextureView(&albedo_arr_view) },
+            gpu::BindGroupEntry { binding: 5, resource: gpu::BindingResource::TextureView(&normal_arr_view) },
+            gpu::BindGroupEntry { binding: 6, resource: gpu::BindingResource::Sampler(&tex_sampler) },
+            gpu::BindGroupEntry { binding: 7, resource: gpu::BindingResource::TextureView(&screen_view) },
+        ],
+    });
+
+    let mut actor_bufs = Vec::with_capacity(MAX_ACTOR_SLOTS);
+    let mut actor_bgs = Vec::with_capacity(MAX_ACTOR_SLOTS);
+    for i in 0..MAX_ACTOR_SLOTS {
+        let b = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some(&format!("actor-ubo-{i}")),
+            size: std::mem::size_of::<ActorUniforms>() as u64,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some(&format!("actor-bg-{i}")),
+            layout: &actor_bgl,
+            entries: &[gpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }],
+        });
+        actor_bufs.push(b);
+        actor_bgs.push(bg);
+    }
+
+    let layout_shadow = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        label: Some("island-layout-shadow"),
+        bind_group_layouts: &[Some(&shadow_bgl)],
+        immediate_size: 0,
+    });
+    let layout_shadow_actor = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        label: Some("island-layout-shadow-actor"),
+        bind_group_layouts: &[Some(&shadow_bgl), Some(&actor_bgl)],
+        immediate_size: 0,
+    });
+    let layout_1 = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        label: Some("island-layout-1"),
+        bind_group_layouts: &[Some(&frame_bgl)],
+        immediate_size: 0,
+    });
+    let layout_2 = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        label: Some("island-layout-2"),
+        bind_group_layouts: &[Some(&frame_bgl), Some(&actor_bgl)],
+        immediate_size: 0,
+    });
+
+    let target_opaque = [Some(gpu::ColorTargetState {
+        format,
+        blend: None,
+        write_mask: gpu::ColorWrites::ALL,
+    })];
+    let target_alpha = [Some(gpu::ColorTargetState {
+        format,
+        blend: Some(gpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        write_mask: gpu::ColorWrites::ALL,
+    })];
+    let target_add = [Some(gpu::ColorTargetState {
+        format,
+        blend: Some(gpu::BlendState {
+            color: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::SrcAlpha,
+                dst_factor: gpu::BlendFactor::One,
+                operation: gpu::BlendOperation::Add,
+            },
+            alpha: gpu::BlendComponent {
+                src_factor: gpu::BlendFactor::One,
+                dst_factor: gpu::BlendFactor::One,
+                operation: gpu::BlendOperation::Add,
+            },
+        }),
+        write_mask: gpu::ColorWrites::ALL,
+    })];
+    let msaa_state = gpu::MultisampleState {
+        count: MSAA_SAMPLES,
+        mask: !0,
+        alpha_to_coverage_enabled: false,
+    };
+
+    let depth_rw = Some(gpu::DepthStencilState {
+        format: gpu::TextureFormat::Depth32Float,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(gpu::CompareFunction::LessEqual),
+        stencil: gpu::StencilState::default(),
+        bias: gpu::DepthBiasState::default(),
+    });
+    let depth_ro = Some(gpu::DepthStencilState {
+        format: gpu::TextureFormat::Depth32Float,
+        depth_write_enabled: Some(false),
+        depth_compare: Some(gpu::CompareFunction::LessEqual),
+        stencil: gpu::StencilState::default(),
+        bias: gpu::DepthBiasState::default(),
+    });
+
+    let island_attrs = gpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x3,
+        2 => Float32x2,
+        3 => Float32x3,
+        4 => Uint32,
+    ];
+    let island_vlayout = [Some(gpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<IslandVertex>() as u64,
+        step_mode: gpu::VertexStepMode::Vertex,
+        attributes: &island_attrs,
+    })];
+    let island_pos_only_attr = gpu::vertex_attr_array![0 => Float32x3];
+    let island_shadow_vlayout = [Some(gpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<IslandVertex>() as u64,
+        step_mode: gpu::VertexStepMode::Vertex,
+        attributes: &island_pos_only_attr,
+    })];
+
+    let actor_attrs = gpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x3,
+        2 => Float32x4,
+        3 => Float32x4,
+    ];
+    let actor_vlayout = [Some(gpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<ActorVertex>() as u64,
+        step_mode: gpu::VertexStepMode::Vertex,
+        attributes: &actor_attrs,
+    })];
+    let actor_shadow_vlayout = [Some(gpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<ActorVertex>() as u64,
+        step_mode: gpu::VertexStepMode::Vertex,
+        attributes: &island_pos_only_attr,
+    })];
+
+    let ocean_attr = gpu::vertex_attr_array![0 => Float32x3];
+    let ocean_vlayout = [Some(gpu::VertexBufferLayout {
+        array_stride: 12,
+        step_mode: gpu::VertexStepMode::Vertex,
+        attributes: &ocean_attr,
+    })];
+
+    let fur_rib_attr = gpu::vertex_attr_array![0 => Float32x3];
+    let fur_vlayouts = [
+        Some(gpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<FurRibbonVertex>() as u64,
+            step_mode: gpu::VertexStepMode::Vertex,
+            attributes: &fur_rib_attr,
+        }),
+        Some(gpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<FurInstance>() as u64,
+            step_mode: gpu::VertexStepMode::Instance,
+            attributes: &[
+                gpu::VertexAttribute { format: gpu::VertexFormat::Float32x3, offset: 0, shader_location: 1 },
+                gpu::VertexAttribute { format: gpu::VertexFormat::Float32x3, offset: 16, shader_location: 2 },
+                gpu::VertexAttribute { format: gpu::VertexFormat::Float32x4, offset: 32, shader_location: 3 },
+            ],
+        }),
+    ];
+
+    let fx_attrs = gpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x2,
+        2 => Float32x4,
+        3 => Float32,
+    ];
+    let fx_vlayout = [Some(gpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<FxVertex>() as u64,
+        step_mode: gpu::VertexStepMode::Vertex,
+        attributes: &fx_attrs,
+    })];
+
+    let cull_back = gpu::PrimitiveState {
+        cull_mode: Some(gpu::Face::Back),
+        front_face: gpu::FrontFace::Ccw,
+        ..Default::default()
+    };
+    let cull_none = gpu::PrimitiveState {
+        cull_mode: None,
+        ..Default::default()
+    };
+
+    let sky_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("sky-pipe"),
+        layout: Some(&layout_1),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_sky"),
+            buffers: &[],
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_none,
+        depth_stencil: depth_ro.clone(),
+        multisample: msaa_state,
+        fragment: Some(gpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_sky"),
+            targets: &target_opaque,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let shadow_depth = Some(gpu::DepthStencilState {
+        format: gpu::TextureFormat::Depth32Float,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(gpu::CompareFunction::LessEqual),
+        stencil: gpu::StencilState::default(),
+        bias: gpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 },
+    });
+
+    let shadow_island_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("shadow-island-pipe"),
+        layout: Some(&layout_shadow),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_shadow_island"),
+            buffers: &island_shadow_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_back,
+        depth_stencil: shadow_depth.clone(),
+        multisample: gpu::MultisampleState::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let shadow_actor_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("shadow-actor-pipe"),
+        layout: Some(&layout_shadow),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_shadow_actor"),
+            buffers: &actor_shadow_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_none,
+        depth_stencil: shadow_depth.clone(),
+        multisample: gpu::MultisampleState::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let shadow_plush_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("shadow-plush-pipe"),
+        layout: Some(&layout_shadow_actor),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_shadow_plush"),
+            buffers: &actor_shadow_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_back,
+        depth_stencil: shadow_depth,
+        multisample: gpu::MultisampleState::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let island_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("island-pipe"),
+        layout: Some(&layout_1),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_island"),
+            buffers: &island_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_back,
+        depth_stencil: depth_rw.clone(),
+        multisample: msaa_state,
+        fragment: Some(gpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_island"),
+            targets: &target_opaque,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let screen_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("screen-pipe"),
+        layout: Some(&layout_1),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_screen"),
+            buffers: &fx_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_none,
+        depth_stencil: depth_rw.clone(),
+        multisample: msaa_state,
+        fragment: Some(gpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_screen"),
+            targets: &target_opaque,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let glass_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("glass-pipe"),
+        layout: Some(&layout_1),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_island"),
+            buffers: &island_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_none,
+        depth_stencil: depth_ro.clone(),
+        multisample: msaa_state,
+        fragment: Some(gpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_island"),
+            targets: &target_alpha,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let ocean_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("ocean-pipe"),
+        layout: Some(&layout_1),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_ocean"),
+            buffers: &ocean_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_none,
+        depth_stencil: depth_ro.clone(),
+        multisample: msaa_state,
+        fragment: Some(gpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_ocean"),
+            targets: &target_alpha,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let actor_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("actor-pipe"),
+        layout: Some(&layout_1),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_actor"),
+            buffers: &actor_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_none,
+        depth_stencil: depth_rw.clone(),
+        multisample: msaa_state,
+        fragment: Some(gpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_actor"),
+            targets: &target_opaque,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let plush_core_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("plush-core-pipe"),
+        layout: Some(&layout_2),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_plush_core"),
+            buffers: &actor_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_none,
+        depth_stencil: depth_rw,
+        multisample: msaa_state,
+        fragment: Some(gpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_plush"),
+            targets: &target_opaque,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let plush_fur_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("plush-fur-pipe"),
+        layout: Some(&layout_2),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_plush_fur"),
+            buffers: &fur_vlayouts,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_none,
+        depth_stencil: Some(gpu::DepthStencilState {
+            format: gpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(gpu::CompareFunction::LessEqual),
+            stencil: gpu::StencilState::default(),
+            bias: gpu::DepthBiasState::default(),
+        }),
+        multisample: msaa_state,
+        fragment: Some(gpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_plush"),
+            targets: &target_opaque,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let fx_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("fx-pipe"),
+        layout: Some(&layout_1),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_fx"),
+            buffers: &fx_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_none,
+        depth_stencil: depth_ro.clone(),
+        multisample: msaa_state,
+        fragment: Some(gpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_fx"),
+            targets: &target_alpha,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let fx_add_pipe = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some("fx-add-pipe"),
+        layout: Some(&layout_1),
+        vertex: gpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_fx"),
+            buffers: &fx_vlayout,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        },
+        primitive: cull_none,
+        depth_stencil: depth_ro,
+        multisample: msaa_state,
+        fragment: Some(gpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_fx_add"),
+            targets: &target_add,
+            compilation_options: gpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    // Static geometry uploads
+    let island_vbuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("island-vbuf"),
+        contents: bytemuck::cast_slice(&island.opaque_vertices),
+        usage: gpu::BufferUsages::VERTEX,
+    });
+    let island_ibuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("island-ibuf"),
+        contents: bytemuck::cast_slice(&island.opaque_indices),
+        usage: gpu::BufferUsages::INDEX,
+    });
+    let island_shadow_ibuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("island-shadow-ibuf"),
+        contents: bytemuck::cast_slice(&island.shadow_indices),
+        usage: gpu::BufferUsages::INDEX,
+    });
+
+    let (glass_vbuf, glass_ibuf, glass_idx_count) = if !island.glass_indices.is_empty() {
+        (
+            Some(device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some("glass-vbuf"),
+                contents: bytemuck::cast_slice(&island.glass_vertices),
+                usage: gpu::BufferUsages::VERTEX,
+            })),
+            Some(device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some("glass-ibuf"),
+                contents: bytemuck::cast_slice(&island.glass_indices),
+                usage: gpu::BufferUsages::INDEX,
+            })),
+            island.glass_indices.len() as u32,
+        )
+    } else {
+        (None, None, 0)
+    };
+
+    let (ocean_v, ocean_i) = build_ocean_disc(82.0, 20, 56);
+    let ocean_vbuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("ocean-vbuf"),
+        contents: bytemuck::cast_slice(&ocean_v),
+        usage: gpu::BufferUsages::VERTEX,
+    });
+    let ocean_ibuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("ocean-ibuf"),
+        contents: bytemuck::cast_slice(&ocean_i),
+        usage: gpu::BufferUsages::INDEX,
+    });
+
+    let (core_v, core_i) = build_puffball_core();
+    let core_vbuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("puffball-core-vbuf"),
+        contents: bytemuck::cast_slice(&core_v),
+        usage: gpu::BufferUsages::VERTEX,
+    });
+    let core_ibuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("puffball-core-ibuf"),
+        contents: bytemuck::cast_slice(&core_i),
+        usage: gpu::BufferUsages::INDEX,
+    });
+
+    let (rib_v, rib_i) = build_fur_ribbon();
+    let fur_ribbon_vbuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("fur-ribbon-vbuf"),
+        contents: bytemuck::cast_slice(&rib_v),
+        usage: gpu::BufferUsages::VERTEX,
+    });
+    let fur_ribbon_ibuf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("fur-ribbon-ibuf"),
+        contents: bytemuck::cast_slice(&rib_i),
+        usage: gpu::BufferUsages::INDEX,
+    });
+    let fur_inst = build_fur_instances(FUR_MAX_INSTANCES);
+    let fur_inst_buf = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("fur-inst-buf"),
+        contents: bytemuck::cast_slice(&fur_inst),
+        usage: gpu::BufferUsages::VERTEX,
+    });
+
+    let dyn_actor_vcap = 32_000usize;
+    let dyn_actor_icap = 96_000usize;
+    let dyn_actor_vbuf = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("dyn-actor-vbuf"),
+        size: (dyn_actor_vcap * std::mem::size_of::<ActorVertex>()) as u64,
+        usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let dyn_actor_ibuf = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("dyn-actor-ibuf"),
+        size: (dyn_actor_icap * 4) as u64,
+        usage: gpu::BufferUsages::INDEX | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    let screen_vcap = 64usize;
+    let screen_icap = 96usize;
+    let screen_vbuf = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("screen-vbuf"),
+        size: (screen_vcap * std::mem::size_of::<FxVertex>()) as u64,
+        usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let screen_ibuf = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("screen-ibuf"),
+        size: (screen_icap * 4) as u64,
+        usage: gpu::BufferUsages::INDEX | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    let fx_vcap = 2_048usize;
+    let fx_icap = 3_072usize;
+    let fx_vbuf = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("fx-vbuf"),
+        size: (fx_vcap * std::mem::size_of::<FxVertex>()) as u64,
+        usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let fx_ibuf = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("fx-ibuf"),
+        size: (fx_icap * 4) as u64,
+        usage: gpu::BufferUsages::INDEX | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    let fx_add_vcap = 2_048usize;
+    let fx_add_icap = 3_072usize;
+    let fx_add_vbuf = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("fx-add-vbuf"),
+        size: (fx_add_vcap * std::mem::size_of::<FxVertex>()) as u64,
+        usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let fx_add_ibuf = device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("fx-add-ibuf"),
+        size: (fx_add_icap * 4) as u64,
+        usage: gpu::BufferUsages::INDEX | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    GpuResources {
+        format,
+        size,
+        msaa_view,
+        depth_view,
+        shadow_view,
+        screen_tex,
+        frame_buf,
+        mats_buf,
+        shadow_bg,
+        frame_bg,
+        actor_bufs,
+        actor_bgs,
+        island_vbuf,
+        island_ibuf,
+        island_idx_count: island.opaque_indices.len() as u32,
+        island_shadow_ibuf,
+        island_shadow_idx_count: island.shadow_indices.len() as u32,
+        glass_vbuf,
+        glass_ibuf,
+        glass_idx_count,
+        ocean_vbuf,
+        ocean_ibuf,
+        ocean_idx_count: ocean_i.len() as u32,
+        core_vbuf,
+        core_ibuf,
+        core_idx_count: core_i.len() as u32,
+        fur_ribbon_vbuf,
+        fur_ribbon_ibuf,
+        fur_ribbon_idx_count: rib_i.len() as u32,
+        fur_inst_buf,
+        dyn_actor_vbuf,
+        dyn_actor_ibuf,
+        dyn_actor_vcap,
+        dyn_actor_icap,
+        screen_vbuf,
+        screen_ibuf,
+        screen_vcap,
+        screen_icap,
+        fx_vbuf,
+        fx_ibuf,
+        fx_vcap,
+        fx_icap,
+        fx_add_vbuf,
+        fx_add_ibuf,
+        fx_add_vcap,
+        fx_add_icap,
+        sky_pipe,
+        shadow_island_pipe,
+        shadow_actor_pipe,
+        shadow_plush_pipe,
+        island_pipe,
+        screen_pipe,
+        glass_pipe,
+        ocean_pipe,
+        actor_pipe,
+        plush_core_pipe,
+        plush_fur_pipe,
+        fx_pipe,
+        fx_add_pipe,
+    }
+}
+
+pub struct IslandWorld {
+    island: Option<ParsedIsland>,
+    gpu: Option<GpuResources>,
+    camera: CameraRig,
+    bifang: BifangSim,
+    props: WorldProps,
+    preset: ScenePreset,
+    theme: IslandTheme,
+    time_of_day: TimeOfDay,
+    active_room: RoomZone,
+    mood_cur: MoodState,
+    mood_target: MoodState,
+    paused: bool,
+    emitted_ready: bool,
+    last_time: Option<Duration>,
+    last_pet_seq: i64,
+    last_intro_seq: i64,
+    last_orbit_seq: i64,
+    last_zoom_seq: i64,
+    last_tap_seq: i64,
+    pending_tap: Option<(f32, f32)>,
+    last_anchor_emit: f32,
+    last_screen_draw: f32,
+    last_day_drawn: u32,
+    last_cart_drawn: String,
+    screen_atlas: ScreenAtlas,
+    wake: Option<SyncSender<Instant>>,
+    mb: MeshBuilder,
+    screen_verts: Vec<FxVertex>,
+    screen_idxs: Vec<u32>,
+    fx_verts: Vec<FxVertex>,
+    fx_idxs: Vec<u32>,
+    fx_add_verts: Vec<FxVertex>,
+    fx_add_idxs: Vec<u32>,
+}
+
+impl Default for IslandWorld {
+    fn default() -> Self {
+        let m = MoodState::for_setting(ScenePreset::WarmCove, TimeOfDay::Afternoon);
+        Self {
+            island: parse_world_island().ok(),
+            gpu: None,
+            camera: CameraRig::default(),
+            bifang: BifangSim::default(),
+            props: WorldProps::default(),
+            preset: ScenePreset::WarmCove,
+            theme: IslandTheme::WarmWood,
+            time_of_day: TimeOfDay::Afternoon,
+            active_room: RoomZone::Cabin,
+            mood_cur: m,
+            mood_target: m,
+            paused: false,
+            emitted_ready: false,
+            last_time: None,
+            last_pet_seq: 0,
+            last_intro_seq: 0,
+            last_orbit_seq: 0,
+            last_zoom_seq: 0,
+            last_tap_seq: 0,
+            pending_tap: None,
+            last_anchor_emit: -1.0,
+            last_screen_draw: -1.0,
+            last_day_drawn: 0,
+            last_cart_drawn: String::new(),
+            screen_atlas: ScreenAtlas::default(),
+            wake: None,
+            mb: MeshBuilder::default(),
+            screen_verts: Vec::with_capacity(32),
+            screen_idxs: Vec::with_capacity(48),
+            fx_verts: Vec::with_capacity(1024),
+            fx_idxs: Vec::with_capacity(1536),
+            fx_add_verts: Vec::with_capacity(1024),
+            fx_add_idxs: Vec::with_capacity(1536),
+        }
+    }
+}
+
+impl GpuRenderer for IslandWorld {
+    fn prepare(&mut self, cx: &GpuContext<'_>) {
+        self.gpu = None;
+        self.last_time = None;
+        self.emitted_ready = false;
+        let waker = cx.waker();
+        let (tx, rx) = sync_channel::<Instant>(1);
+        if std::thread::Builder::new()
+            .name("island-clock".into())
+            .spawn(move || {
+                while let Ok(next) = rx.recv() {
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                    waker.wake();
+                }
+            })
+            .is_ok()
+        {
+            self.wake = Some(tx);
+        }
+    }
+
+    fn animating(&self) -> bool {
+        !self.paused
+    }
+
+    fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
+        match name {
+            "paused" => self.paused = value.and_then(JsonValue::as_bool).unwrap_or(false),
+            "ratio" => {
+                if let Some(r) = value.and_then(JsonValue::as_f64) {
+                    self.camera.set_visible_ratio(r as f32);
+                }
+            }
+            "cameraMode" => {
+                if let Some(m) = value.and_then(JsonValue::as_str) {
+                    self.camera.set_mode(CameraMode::from_str(m));
+                }
+            }
+            "pet" => {
+                if let Some(v) = value {
+                    let seq = v.get("seq").and_then(JsonValue::as_i64).unwrap_or(0);
+                    if seq != self.last_pet_seq {
+                        self.last_pet_seq = seq;
+                        if v.get("celebrate").and_then(JsonValue::as_bool).unwrap_or(false) {
+                            self.bifang.trigger_celebrate();
+                        } else {
+                            self.bifang.trigger_pet();
+                        }
+                    }
+                }
+            }
+            "intro" => {
+                if let Some(v) = value {
+                    let seq = v.get("seq").and_then(JsonValue::as_i64).unwrap_or(0);
+                    if seq != self.last_intro_seq {
+                        self.last_intro_seq = seq;
+                        if v.get("immediate").and_then(JsonValue::as_bool).unwrap_or(false) {
+                            self.camera.set_immediate_follow();
+                        } else {
+                            self.camera.play_intro();
+                        }
+                    }
+                }
+            }
+            "orbit" => {
+                if let Some(v) = value {
+                    let seq = v.get("seq").and_then(JsonValue::as_i64).unwrap_or(0);
+                    if seq != self.last_orbit_seq {
+                        self.last_orbit_seq = seq;
+                        let dx = v.get("dx").and_then(JsonValue::as_f64).unwrap_or(0.0) as f32;
+                        let dy = v.get("dy").and_then(JsonValue::as_f64).unwrap_or(0.0) as f32;
+                        self.camera.orbit(dx, dy);
+                    }
+                }
+            }
+            "zoom" => {
+                if let Some(v) = value {
+                    let seq = v.get("seq").and_then(JsonValue::as_i64).unwrap_or(0);
+                    if seq != self.last_zoom_seq {
+                        self.last_zoom_seq = seq;
+                        let f = v.get("factor").and_then(JsonValue::as_f64).unwrap_or(1.0) as f32;
+                        self.camera.zoom(f);
+                    }
+                }
+            }
+            "tap" => {
+                if let Some(v) = value {
+                    let seq = v.get("seq").and_then(JsonValue::as_i64).unwrap_or(0);
+                    if seq != self.last_tap_seq {
+                        self.last_tap_seq = seq;
+                        let x = v.get("x").and_then(JsonValue::as_f64).unwrap_or(0.5) as f32;
+                        let y = v.get("y").and_then(JsonValue::as_f64).unwrap_or(0.5) as f32;
+                        self.pending_tap = Some((x, y));
+                    }
+                }
+            }
+            "snapshot" => {
+                if let Some(s) = value {
+                    if let Some(b) = s.get("bifang") {
+                        if let Some(c) = b.get("color").and_then(JsonValue::as_str) {
+                            self.bifang.color = bifang_color_hex(c);
+                        }
+                        if let Some(f) = b.get("finish").and_then(JsonValue::as_str) {
+                            self.bifang.smooth = f == "smooth";
+                        }
+                        if let Some(m) = b.get("mood").and_then(JsonValue::as_str) {
+                            self.bifang.mood = BifangMood::from_str(m);
+                        }
+                    }
+                    if let Some(w) = s.get("workstation") {
+                        if let Some(r) = w.get("radio").and_then(JsonValue::as_str) {
+                            self.props.radio_state = r.to_string();
+                        }
+                        if let Some(c) = w.get("cartridge").and_then(JsonValue::as_str) {
+                            self.props.cartridge = c.to_string();
+                        }
+                    }
+                    if let Some(env) = s.get("environment") {
+                        if let Some(p) = env.get("scenePreset").and_then(JsonValue::as_str) {
+                            self.preset = ScenePreset::from_str(p);
+                        }
+                        if let Some(t) = env.get("roomTheme").and_then(JsonValue::as_str) {
+                            self.theme = IslandTheme::from_str(t);
+                        }
+                        if let Some(tod) = env.get("timeOfDay").and_then(JsonValue::as_str) {
+                            self.time_of_day = TimeOfDay::from_str(tod);
+                        }
+                        if let Some(st) = env.get("plantStage").and_then(JsonValue::as_u64) {
+                            self.props.plant_stage = st.min(3) as u8;
+                        }
+                        if let Some(dom) = env.get("dayOfMonth").and_then(JsonValue::as_u64) {
+                            self.props.day_of_month = dom.clamp(1, 31) as u32;
+                        }
+                        if let Some(notes) = env.get("notes").and_then(JsonValue::as_array) {
+                            self.props.notes = notes
+                                .iter()
+                                .map(|n| {
+                                    (
+                                        n.get("color")
+                                            .and_then(JsonValue::as_str)
+                                            .unwrap_or("amber")
+                                            .to_string(),
+                                        n.get("done").and_then(JsonValue::as_bool).unwrap_or(false),
+                                    )
+                                })
+                                .collect();
+                        }
+                        if let Some(room) = env.get("activeRoom").and_then(JsonValue::as_str) {
+                            let next_room = RoomZone::from_str(room);
+                            if next_room != self.active_room {
+                                self.active_room = next_room;
+                                let (rx, rz) = next_room.center();
+                                self.bifang.walk_to(rx, rz);
+                                self.props.spawn_ripple(rx, rz, hex_to_linear(0x38BDF8));
+                            }
+                        }
+                        self.mood_target = MoodState::for_setting(self.preset, self.time_of_day);
+                        if !self.emitted_ready {
+                            self.mood_cur = self.mood_target;
+                        }
+                    }
+                    if let Some(agents) = s.get("agents").and_then(JsonValue::as_array) {
+                        self.bifang.sync_agents(agents);
+                        let mut desks = [true, true, false, false];
+                        let working = self.bifang.agents.iter().filter(|a| a.activity == "working").count();
+                        for i in 0..working.min(4) {
+                            desks[i] = true;
+                        }
+                        self.props.occupied_desks = desks;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn render(&mut self, frame: &mut GpuFrame<'_>) {
+        let Some(island) = self.island.as_ref() else {
+            return;
+        };
+        let (w, h) = (frame.width().max(1), frame.height().max(1));
+        let format = frame.format();
+        let needs_rebuild = match &self.gpu {
+            None => true,
+            Some(g) => g.format != format || g.size != (w, h),
+        };
+        if needs_rebuild {
+            self.gpu = Some(build_resources(
+                frame.device(),
+                frame.queue(),
+                format,
+                (w, h),
+                island,
+                &self.screen_atlas,
+            ));
+        }
+
+        let now = frame.time();
+        let dt = self
+            .last_time
+            .map(|prev| now.saturating_sub(prev).as_secs_f32().clamp(0.001, 0.05))
+            .unwrap_or(0.016);
+        self.last_time = Some(now);
+        let now_sec = now.as_secs_f32();
+
+        // Advance mood, props, character sim & camera
+        self.mood_cur
+            .lerp_toward(&self.mood_target, (dt * 3.8).min(1.0));
+        self.props.update(dt);
+        self.bifang.update(
+            dt,
+            now_sec,
+            self.camera.mode == CameraMode::Closeup,
+            self.camera.cam_pos(),
+        );
+        let mid_intro = self.camera.update(dt, w as f32, h as f32, self.bifang.pos);
+        if mid_intro {
+            self.bifang.trigger_pet();
+            let bp = self.bifang.pos;
+            self.props.spawn_ripple(bp.x, bp.z, hex_to_linear(0x38BDF8));
+        }
+
+        // Process any queued tap via analytical + sphere raycaster
+        if let Some((tx, ty)) = self.pending_tap.take() {
+            let agent_pts: Vec<(String, Vec3)> = self
+                .bifang
+                .agents
+                .iter()
+                .filter(|a| !a.is_subagent)
+                .map(|a| (a.id.clone(), a.pos))
+                .collect();
+            match pick_world(
+                tx,
+                ty,
+                self.camera.inv_view_proj(),
+                self.camera.cam_pos(),
+                self.bifang.pos,
+                &agent_pts,
+            ) {
+                PickHit::Bifang => {
+                    self.bifang.trigger_pet();
+                    let bp = self.bifang.pos;
+                    self.props.spawn_ripple(bp.x, bp.z, hex_to_linear(0x38BDF8));
+                    frame.emit("interact", json!({ "target": "bifang" }));
+                }
+                PickHit::Agent(agent_id) => {
+                    if let Some(a) = self.bifang.agents.iter_mut().find(|x| x.id == agent_id) {
+                        a.hop_timer = plush::PET_DURATION;
+                        self.props.spawn_ripple(a.pos.x, a.pos.z, hex_to_linear(0xFBBF24));
+                    }
+                    frame.emit("interact", json!({ "target": "agent", "agentId": agent_id }));
+                }
+                PickHit::Landmark(target) => {
+                    frame.emit("interact", json!({ "target": target }));
+                }
+                PickHit::Ground(gx, gz) => {
+                    self.camera.cancel_intro();
+                    if self.camera.mode == CameraMode::Focus {
+                        self.camera.set_mode(CameraMode::Follow);
+                    }
+                    self.bifang.walk_to(gx, gz);
+                    self.props.spawn_ripple(gx, gz, hex_to_linear(0x38BDF8));
+                }
+                PickHit::Background => {
+                    frame.emit("interact", json!({ "target": "background" }));
+                }
+            }
+        }
+
+        // Build dynamic scene geometry (rowboat, screens, props, actor details, particles)
+        let cam_right = self.camera.right();
+        let cam_up = self.camera.up();
+        self.mb.clear();
+        self.screen_verts.clear();
+        self.screen_idxs.clear();
+        self.fx_verts.clear();
+        self.fx_idxs.clear();
+        self.fx_add_verts.clear();
+        self.fx_add_idxs.clear();
+
+        let mat_palette = build_material_palette(self.preset, self.theme, self.time_of_day);
+
+        // Append bobbing rowboat into dynamic actor buffer
+        if !island.rowboat_indices.is_empty() {
+            let boat_pos = island.rowboat_origin
+                + Vec3::new(0.0, (now_sec * 1.45).sin() * 0.045, 0.0);
+            let boat_xf = Mat4::from_translation(boat_pos)
+                * Mat4::from_rotation_x((now_sec * 1.15 + 0.6).sin() * 0.036)
+                * Mat4::from_rotation_z((now_sec * 1.32).cos() * 0.042);
+            let nm = Mat3::from_mat4(boat_xf).inverse().transpose();
+            let base = self.mb.verts.len() as u32;
+            for v in &island.rowboat_vertices {
+                let m = mat_palette[v.mat_id.min(19) as usize];
+                let wp = boat_xf.transform_point3(Vec3::from_array(v.pos));
+                let wn = (nm * Vec3::from_array(v.normal)).normalize_or(Vec3::Y);
+                self.mb.verts.push(ActorVertex {
+                    pos: wp.to_array(),
+                    normal: wn.to_array(),
+                    color: [
+                        m.color_emissive[0] * v.ao[0],
+                        m.color_emissive[1] * v.ao[1],
+                        m.color_emissive[2] * v.ao[2],
+                        m.color_emissive[3],
+                    ],
+                    mat: [m.params[0], m.params[1], 0.0, 0.0],
+                });
+            }
+            for i in &island.rowboat_indices {
+                self.mb.indices.push(base + *i);
+            }
+        }
+
+        let grass_col = grass_tuft_color(self.preset, self.theme);
+        self.props.build_screen_quads(
+            &mut self.screen_verts,
+            &mut self.screen_idxs,
+            self.time_of_day.is_dark(),
+        );
+        self.props.build_dynamic_geometry(
+            now_sec,
+            &self.mood_cur,
+            grass_col,
+            cam_right,
+            cam_up,
+            &mut self.mb,
+            &mut self.fx_verts,
+            &mut self.fx_idxs,
+            &mut self.fx_add_verts,
+            &mut self.fx_add_idxs,
+        );
+
+        let actors: Vec<ActorDrawItem> = self.bifang.build_frame_actors(
+            now_sec,
+            self.camera.mode == CameraMode::Closeup,
+            cam_right,
+            cam_up,
+            &mut self.mb,
+            &mut self.fx_verts,
+            &mut self.fx_idxs,
+            &mut self.fx_add_verts,
+            &mut self.fx_add_idxs,
+        );
+
+        // Compute directional shadow matrix centered on island
+        let sun_dir = self.mood_cur.sun_dir.normalize_or(Vec3::Y);
+        let light_target = Vec3::new(self.bifang.pos.x * 0.35, 0.0, self.bifang.pos.z * 0.35);
+        let light_pos = light_target + sun_dir * 26.0;
+        let light_view = Mat4::look_at_rh(light_pos, light_target, Vec3::Y);
+        let light_proj = Mat4::orthographic_rh(-15.0, 15.0, -15.0, 15.0, 2.0, 56.0);
+        let light_vp = light_proj * light_view;
+
+        let flicker = 0.88 + (now_sec * 9.5).sin() * 0.08 + (now_sec * 14.2).cos() * 0.06;
+        let frame_ubo = FrameUniforms {
+            vp: self.camera.view_proj().to_cols_array_2d(),
+            inv_vp: self.camera.inv_view_proj().to_cols_array_2d(),
+            light_vp: light_vp.to_cols_array_2d(),
+            cam_pos: [self.camera.cam_pos().x, self.camera.cam_pos().y, self.camera.cam_pos().z, now_sec],
+            sun_dir: [sun_dir.x, sun_dir.y, sun_dir.z, self.mood_cur.exposure],
+            sun_color: [
+                self.mood_cur.sun_color.x * self.mood_cur.sun_intensity,
+                self.mood_cur.sun_color.y * self.mood_cur.sun_intensity,
+                self.mood_cur.sun_color.z * self.mood_cur.sun_intensity,
+                self.mood_cur.fog_density,
+            ],
+            hemi_sky: [
+                self.mood_cur.hemi_sky.x * self.mood_cur.hemi_intensity,
+                self.mood_cur.hemi_sky.y * self.mood_cur.hemi_intensity,
+                self.mood_cur.hemi_sky.z * self.mood_cur.hemi_intensity,
+                self.mood_cur.star_opacity,
+            ],
+            hemi_ground: [
+                self.mood_cur.hemi_ground.x * self.mood_cur.hemi_intensity,
+                self.mood_cur.hemi_ground.y * self.mood_cur.hemi_intensity,
+                self.mood_cur.hemi_ground.z * self.mood_cur.hemi_intensity,
+                self.mood_cur.sun_disc_opacity,
+            ],
+            fog_color: [
+                self.mood_cur.fog_color.x,
+                self.mood_cur.fog_color.y,
+                self.mood_cur.fog_color.z,
+                self.mood_cur.moon_disc_opacity,
+            ],
+            sky_top: [self.mood_cur.sky_top.x, self.mood_cur.sky_top.y, self.mood_cur.sky_top.z, 1.0],
+            sky_mid: [self.mood_cur.sky_mid.x, self.mood_cur.sky_mid.y, self.mood_cur.sky_mid.z, 1.0],
+            sky_bot: [self.mood_cur.sky_bot.x, self.mood_cur.sky_bot.y, self.mood_cur.sky_bot.z, 1.0],
+            water_color: [self.mood_cur.water_color.x, self.mood_cur.water_color.y, self.mood_cur.water_color.z, 1.0],
+            water_foam: [self.mood_cur.water_foam.x, self.mood_cur.water_foam.y, self.mood_cur.water_foam.z, 1.0],
+            lamp_pos: [1.6, 1.8, -1.6, self.mood_cur.lamp_intensity],
+            lamp_color: [self.mood_cur.lamp_color.x, self.mood_cur.lamp_color.y, self.mood_cur.lamp_color.z, 1.0],
+            rim_color: [self.mood_cur.rim_color.x, self.mood_cur.rim_color.y, self.mood_cur.rim_color.z, 1.0],
+            local_lights: [
+                self.mood_cur.campfire_light * flicker,
+                self.mood_cur.holo_light * (0.9 + (now_sec * 2.2).sin() * 0.1),
+                self.mood_cur.cabin_light,
+                self.mood_cur.env_intensity,
+            ],
+            cam_right: [cam_right.x, cam_right.y, cam_right.z, 0.0],
+            cam_up: [cam_up.x, cam_up.y, cam_up.z, 0.0],
+        };
+
+        // Refresh dynamic screen atlas at ~4 Hz or when calendar/cartridge changes
+        let mut atlas_dirty = false;
+        if self.props.day_of_month != self.last_day_drawn {
+            self.last_day_drawn = self.props.day_of_month;
+            self.screen_atlas.draw_calendar(self.props.day_of_month);
+            atlas_dirty = true;
+        }
+        if self.props.cartridge != self.last_cart_drawn {
+            self.last_cart_drawn = self.props.cartridge.clone();
+            self.screen_atlas.draw_cartridge(&self.props.cartridge);
+            atlas_dirty = true;
+        }
+        if now_sec - self.last_screen_draw >= 0.24 || self.last_screen_draw < 0.0 {
+            self.last_screen_draw = now_sec;
+            for i in 0..4 {
+                self.screen_atlas.draw_monitor(i, self.props.occupied_desks[i], now_sec);
+            }
+            atlas_dirty = true;
+        }
+
+        let g = self.gpu.as_ref().unwrap();
+        let queue = frame.queue();
+        if atlas_dirty {
+            self.screen_atlas.upload(queue, &g.screen_tex);
+        }
+        queue.write_buffer(&g.frame_buf, 0, bytemuck::bytes_of(&frame_ubo));
+        queue.write_buffer(&g.mats_buf, 0, bytemuck::cast_slice(&mat_palette));
+
+        let actor_v_count = self.mb.verts.len().min(g.dyn_actor_vcap);
+        let actor_i_count = self.mb.indices.len().min(g.dyn_actor_icap);
+        if actor_v_count > 0 && actor_i_count > 0 {
+            queue.write_buffer(
+                &g.dyn_actor_vbuf,
+                0,
+                bytemuck::cast_slice(&self.mb.verts[..actor_v_count]),
+            );
+            queue.write_buffer(
+                &g.dyn_actor_ibuf,
+                0,
+                bytemuck::cast_slice(&self.mb.indices[..actor_i_count]),
+            );
+        }
+
+        let screen_v_count = self.screen_verts.len().min(g.screen_vcap);
+        let screen_i_count = self.screen_idxs.len().min(g.screen_icap);
+        if screen_v_count > 0 && screen_i_count > 0 {
+            queue.write_buffer(
+                &g.screen_vbuf,
+                0,
+                bytemuck::cast_slice(&self.screen_verts[..screen_v_count]),
+            );
+            queue.write_buffer(
+                &g.screen_ibuf,
+                0,
+                bytemuck::cast_slice(&self.screen_idxs[..screen_i_count]),
+            );
+        }
+
+        let fx_v_count = self.fx_verts.len().min(g.fx_vcap);
+        let fx_i_count = self.fx_idxs.len().min(g.fx_icap);
+        if fx_v_count > 0 && fx_i_count > 0 {
+            queue.write_buffer(&g.fx_vbuf, 0, bytemuck::cast_slice(&self.fx_verts[..fx_v_count]));
+            queue.write_buffer(&g.fx_ibuf, 0, bytemuck::cast_slice(&self.fx_idxs[..fx_i_count]));
+        }
+
+        let fx_add_v_count = self.fx_add_verts.len().min(g.fx_add_vcap);
+        let fx_add_i_count = self.fx_add_idxs.len().min(g.fx_add_icap);
+        if fx_add_v_count > 0 && fx_add_i_count > 0 {
+            queue.write_buffer(
+                &g.fx_add_vbuf,
+                0,
+                bytemuck::cast_slice(&self.fx_add_verts[..fx_add_v_count]),
+            );
+            queue.write_buffer(
+                &g.fx_add_ibuf,
+                0,
+                bytemuck::cast_slice(&self.fx_add_idxs[..fx_add_i_count]),
+            );
+        }
+
+        let draw_actors = actors.len().min(MAX_ACTOR_SLOTS);
+        for (i, a) in actors.iter().take(draw_actors).enumerate() {
+            let u = ActorUniforms {
+                body: a.body_xf.to_cols_array_2d(),
+                tint_top: [a.tint_top.x, a.tint_top.y, a.tint_top.z, 1.0],
+                tint_bottom: [a.tint_bottom.x, a.tint_bottom.y, a.tint_bottom.z, 1.0],
+                sway: [a.sway.x, a.sway.y, a.sway.z, a.fur_width],
+                scale: [a.body_xf.x_axis.length(), 0.0, 0.0, 0.0],
+            };
+            queue.write_buffer(&g.actor_bufs[i], 0, bytemuck::bytes_of(&u));
+        }
+
+        // 1. Directional Shadow Map Pass (2048x2048, excludes terrain/emissives/glass)
+        {
+            let mut sp = frame.encoder().begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("island-shadow-pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                    view: &g.shadow_view,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(1.0),
+                        store: gpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            sp.set_bind_group(0, &g.shadow_bg, &[]);
+            sp.set_pipeline(&g.shadow_island_pipe);
+            sp.set_vertex_buffer(0, g.island_vbuf.slice(..));
+            sp.set_index_buffer(g.island_shadow_ibuf.slice(..), gpu::IndexFormat::Uint32);
+            sp.draw_indexed(0..g.island_shadow_idx_count, 0, 0..1);
+
+            if actor_i_count > 0 {
+                sp.set_pipeline(&g.shadow_actor_pipe);
+                sp.set_vertex_buffer(0, g.dyn_actor_vbuf.slice(..));
+                sp.set_index_buffer(g.dyn_actor_ibuf.slice(..), gpu::IndexFormat::Uint32);
+                sp.draw_indexed(0..actor_i_count as u32, 0, 0..1);
+            }
+
+            if draw_actors > 0 {
+                sp.set_pipeline(&g.shadow_plush_pipe);
+                sp.set_vertex_buffer(0, g.core_vbuf.slice(..));
+                sp.set_index_buffer(g.core_ibuf.slice(..), gpu::IndexFormat::Uint32);
+                for i in 0..draw_actors {
+                    sp.set_bind_group(1, &g.actor_bgs[i], &[]);
+                    sp.draw_indexed(0..g.core_idx_count, 0, 0..1);
+                }
+            }
+        }
+
+        // 2. Main 4x MSAA Color + Depth Pass -> Resolve to surface target
+        {
+            let target = frame.target().clone();
+            let mut rp = frame.encoder().begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("island-main-pass"),
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                    view: &g.msaa_view,
+                    depth_slice: None,
+                    resolve_target: Some(&target),
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color { r: 0.45, g: 0.68, b: 0.88, a: 1.0 }),
+                        store: gpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                    view: &g.depth_view,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(1.0),
+                        store: gpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            rp.set_bind_group(0, &g.frame_bg, &[]);
+
+            // Sky dome
+            rp.set_pipeline(&g.sky_pipe);
+            rp.draw(0..3, 0..1);
+
+            // Opaque island PBR geometry (256x256 mipmapped arrays + bump + Studio IBL)
+            rp.set_pipeline(&g.island_pipe);
+            rp.set_vertex_buffer(0, g.island_vbuf.slice(..));
+            rp.set_index_buffer(g.island_ibuf.slice(..), gpu::IndexFormat::Uint32);
+            rp.draw_indexed(0..g.island_idx_count, 0, 0..1);
+
+            // Dynamic screen atlas quads (4 Studio code monitors, Calendar, Arcade)
+            if screen_i_count > 0 {
+                rp.set_pipeline(&g.screen_pipe);
+                rp.set_vertex_buffer(0, g.screen_vbuf.slice(..));
+                rp.set_index_buffer(g.screen_ibuf.slice(..), gpu::IndexFormat::Uint32);
+                rp.draw_indexed(0..screen_i_count as u32, 0, 0..1);
+            }
+
+            // Dynamic solid actors, rowboat & props
+            if actor_i_count > 0 {
+                rp.set_pipeline(&g.actor_pipe);
+                rp.set_vertex_buffer(0, g.dyn_actor_vbuf.slice(..));
+                rp.set_index_buffer(g.dyn_actor_ibuf.slice(..), gpu::IndexFormat::Uint32);
+                rp.draw_indexed(0..actor_i_count as u32, 0, 0..1);
+            }
+
+            // Ombre plush puffball core + instanced fur ribbons
+            for (i, a) in actors.iter().take(draw_actors).enumerate() {
+                rp.set_bind_group(1, &g.actor_bgs[i], &[]);
+                rp.set_pipeline(&g.plush_core_pipe);
+                rp.set_vertex_buffer(0, g.core_vbuf.slice(..));
+                rp.set_index_buffer(g.core_ibuf.slice(..), gpu::IndexFormat::Uint32);
+                rp.draw_indexed(0..g.core_idx_count, 0, 0..1);
+
+                if !a.smooth {
+                    rp.set_pipeline(&g.plush_fur_pipe);
+                    rp.set_vertex_buffer(0, g.fur_ribbon_vbuf.slice(..));
+                    rp.set_vertex_buffer(1, g.fur_inst_buf.slice(..));
+                    rp.set_index_buffer(g.fur_ribbon_ibuf.slice(..), gpu::IndexFormat::Uint16);
+                    rp.draw_indexed(0..g.fur_ribbon_idx_count, 0, 0..a.strands);
+                }
+            }
+
+            // Translucent coastal ocean
+            rp.set_pipeline(&g.ocean_pipe);
+            rp.set_vertex_buffer(0, g.ocean_vbuf.slice(..));
+            rp.set_index_buffer(g.ocean_ibuf.slice(..), gpu::IndexFormat::Uint32);
+            rp.draw_indexed(0..g.ocean_idx_count, 0, 0..1);
+
+            // Translucent Fresnel glass panels / mirror
+            if let (Some(gv), Some(gi)) = (&g.glass_vbuf, &g.glass_ibuf) {
+                rp.set_pipeline(&g.glass_pipe);
+                rp.set_vertex_buffer(0, gv.slice(..));
+                rp.set_index_buffer(gi.slice(..), gpu::IndexFormat::Uint32);
+                rp.draw_indexed(0..g.glass_idx_count, 0, 0..1);
+            }
+
+            // Alpha FX (blush, smoke, ripples, contact shadows, petals, sunlit motes)
+            if fx_i_count > 0 {
+                rp.set_pipeline(&g.fx_pipe);
+                rp.set_vertex_buffer(0, g.fx_vbuf.slice(..));
+                rp.set_index_buffer(g.fx_ibuf.slice(..), gpu::IndexFormat::Uint32);
+                rp.draw_indexed(0..fx_i_count as u32, 0, 0..1);
+            }
+
+            // Additive FX (10 lantern halos, orb glow, wish-lanterns, fireflies, embers)
+            if fx_add_i_count > 0 {
+                rp.set_pipeline(&g.fx_add_pipe);
+                rp.set_vertex_buffer(0, g.fx_add_vbuf.slice(..));
+                rp.set_index_buffer(g.fx_add_ibuf.slice(..), gpu::IndexFormat::Uint32);
+                rp.draw_indexed(0..fx_add_i_count as u32, 0, 0..1);
+            }
+        }
+
+        if !self.emitted_ready {
+            self.emitted_ready = true;
+            frame.emit("ready", json!({ "width": w, "height": h }));
+        }
+
+        if now_sec - self.last_anchor_emit >= 0.06 {
+            self.last_anchor_emit = now_sec;
+            if let Some((bx, by)) = self.camera.project_screen(self.bifang.pos + Vec3::new(0.0, 0.96, 0.0)) {
+                frame.emit("bubbleAnchor", json!({ "x": bx, "y": by }));
+            }
+            if !self.bifang.agents.is_empty() {
+                let markers: Vec<serde_json::Value> = self
+                    .bifang
+                    .agents
+                    .iter()
+                    .filter(|a| !a.is_subagent)
+                    .filter_map(|a| {
+                        let (ax, ay) = self.camera.project_screen(a.pos + Vec3::new(0.0, 0.78, 0.0))?;
+                        Some(json!({
+                            "id": a.id,
+                            "name": a.name,
+                            "status": a.status_label,
+                            "activity": a.activity,
+                            "x": ax,
+                            "y": ay,
+                        }))
+                    })
+                    .collect();
+                frame.emit("agentMarkers", json!({ "agents": markers }));
+            }
+        }
+
+        if let Some(tx) = &self.wake {
+            let interval = if self.camera.is_moving() || self.bifang.hop_timer > 0.0 {
+                16
+            } else {
+                33
+            };
+            let _ = tx.try_send(Instant::now() + Duration::from_millis(interval));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wgsl_shader_parses_cleanly() {
+        let _ = nsh_gpu::wgpu::naga::front::wgsl::parse_str(SHADER_SRC)
+            .expect("shader.wgsl should parse cleanly with naga");
+    }
+}

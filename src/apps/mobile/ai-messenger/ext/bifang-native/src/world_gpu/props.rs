@@ -1,0 +1,706 @@
+//! Dynamic island props: sculpted 4-stage sakura goal tree with wish-lanterns,
+//! sticky notes, radio beacon, workbench holo, campfire flames/embers, lazy chimney smoke,
+//! 10 additive light halos, 6 world-space screen quads (4 monitors, calendar, arcade),
+//! drifting clouds, lush 2-blade meadow tufts, ripples, fireflies & sunlit motes.
+
+use glam::{Mat4, Vec3};
+use std::f32::consts::{PI, TAU};
+
+use super::atmosphere::{MoodState, hex_to_linear};
+use super::nav::{OBSTACLES, sample_terrain_y, sample_walk_y};
+use super::plush::{FxVertex, MeshBuilder, push_fx_quad};
+
+/// Exact Studio desk coordinates and Y rotation matching `NavWorld.ts:STUDIO_DESK_POSITIONS`.
+pub const STUDIO_DESK_POSITIONS: [(f32, f32, f32); 4] = [
+    (3.6, -4.8, 20.0),
+    (6.0, -4.8, -20.0),
+    (3.7, -2.4, 25.0),
+    (6.1, -2.4, -25.0),
+];
+
+pub struct Ripple {
+    pub pos: Vec3,
+    pub age: f32,
+    pub max_age: f32,
+    pub color: Vec3,
+}
+
+struct MeadowItem {
+    pos: Vec3,
+    scale: f32,
+    yaw: f32,
+    color: Vec3,
+    is_flower: bool,
+}
+
+pub struct WorldProps {
+    pub plant_stage: u8,
+    pub radio_state: String,
+    pub day_of_month: u32,
+    pub cartridge: String,
+    pub occupied_desks: [bool; 4],
+    pub notes: Vec<(String, bool)>,
+    pub ripples: Vec<Ripple>,
+    meadow: Vec<MeadowItem>,
+    fireflies: Vec<(f32, f32, f32, f32)>,
+    motes: Vec<(f32, f32, f32, f32)>,
+    chimney_top: Vec3,
+}
+
+impl Default for WorldProps {
+    fn default() -> Self {
+        let mut seed = 9187_u32;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 8) as f32) / (u32::MAX >> 8) as f32
+        };
+        let flower_colors = [
+            hex_to_linear(0xFFEBD2),
+            hex_to_linear(0xFFB3C1),
+            hex_to_linear(0xFDE047),
+            hex_to_linear(0xC4B5FD),
+            hex_to_linear(0x99F6E4),
+        ];
+
+        let mut meadow = Vec::with_capacity(165);
+        let mut attempts = 0;
+        while meadow.len() < 165 && attempts < 1600 {
+            attempts += 1;
+            let a = rnd() * TAU;
+            let r = 5.3 + rnd() * 4.8;
+            let x = a.cos() * r;
+            let z = a.sin() * r;
+            if x.abs() < 1.35 && z > 6.8 {
+                continue;
+            }
+            if (x + 4.6).hypot(z + 4.0) < 3.6 || (x - 4.8).hypot(z + 3.6) < 4.0 {
+                continue;
+            }
+            if OBSTACLES.iter().any(|o| (x - o.x).hypot(z - o.z) < o.r + 0.35) {
+                continue;
+            }
+            let y = sample_terrain_y(x, z);
+            if y < -0.06 {
+                continue;
+            }
+            let is_flower = meadow.len() >= 110;
+            let color = flower_colors[meadow.len() % flower_colors.len()];
+            meadow.push(MeadowItem {
+                pos: Vec3::new(x, y, z),
+                scale: if is_flower { 0.8 + rnd() * 0.4 } else { 0.78 + rnd() * 0.62 },
+                yaw: rnd() * TAU,
+                color,
+                is_flower,
+            });
+        }
+
+        let fireflies = (0..34)
+            .map(|i| {
+                let a = (i as f32 / 34.0) * TAU * 3.1;
+                let r = 2.2 + ((i as f32 * 7.3) % 8.4);
+                let y = 0.65 + (i % 5) as f32 * 0.42;
+                (a.cos() * r, y, a.sin() * r, i as f32 * 1.17)
+            })
+            .collect();
+
+        let motes = (0..26)
+            .map(|i| {
+                let a = i as f32 * 2.39996;
+                let r = 1.5 + ((i as f32 * 3.7) % 8.5);
+                let y = 0.8 + (i % 6) as f32 * 0.52;
+                (a.cos() * r, y, a.sin() * r, i as f32 * 0.83)
+            })
+            .collect();
+
+        // Exact top of Cabin NW stone chimney cap matching InteractiveProps.ts:108-113
+        let cab_yaw = 42.0_f32.to_radians();
+        let cab_origin_bx = -4.6_f32 - 0.50;
+        let cab_origin_by = 4.22_f32;
+        let ch_bx = cab_origin_bx + 0.86 * cab_yaw.cos() - 0.82 * cab_yaw.sin();
+        let ch_by = cab_origin_by + 0.86 * cab_yaw.sin() + 0.82 * cab_yaw.cos();
+        let chimney_top = Vec3::new(ch_bx, 0.28 + 3.76, -ch_by);
+
+        Self {
+            plant_stage: 2,
+            radio_state: "quiet".to_string(),
+            day_of_month: 26,
+            cartridge: "board".to_string(),
+            occupied_desks: [true, true, false, false],
+            notes: vec![("amber".to_string(), false), ("teal".to_string(), false)],
+            ripples: Vec::new(),
+            meadow,
+            fireflies,
+            motes,
+            chimney_top,
+        }
+    }
+}
+
+fn push_screen_quad(
+    out: &mut Vec<FxVertex>,
+    idxs: &mut Vec<u32>,
+    center: Vec3,
+    yaw_rad: f32,
+    w: f32,
+    h: f32,
+    u0: f32,
+    v0: f32,
+    u1: f32,
+    v1: f32,
+    brightness: f32,
+) {
+    let right = Vec3::new(yaw_rad.cos(), 0.0, -yaw_rad.sin());
+    let up = Vec3::Y;
+    let hw = w * 0.5;
+    let hh = h * 0.5;
+    let base = out.len() as u32;
+    let corners = [
+        (-1.0f32, -1.0f32, u0, v1),
+        (1.0, -1.0, u1, v1),
+        (1.0, 1.0, u1, v0),
+        (-1.0, 1.0, u0, v0),
+    ];
+    for (sx, sy, u, v) in corners {
+        let p = center + right * (sx * hw) + up * (sy * hh);
+        out.push(FxVertex {
+            pos: p.to_array(),
+            uv: [u, v],
+            color: [brightness, brightness, brightness, 1.0],
+            kind: 0.0,
+        });
+    }
+    idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+impl WorldProps {
+    pub fn spawn_ripple(&mut self, x: f32, z: f32, color: Vec3) {
+        let y = sample_walk_y(x, z);
+        if self.ripples.len() >= 6 {
+            self.ripples.remove(0);
+        }
+        self.ripples.push(Ripple {
+            pos: Vec3::new(x, y + 0.045, z),
+            age: 0.0,
+            max_age: 0.78,
+            color,
+        });
+    }
+
+    pub fn update(&mut self, dt: f32) {
+        self.ripples.retain_mut(|r| {
+            r.age += dt;
+            r.age < r.max_age
+        });
+    }
+
+    /// Emits UV-mapped quads for the 4 Studio monitors, Cabin Calendar, and Arcade cartridge screen.
+    pub fn build_screen_quads(&self, out: &mut Vec<FxVertex>, idxs: &mut Vec<u32>, is_dark: bool) {
+        let mon_b = if is_dark { 1.15 } else { 0.96 };
+        // 4 Studio IDE monitors: atlas row 0, tile (idx * 128, 0, 128, 96) out of 512x256
+        for (idx, (dx, dz, rot_deg)) in STUDIO_DESK_POSITIONS.iter().enumerate() {
+            let dy = sample_terrain_y(*dx, *dz);
+            let rad = rot_deg.to_radians();
+            let center = Vec3::new(*dx + rad.sin() * 0.198, dy + 0.88, *dz + rad.cos() * 0.198);
+            let u0 = (idx as f32) * 0.25;
+            let u1 = u0 + 0.25;
+            push_screen_quad(out, idxs, center, rad, 0.80, 0.38, u0, 0.0, u1, 96.0 / 256.0, mon_b);
+        }
+
+        // Cabin Calendar: atlas (0, 128, 128, 128)
+        let cal_y = sample_terrain_y(-5.8, -5.2);
+        let cal_center = Vec3::new(-5.8 + 0.046, cal_y + 1.02, -5.2 + 0.072);
+        push_screen_quad(
+            out,
+            idxs,
+            cal_center,
+            32.0_f32.to_radians(),
+            0.76,
+            0.90,
+            0.0,
+            0.5,
+            0.25,
+            1.0,
+            if is_dark { 0.82 } else { 0.95 },
+        );
+
+        // Arcade Kiosk cartridge screen: atlas (128, 128, 128, 128)
+        let ak_y = sample_terrain_y(6.2, 2.2);
+        let ak_rot = (-52.0_f32).to_radians();
+        let ak_center = Vec3::new(6.2 - ak_rot.sin() * 0.432, ak_y + 0.99, 2.2 - ak_rot.cos() * 0.432);
+        push_screen_quad(
+            out,
+            idxs,
+            ak_center,
+            ak_rot + PI,
+            0.68,
+            0.54,
+            0.25,
+            0.5,
+            0.50,
+            1.0,
+            if is_dark { 1.15 } else { 0.95 },
+        );
+    }
+
+    pub fn build_dynamic_geometry(
+        &self,
+        now_sec: f32,
+        mood: &MoodState,
+        grass_col: Vec3,
+        cam_right: Vec3,
+        cam_up: Vec3,
+        mb: &mut MeshBuilder,
+        fx_verts: &mut Vec<FxVertex>,
+        fx_idxs: &mut Vec<u32>,
+        fx_add_verts: &mut Vec<FxVertex>,
+        fx_add_idxs: &mut Vec<u32>,
+    ) {
+        // 1. Sculpted 4-stage Goal Tree in garden planter (0.4, y, 5.2)
+        let tree_base = Vec3::new(0.4, sample_terrain_y(0.4, 5.2) + 0.38, 5.2);
+        let trunk_col = hex_to_linear(0x7A5438);
+        let leaf_a = hex_to_linear(0x4BA862);
+        let leaf_b = hex_to_linear(0x76CC78);
+        let sakura_a = hex_to_linear(0xF498B3);
+        let sakura_b = hex_to_linear(0xFFC2D4);
+        let lantern_col = hex_to_linear(0xFFE08A);
+        let cap_wood = hex_to_linear(0x5C3A24);
+
+        let stage = self.plant_stage.min(3);
+        let sway_z = (now_sec * 1.15).sin() * 0.018;
+        let tree_xf = Mat4::from_translation(tree_base) * Mat4::from_rotation_z(sway_z);
+
+        if stage == 0 {
+            mb.add_cylinder(
+                tree_xf * Mat4::from_translation(Vec3::new(0.0, 0.14, 0.0)),
+                0.03,
+                0.045,
+                0.28,
+                8,
+                leaf_a,
+                0.0,
+                0.82,
+                0.0,
+            );
+            for side in [-1.0f32, 1.0] {
+                let lxf = tree_xf
+                    * Mat4::from_translation(Vec3::new(side * 0.12, 0.28, 0.0))
+                    * Mat4::from_rotation_z(-side * 0.42);
+                mb.add_sphere(lxf, Vec3::new(0.18, 0.05, 0.09), 7, 10, leaf_b, 0.0, 0.78, 0.0);
+            }
+        } else {
+            let sc = if stage == 1 { 0.68 } else if stage == 2 { 0.84 } else { 0.98 };
+            mb.add_cylinder(
+                tree_xf
+                    * Mat4::from_translation(Vec3::new(0.0, 0.60 * sc, 0.0))
+                    * Mat4::from_rotation_z(0.06),
+                0.08 * sc,
+                0.16 * sc,
+                1.24 * sc,
+                10,
+                trunk_col,
+                0.0,
+                0.86,
+                0.0,
+            );
+            for i in 0..3 {
+                let a = (i as f32 / 3.0) * TAU + 0.4;
+                let bxf = tree_xf
+                    * Mat4::from_translation(Vec3::new(a.cos() * 0.24 * sc, 0.98 * sc, a.sin() * 0.24 * sc))
+                    * Mat4::from_rotation_z(-a.cos() * 0.60)
+                    * Mat4::from_rotation_x(a.sin() * 0.60);
+                mb.add_cylinder(bxf, 0.038 * sc, 0.07 * sc, 0.72 * sc, 7, trunk_col, 0.0, 0.86, 0.0);
+            }
+            let crown_specs: [(f32, f32, f32, f32, Vec3); 8] = [
+                (0.0, 1.48, 0.0, 0.50, if stage >= 2 { sakura_a } else { leaf_a }),
+                (-0.44, 1.22, 0.20, 0.36, if stage >= 2 { sakura_b } else { leaf_b }),
+                (0.44, 1.26, -0.18, 0.38, if stage >= 2 { sakura_a } else { leaf_b }),
+                (0.16, 1.22, 0.40, 0.34, if stage >= 2 { sakura_b } else { leaf_a }),
+                (-0.20, 1.32, -0.38, 0.33, if stage >= 2 { sakura_a } else { leaf_b }),
+                (0.24, 1.66, -0.12, 0.32, if stage >= 2 { sakura_b } else { leaf_b }),
+                (-0.22, 1.64, 0.14, 0.30, if stage >= 2 { sakura_a } else { leaf_b }),
+                (0.0, 1.82, 0.04, 0.24, if stage >= 2 { sakura_b } else { leaf_b }),
+            ];
+            for (ox, oy, oz, rad, col) in crown_specs {
+                let v_shade = 0.82 + ((oy - 1.20) / 0.65).clamp(0.0, 1.0) * 0.22;
+                let pxf = tree_xf * Mat4::from_translation(Vec3::new(ox * sc, oy * sc, oz * sc));
+                mb.add_sphere(
+                    pxf,
+                    Vec3::new(1.12, 0.78, 1.06) * (rad * sc),
+                    8,
+                    12,
+                    col * v_shade,
+                    0.0,
+                    0.78,
+                    0.0,
+                );
+            }
+            // Crafted miniature hanging wish-lanterns
+            if stage >= 2 {
+                let n = if stage == 2 { 4 } else { 6 };
+                for i in 0..n {
+                    let a = (i as f32 / n as f32) * TAU + 0.35;
+                    let lp = Vec3::new(
+                        a.cos() * 0.58 * sc,
+                        (0.94 + (i % 2) as f32 * 0.12) * sc,
+                        a.sin() * 0.58 * sc,
+                    );
+                    let lxf = tree_xf * Mat4::from_translation(lp);
+                    mb.add_cylinder(
+                        lxf * Mat4::from_translation(Vec3::new(0.0, 0.155 * sc, 0.0)),
+                        0.008 * sc,
+                        0.008 * sc,
+                        0.18 * sc,
+                        6,
+                        cap_wood,
+                        0.0,
+                        0.78,
+                        0.0,
+                    );
+                    mb.add_cylinder(lxf, 0.056 * sc, 0.050 * sc, 0.145 * sc, 10, lantern_col, 1.4, 0.35, 0.0);
+                    mb.add_cylinder(
+                        lxf * Mat4::from_translation(Vec3::new(0.0, 0.075 * sc, 0.0)),
+                        0.068 * sc,
+                        0.068 * sc,
+                        0.022 * sc,
+                        10,
+                        cap_wood,
+                        0.0,
+                        0.78,
+                        0.0,
+                    );
+                    mb.add_cylinder(
+                        lxf * Mat4::from_translation(Vec3::new(0.0, -0.075 * sc, 0.0)),
+                        0.068 * sc,
+                        0.068 * sc,
+                        0.022 * sc,
+                        10,
+                        cap_wood,
+                        0.0,
+                        0.78,
+                        0.0,
+                    );
+                    let l_world = lxf.transform_point3(Vec3::ZERO);
+                    push_fx_quad(
+                        fx_add_verts,
+                        fx_add_idxs,
+                        l_world,
+                        cam_right,
+                        cam_up,
+                        0.23 * sc,
+                        0.23 * sc,
+                        [lantern_col.x, lantern_col.y, lantern_col.z, 0.42],
+                        0.0,
+                    );
+                }
+            }
+            // Gently drifting sakura petals strictly around planter
+            let petal_col = hex_to_linear(0xFFB8CC);
+            for i in 0..8 {
+                let speed = 0.20 + (i % 4) as f32 * 0.05;
+                let phase = i as f32 * 0.78;
+                let cyc = (now_sec * speed + phase * 0.14).rem_euclid(1.0);
+                let a = now_sec * 0.65 + phase * 2.0;
+                let rad = (0.45 + (i % 3) as f32 * 0.24) * (0.6 + cyc * 0.7);
+                let pp = Vec3::new(0.4 + a.cos() * rad, tree_base.y + 2.0 - cyc * 1.9, 5.2 + a.sin() * rad);
+                push_fx_quad(
+                    fx_verts,
+                    fx_idxs,
+                    pp,
+                    cam_right,
+                    cam_up,
+                    0.048,
+                    0.032,
+                    [petal_col.x, petal_col.y, petal_col.z, 0.88],
+                    0.0,
+                );
+            }
+        }
+
+        // 2. Central workbench floating hologram rings & crystal (1.6, y, -1.6)
+        let wb_y = sample_terrain_y(1.6, -1.6);
+        let wb_base = Vec3::new(1.6, wb_y + 1.56, -1.6);
+        let holo_col = hex_to_linear(0x38BDF8);
+        let bob = (now_sec * 2.0).sin() * 0.06;
+        mb.add_sphere(
+            Mat4::from_translation(wb_base + Vec3::new(0.0, bob, 0.0)) * Mat4::from_rotation_y(now_sec * 0.9),
+            Vec3::new(0.16, 0.24, 0.16),
+            4,
+            4,
+            hex_to_linear(0xC4B5FD),
+            1.35,
+            0.15,
+            0.7,
+        );
+        mb.add_torus(
+            Mat4::from_translation(wb_base + Vec3::new(0.0, bob, 0.0))
+                * Mat4::from_rotation_x(PI * 0.42)
+                * Mat4::from_rotation_z(now_sec * 0.85),
+            0.42,
+            0.015,
+            24,
+            6,
+            TAU,
+            hex_to_linear(0x67E8F9),
+            1.2,
+            0.2,
+            0.5,
+        );
+        mb.add_torus(
+            Mat4::from_translation(wb_base + Vec3::new(0.0, bob * 0.6, 0.0))
+                * Mat4::from_rotation_x(PI * 0.28)
+                * Mat4::from_rotation_z(-now_sec * 0.6),
+            0.54,
+            0.011,
+            28,
+            5,
+            TAU,
+            hex_to_linear(0xA78BFA),
+            0.95,
+            0.2,
+            0.5,
+        );
+
+        // 3. Radio beacon orb (-6.8, y, 1.8)
+        let radio_col = match self.radio_state.as_str() {
+            "online" => hex_to_linear(0x22C55E),
+            "busy" => hex_to_linear(0x3B82F6),
+            "waiting" => hex_to_linear(0xF59E0B),
+            _ => hex_to_linear(0x94A3B8),
+        };
+        let radio_top = Vec3::new(-6.8, sample_terrain_y(-6.8, 1.8) + 2.24, 1.8);
+        mb.add_sphere(Mat4::from_translation(radio_top), Vec3::splat(0.11), 8, 12, radio_col, 1.25, 0.2, 0.7);
+        push_fx_quad(
+            fx_add_verts,
+            fx_add_idxs,
+            radio_top,
+            cam_right,
+            cam_up,
+            0.30 + (now_sec * 3.0).sin().abs() * 0.12,
+            0.30 + (now_sec * 3.0).sin().abs() * 0.12,
+            [radio_col.x, radio_col.y, radio_col.z, 0.40],
+            0.0,
+        );
+
+        // 4. Corkboard sticky notes (-6.3, y, -2.5)
+        let cb_base = Vec3::new(-6.22, sample_terrain_y(-6.3, -2.5) + 0.92, -2.42);
+        for (i, (col_name, done)) in self.notes.iter().take(6).enumerate() {
+            let nc = match col_name.as_str() {
+                "teal" => hex_to_linear(0x81E6D9),
+                "coral" => hex_to_linear(0xFEB2B2),
+                "lavender" => hex_to_linear(0xD6BCFA),
+                _ => hex_to_linear(0xFBD38D),
+            };
+            let row = (i / 3) as f32;
+            let col = (i % 3) as f32;
+            let p = cb_base + Vec3::new((col - 1.0) * 0.28, (0.5 - row) * 0.28, 0.14);
+            let xf = Mat4::from_translation(p)
+                * Mat4::from_rotation_y(52.0_f32.to_radians())
+                * Mat4::from_rotation_z(((i % 3) as f32 - 1.0) * 0.08);
+            mb.add_box(xf, Vec3::new(0.11, 0.11, 0.012), if *done { nc * 0.65 } else { nc }, 0.05, 0.85, 0.0);
+        }
+
+        // 5. Campfire flames & additive embers (-3.6, y, 4.8)
+        let cf_y = sample_terrain_y(-3.6, 4.8);
+        let cf_base = Vec3::new(-3.6, cf_y + 0.18, 4.8);
+        let f1 = 0.85 + (now_sec * 11.0).sin() * 0.16;
+        let f2 = 0.82 + (now_sec * 15.0 + 1.2).cos() * 0.18;
+        mb.add_cylinder(
+            Mat4::from_translation(cf_base + Vec3::new(0.0, 0.22 * f1, 0.0)),
+            0.02,
+            0.20,
+            0.46 * f1,
+            8,
+            hex_to_linear(0xFF7B24),
+            1.9,
+            0.4,
+            0.0,
+        );
+        mb.add_cylinder(
+            Mat4::from_translation(cf_base + Vec3::new(0.04, 0.16 * f2, -0.02)),
+            0.01,
+            0.12,
+            0.32 * f2,
+            7,
+            hex_to_linear(0xFFE066),
+            2.2,
+            0.4,
+            0.0,
+        );
+        for i in 0..8 {
+            let ph = (now_sec * (0.55 + (i % 3) as f32 * 0.15) + i as f32 * 0.85).rem_euclid(1.4);
+            let a = now_sec * 1.8 + i as f32 * 2.55;
+            let rad = 0.12 + (i % 4) as f32 * 0.06;
+            let ep = Vec3::new(-3.6 + a.cos() * rad, cf_y + 0.35 + ph * 0.95, 4.8 + a.sin() * rad);
+            push_fx_quad(
+                fx_add_verts,
+                fx_add_idxs,
+                ep,
+                cam_right,
+                cam_up,
+                0.048,
+                0.048,
+                [1.0, 0.65, 0.22, (1.0 - ph / 1.4) * 0.9],
+                0.0,
+            );
+        }
+
+        // 5b. Lazy rising translucent cream smoke puffs from Cabin stone chimney
+        let smoke_col = hex_to_linear(0xF7F1E6);
+        for i in 0..6 {
+            let phase = i as f32 / 6.0;
+            let speed = 0.20 + (i % 3) as f32 * 0.03;
+            let drift_x = 0.45 + (i % 2) as f32 * 0.25;
+            let drift_z = -0.25 - (i % 3) as f32 * 0.14;
+            let cyc = (now_sec * speed + phase).rem_euclid(1.0);
+            let sway = (now_sec * 1.1 + phase * TAU).sin() * 0.14 * cyc;
+            let sp = Vec3::new(
+                self.chimney_top.x + drift_x * cyc + sway,
+                self.chimney_top.y + cyc * 2.15,
+                self.chimney_top.z + drift_z * cyc + sway * 0.6,
+            );
+            let r = 0.18 * (0.55 + cyc * 1.85);
+            let alpha = (cyc * PI).sin() * 0.34;
+            push_fx_quad(
+                fx_verts,
+                fx_idxs,
+                sp,
+                cam_right,
+                cam_up,
+                r,
+                r,
+                [smoke_col.x, smoke_col.y, smoke_col.z, alpha],
+                4.0,
+            );
+        }
+
+        // 5c. 10 Soft additive light halos matching InteractiveProps.ts:294-305
+        let halo_a = (mood.halo_opacity * 0.65).clamp(0.05, 0.72);
+        let warm_halo = hex_to_linear(0xFFD480);
+        let fire_halo = hex_to_linear(0xFF9A3C);
+        let halo_defs: [(f32, f32, f32, Vec3, f32); 10] = [
+            (-2.36, sample_terrain_y(-2.6, -1.2) + 1.56, -1.2, warm_halo, 0.68),
+            (2.84, sample_terrain_y(2.6, -0.8) + 1.56, -0.8, warm_halo, 0.68),
+            (-2.56, sample_terrain_y(-2.8, 2.2) + 1.56, 2.2, warm_halo, 0.68),
+            (3.04, sample_terrain_y(2.8, 2.6) + 1.56, 2.6, warm_halo, 0.68),
+            (-1.16, sample_terrain_y(-1.4, 6.2) + 1.56, 6.2, warm_halo, 0.68),
+            (2.44, sample_terrain_y(2.2, 5.4) + 1.56, 5.4, warm_halo, 0.68),
+            (-1.04, 0.65, 11.45, warm_halo, 0.56),
+            (1.04, 0.65, 11.45, warm_halo, 0.56),
+            (-3.6, cf_y + 0.45, 4.8, fire_halo, 0.96),
+            (1.6, wb_y + 1.56, -1.6, holo_col, 0.90),
+        ];
+        for (hx, hy, hz, col, half_sz) in halo_defs {
+            push_fx_quad(
+                fx_add_verts,
+                fx_add_idxs,
+                Vec3::new(hx, hy, hz),
+                cam_right,
+                cam_up,
+                half_sz,
+                half_sz,
+                [col.x, col.y, col.z, halo_a],
+                0.0,
+            );
+        }
+
+        // 6. Stylized drifting clouds
+        for i in 0..8 {
+            let ang = (i as f32 / 8.0) * TAU + now_sec * (0.014 + (i % 3) as f32 * 0.005);
+            let rad = 26.0 + (i % 3) as f32 * 8.0;
+            let base = Vec3::new(ang.cos() * rad, 13.5 + (i % 3) as f32 * 2.6, ang.sin() * rad);
+            let cxf = Mat4::from_translation(base) * Mat4::from_rotation_y(-ang);
+            mb.add_sphere(cxf, Vec3::new(2.2, 1.0, 1.35), 7, 10, mood.cloud_color, 0.14, 0.94, 0.0);
+            mb.add_sphere(
+                cxf * Mat4::from_translation(Vec3::new(-1.5, -0.2, 0.15)),
+                Vec3::new(1.35, 0.72, 1.05),
+                6,
+                9,
+                mood.cloud_color,
+                0.14,
+                0.94,
+                0.0,
+            );
+            mb.add_sphere(
+                cxf * Mat4::from_translation(Vec3::new(1.4, -0.15, -0.15)),
+                Vec3::new(1.45, 0.80, 1.10),
+                6,
+                9,
+                mood.cloud_color,
+                0.14,
+                0.94,
+                0.0,
+            );
+        }
+
+        // 7. Lush soft 2-blade meadow grass tufts & pastel wildflowers
+        let wind = (now_sec * 1.9).sin() * 0.04;
+        for item in &self.meadow {
+            if item.is_flower {
+                mb.add_sphere(
+                    Mat4::from_translation(item.pos + Vec3::new(0.0, 0.075, 0.0)),
+                    Vec3::new(0.062, 0.030, 0.062) * item.scale,
+                    5,
+                    7,
+                    item.color,
+                    0.06,
+                    0.68,
+                    0.0,
+                );
+            } else {
+                mb.add_grass_tuft(item.pos, item.scale, item.yaw + wind, grass_col);
+            }
+        }
+
+        // 8. Tap-to-move expanding plaza ripples
+        for r in &self.ripples {
+            let p = (r.age / r.max_age).clamp(0.0, 1.0);
+            let rad = 0.24 + p * 0.82;
+            push_fx_quad(
+                fx_verts,
+                fx_idxs,
+                r.pos,
+                Vec3::X,
+                Vec3::Z,
+                rad,
+                rad,
+                [r.color.x, r.color.y, r.color.z, (1.0 - p) * 0.9],
+                1.0,
+            );
+        }
+
+        // 9. Night fireflies (additive) & sunlit motes (alpha)
+        if mood.firefly_opacity > 0.02 {
+            for (x, y, z, ph) in &self.fireflies {
+                let fy = y + (now_sec * 1.3 + ph).sin() * 0.22;
+                let glow = 0.55 + 0.45 * (now_sec * 2.6 + ph).sin();
+                push_fx_quad(
+                    fx_add_verts,
+                    fx_add_idxs,
+                    Vec3::new(*x, fy, *z),
+                    cam_right,
+                    cam_up,
+                    0.18,
+                    0.18,
+                    [mood.firefly_color.x, mood.firefly_color.y, mood.firefly_color.z, mood.firefly_opacity * glow],
+                    0.0,
+                );
+            }
+        }
+        if mood.mote_opacity > 0.02 {
+            for (x, y, z, ph) in &self.motes {
+                let my = y + (now_sec * 0.75 + ph).sin() * 0.16;
+                push_fx_quad(
+                    fx_verts,
+                    fx_idxs,
+                    Vec3::new(*x, my, *z),
+                    cam_right,
+                    cam_up,
+                    0.11,
+                    0.11,
+                    [1.0, 0.97, 0.88, mood.mote_opacity],
+                    0.0,
+                );
+            }
+        }
+    }
+}

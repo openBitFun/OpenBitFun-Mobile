@@ -121,7 +121,7 @@ export function WorldDialogueLayer(p: {
   const seenFreshReplyId = signal<string | null>(null);
 
   const isIOS = platform.os === "ios";
-  const glassPillClass = isIOS ? "" : "bg-card/85 border border-border/70";
+  const glassPillClass = isIOS ? "bg-card/75" : "bg-card/85 border border-border/70";
   const glassPillStyle = isIOS ? { glassEffect: "regular" as const, overflow: "hidden" as const } : undefined;
   const bottomInset = () =>
     !p.sheetOpen && keyboardFrame().height > 0

@@ -16,9 +16,12 @@ aes-gcm = "0.10"
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
+bytemuck = { version = "1", features = ["derive"] }
 futures = "0.3"
+glam = "0.30"
 hkdf = "0.12"
 log = "0.4"
+nsh-gpu = "0.10"
 openbitfun-link = { git = "https://github.com/openBitFun/OpenBitFun", rev = "9b80ef8c7d8d6a2f8cfb6593a0e309fa00f64b5a" }
 openbitfun-obp = { git = "https://github.com/openBitFun/OpenBitFun", rev = "9b80ef8c7d8d6a2f8cfb6593a0e309fa00f64b5a", features = ["client"] }
 obf-agent-core = { git = "https://github.com/OpenBitFun-AI/OpenBitFun-SDK", rev = "1929d6a089a18044793c55a4f224f212c871d3da", features = ["host", "stream-assembly"] }

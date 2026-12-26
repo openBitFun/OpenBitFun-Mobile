@@ -1,0 +1,175 @@
+import { gpuView, lifecycle, signal, View } from "nsh";
+import { Button } from "nsh/base";
+import type { WorldInteractTarget, WorldSnapshot } from "../domain/world.ts";
+import { Copy } from "../ui";
+
+export type NativeIslandAgentMarker = {
+  id: string;
+  name: string;
+  status: string;
+  activity: string;
+  x: number;
+  y: number;
+};
+
+type SeqPoint = { x: number; y: number; seq: number };
+type SeqOrbit = { dx: number; dy: number; seq: number };
+type SeqPet = { seq: number; celebrate: boolean };
+type SeqIntro = { seq: number; immediate: boolean };
+
+const IslandSurface = gpuView<{
+  snapshot: WorldSnapshot;
+  ratio: number;
+  paused: boolean;
+  cameraMode: "follow" | "closeup" | "aerial";
+  pet: SeqPet;
+  intro: SeqIntro;
+  orbit: SeqOrbit;
+  tap: SeqPoint;
+}, {
+  ready: { width: number; height: number };
+  interact: { target: WorldInteractTarget | "agent" | "background"; agentId?: string };
+  bubbleAnchor: { x: number; y: number };
+  agentMarkers: { agents: NativeIslandAgentMarker[] };
+}>("bifang.island", {
+  props: ["snapshot", "ratio", "paused", "cameraMode", "pet", "intro", "orbit", "tap"],
+  events: ["ready", "interact", "bubbleAnchor", "agentMarkers"],
+});
+
+function dotClass(activity: string): string {
+  if (activity === "awaiting_approval" || activity === "failed") return "bg-obf-warning-ink";
+  if (activity === "working" || activity === "delegating") return "bg-obf-brand-dot";
+  if (activity === "celebrating") return "bg-obf-success";
+  return "bg-obf-link";
+}
+
+export function NativeIslandView(p: {
+  snapshot: WorldSnapshot;
+  ratio: number;
+  paused?: boolean;
+  cameraMode: "follow" | "closeup" | "aerial";
+  petSeq: SeqPet;
+  introSeq: SeqIntro;
+  speech: string;
+  showOverlays: boolean;
+  onReady: () => void;
+  onPet: () => void;
+  onAgentInteract: (agentId: string) => void;
+  onInteract: (target: Exclude<WorldInteractTarget, "bifang"> | "background") => void;
+}) {
+  const orbit = signal<SeqOrbit>({ dx: 0, dy: 0, seq: 0 });
+  const tap = signal<SeqPoint>({ x: 0, y: 0, seq: 0 });
+  const anchor = signal({ x: 0.5, y: 0.42 });
+  const agents = signal<NativeIslandAgentMarker[]>([]);
+  let size = { width: 0, height: 0 };
+  let lastPageX = 0;
+  let lastPageY = 0;
+  let dragging = false;
+  let suppressUntil = 0;
+
+  return <View
+    testID="bifang-native-island"
+    class="flex-1"
+    style={{ position: "relative" }}
+    onLayout={e => { size = e.bounds.size; }}>
+    <IslandSurface
+      style={{ flex: 1 }}
+      snapshot={p.snapshot}
+      ratio={p.ratio}
+      paused={lifecycle() !== "active" || !!p.paused}
+      cameraMode={p.cameraMode}
+      pet={p.petSeq}
+      intro={p.introSeq}
+      orbit={orbit()}
+      tap={tap()}
+      onReady={p.onReady}
+      onBubbleAnchor={e => anchor.set({ x: e.x, y: e.y })}
+      onAgentMarkers={e => agents.set(e.agents)}
+      onInteract={e => {
+        if (e.target === "bifang") p.onPet();
+        else if (e.target === "agent") {
+          if (e.agentId) p.onAgentInteract(e.agentId);
+        } else {
+          p.onInteract(e.target);
+        }
+      }}
+      onTouchStart={() => {
+        dragging = false;
+        suppressUntil = 0;
+      }}
+      onMoveShouldSetResponder={(_, g) => Math.hypot(g.dx, g.dy) > 8}
+      onResponderGrant={e => {
+        dragging = true;
+        suppressUntil = Infinity;
+        lastPageX = e.pageX;
+        lastPageY = e.pageY;
+      }}
+      onResponderMove={e => {
+        if (!dragging) return;
+        const dx = (e.pageX - lastPageX) * 0.0082;
+        const dy = (e.pageY - lastPageY) * 0.0062;
+        lastPageX = e.pageX;
+        lastPageY = e.pageY;
+        orbit.set({ dx, dy, seq: orbit().seq + 1 });
+      }}
+      onResponderRelease={() => {
+        dragging = false;
+        suppressUntil = Date.now() + 120;
+      }}
+      onResponderTerminate={() => {
+        dragging = false;
+        suppressUntil = Date.now() + 120;
+      }}
+      onPress={e => {
+        if (e.clickCount && Date.now() < suppressUntil) return;
+        if (!size.width || !size.height) return;
+        tap.set({
+          x: e.position.x / size.width,
+          y: e.position.y / size.height,
+          seq: tap().seq + 1,
+        });
+      }}
+    />
+
+    {p.showOverlays && p.speech && size.width > 0 ? (
+      <View
+        testID="world-pet-speech"
+        style={{
+          position: "absolute",
+          pointerEvents: "none",
+          left: Math.max(20, Math.min(size.width - 230, anchor().x * size.width - 105)),
+          top: Math.max(72, Math.min(size.height * p.ratio - 64, anchor().y * size.height - 46)),
+          width: 210,
+          alignItems: "center",
+        }}>
+        <View
+          class="rounded-2xl bg-card/95 border border-border/50 px-3.5 py-2"
+          style={{ boxShadow: "0 8px 20px rgba(0,0,0,0.14)" }}>
+          <Copy size={12} bold class="text-center">{p.speech}</Copy>
+        </View>
+      </View>
+    ) : null}
+
+    {p.showOverlays && agents().length > 0 && size.width > 0 ? (
+      <View class="absolute inset-0" style={{ pointerEvents: "box-none" }}>
+        {agents()
+          .filter(m => m.y > 0.08 && m.y < p.ratio - 0.06)
+          .map(m => (
+            <Button
+              accessibilityLabel={m.name}
+              onPress={() => p.onAgentInteract(m.id)}
+              class="rounded-full bg-card/90 border border-border/60 px-2.5 py-1 flex-row items-center gap-1.5 active:opacity-75"
+              style={{
+                position: "absolute",
+                left: Math.max(8, Math.min(size.width - 128, m.x * size.width - 52)),
+                top: Math.max(56, m.y * size.height - 28),
+                maxWidth: 120,
+              }}>
+              <View class={`h-1.5 w-1.5 rounded-full ${dotClass(m.activity)}`}/>
+              <Copy size={10} bold lines={1}>{m.name}</Copy>
+            </Button>
+          ))}
+      </View>
+    ) : null}
+  </View>;
+}
