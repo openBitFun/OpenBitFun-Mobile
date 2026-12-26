@@ -803,7 +803,8 @@ export function CommunitySheet(p: {
                 })() : null}
 
                 {replyTarget() && !activeThreadRootId() ? (
-                  <View class="mb-2 rounded-2xl bg-secondary/80 border-l-2 border-obf-link px-3 py-1.5 flex-row items-center justify-between gap-2">
+                  <View class="mb-2 flex-row items-stretch rounded-2xl bg-secondary/80 px-2.5 py-1.5 gap-2">
+                    <View class="w-[3px] rounded-full bg-obf-link/80"/>
                     <View class="flex-1 min-w-0">
                       <Copy size={11} bold class="text-obf-link" lines={1}>
                         {`回复 @${replyTarget()!.senderName}`}
@@ -815,7 +816,7 @@ export function CommunitySheet(p: {
                     <Button
                       accessibilityLabel="取消回复"
                       onPress={() => { hapticSelection(); replyTarget.set(null); }}
-                      class="h-6 w-6 rounded-full bg-card items-center justify-center active:opacity-60">
+                      class="h-6 w-6 self-center rounded-full bg-card items-center justify-center active:opacity-60">
                       <ControlIcon name="close" size={12} tone="muted"/>
                     </Button>
                   </View>
@@ -876,7 +877,9 @@ export function CommunitySheet(p: {
                 })() : null}
 
                 <View
-                  class={`rounded-[24px] px-1.5 py-1 flex-row items-end gap-1 ${
+                  class={`rounded-[24px] px-1.5 py-1 flex-row gap-1 ${
+                    chatInputHeight() > 40 ? "items-end" : "items-center"
+                  } ${
                     isIOS ? "bg-card/80 border border-border/50" : "bg-card border border-border"
                   }`}
                   style={{ overflow: "hidden", glassEffect: isIOS ? "regular" : undefined }}>
@@ -885,7 +888,9 @@ export function CommunitySheet(p: {
                     accessibilityLabel="添加图片"
                     disabled={communityUploadingFile()}
                     onPress={() => void handlePickImage()}
-                    class="h-9 w-8 mb-0.5 rounded-full items-center justify-center active:opacity-60">
+                    class={`h-8 w-8 rounded-full items-center justify-center active:opacity-60 ${
+                      chatInputHeight() > 40 ? "mb-1" : ""
+                    }`}>
                     <ControlIcon name="image" size={17} tone="muted"/>
                   </Button>
                   {!chatSpaceInfo().isDm ? (
@@ -896,7 +901,9 @@ export function CommunitySheet(p: {
                         hapticSelection();
                         mentionPickerOpen.set(!mentionPickerOpen());
                       }}
-                      class={`h-9 w-8 mb-0.5 rounded-full items-center justify-center active:opacity-60 ${
+                      class={`h-8 w-8 rounded-full items-center justify-center active:opacity-60 ${
+                        chatInputHeight() > 40 ? "mb-1" : ""
+                      } ${
                         mentionPickerOpen() ? "bg-accent" : ""
                       }`}>
                       <Copy size={15} bold muted={!mentionPickerOpen()} class={mentionPickerOpen() ? "text-obf-link" : ""}>@</Copy>
@@ -928,14 +935,16 @@ export function CommunitySheet(p: {
                       chatInputHeight.set(Math.min(108, Math.max(38, size.height)));
                     }}
                     class="flex-1 min-w-0 px-2 text-foreground"
-                    style={{ fontSize: 15, lineHeight: 20, height: chatInputHeight(), paddingTop: 8 }}
+                    style={{ fontSize: 15, lineHeight: 20, height: chatInputHeight(), paddingTop: 9 }}
                   />
                   <Button
                     testID="community-chat-send"
                     accessibilityLabel="发送消息"
                     disabled={communitySending() || communityUploadingFile() || chatComposing() || (!chatDraft().trim() && !stagedImage())}
                     onPress={() => void handleSendChat()}
-                    class="h-9 w-9 mb-0.5 rounded-full bg-primary items-center justify-center active:opacity-80 disabled:opacity-35">
+                    class={`h-9 w-9 rounded-full bg-primary items-center justify-center active:opacity-80 disabled:opacity-35 ${
+                      chatInputHeight() > 40 ? "mb-0.5" : ""
+                    }`}>
                     <ControlIcon name="send" size={17} inverted/>
                   </Button>
                 </View>

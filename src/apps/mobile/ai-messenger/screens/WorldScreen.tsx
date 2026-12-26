@@ -690,38 +690,50 @@ export function WorldScreen() {
     />
 
     {traveling() ? <View testID="world-passage" class="absolute inset-0"/> : null}
-    {/* Native iOS 26 Liquid Glass floating top chrome */}
+    {/* Native iOS 26 Liquid Glass floating top chrome (single row, hides under sheets) */}
     <View
       class="absolute left-0 right-0"
       style={{
         top: Math.max(12, safeArea().top + 8),
         paddingLeft: Math.max(16, safeArea().left + 8),
         paddingRight: Math.max(16, safeArea().right + 8),
-        pointerEvents: introChromeReady() ? "box-none" : "none",
-        opacity: introChromeReady() ? 1 : 0,
+        pointerEvents: introChromeReady() && !communityOpen() && !hubOpen() && !activeSheet() ? "box-none" : "none",
+        opacity: introChromeReady() && !communityOpen() && !hubOpen() && !activeSheet() ? 1 : 0,
         transform: introChromeReady() || reduceMotion() ? "translateY(0px)" : "translateY(-14px)",
         transitionProperty: reduceMotion() ? "none" : "opacity, transform",
         transitionTimingFunction: "spring(260, 26)",
       }}>
       <View class="flex-row items-center justify-between gap-2" style={{ pointerEvents: "box-none" }}>
-        <View
-          testID="world-room-indicator"
-          class={`h-10 rounded-full p-1 flex-row items-center ${glassFallbackClass}`}
+        <Button
+          testID="world-community-pill"
+          accessibilityLabel="OpenBitFun 社区"
+          onPress={() => {
+            hapticSelection();
+            if (communityStatus().connected && communitySnapshot()) {
+              openCommunity(pendingAdminProposalCount() > 0 ? "issues" : "lobby");
+            } else {
+              openCommunity("lobby");
+            }
+          }}
+          class={`h-10 rounded-full px-3.5 flex-row items-center gap-2 active:opacity-70 ${glassFallbackClass}`}
           style={glassStyle}>
-          {ROOMS.map(room => {
-            const selected = () => activeRoom() === room.key;
-            return <Button
-              testID={"world-waypoint-" + room.key}
-              accessibilityLabel={"前往" + room.label}
-              onPress={() => travel(room.key)}
-              class={`h-8 rounded-full px-3 flex-row items-center justify-center gap-1 active:opacity-65 ${selected() ? "bg-card/90" : ""}`}>
-              <Copy size={13} bold={selected()} muted={!selected()} lines={1}>{room.label}</Copy>
-              {room.key === "cabin" && selected() && moodDotClass() ? (
-                <View class={`h-1.5 w-1.5 rounded-full ${moodDotClass()}`}/>
-              ) : null}
-            </Button>;
-          })}
-        </View>
+          <View class={`h-2 w-2 rounded-full ${
+            communityStatus().connected && communitySnapshot()
+              ? (hasCommunityApproval() || pendingAdminProposalCount() > 0 ? "bg-obf-warning-ink" : "bg-obf-success")
+              : (moodDotClass() || "bg-obf-link")
+          }`}/>
+          <Copy size={13} bold lines={1}>
+            {communityStatus().connected && communitySnapshot()
+              ? (hasCommunityApproval()
+                  ? "社区助理待授权"
+                  : pendingAdminProposalCount() > 0
+                    ? `社区 · ${pendingAdminProposalCount()} 待确认`
+                    : communityUnread() > 0
+                      ? `社区 · ${communityOnlineCount()} 在线 · ${communityUnread()}`
+                      : `社区 · ${communityOnlineCount()} 在线`)
+              : "社区"}
+          </Copy>
+        </Button>
 
         <View
           class={`h-10 rounded-full px-1 flex-row items-center gap-0.5 ${glassFallbackClass}`}
@@ -767,39 +779,6 @@ export function WorldScreen() {
           </Button>
         </View>
       </View>
-
-      {communityStatus().connected && communitySnapshot() && !closeUp() && !hubOpen() && !activeSheet() && !communityOpen() && worldDialogueMode() !== "veil" && !keyboardFrame().height ? (
-        <View class="mt-2 items-start" style={{ pointerEvents: "box-none" }}>
-          <Button
-            testID="world-community-pill"
-            accessibilityLabel="OpenBitFun 社区状态"
-            onPress={() => {
-              hapticSelection();
-              openCommunity(
-                pendingAdminProposalCount() > 0
-                  ? "issues"
-                  : communityUnread() > 0
-                    ? "lobby"
-                    : "members",
-              );
-            }}
-            class={`h-8 rounded-full px-3 flex-row items-center gap-1.5 active:opacity-70 ${glassFallbackClass}`}
-            style={glassStyle}>
-            <View class={`h-2 w-2 rounded-full ${
-              hasCommunityApproval() || pendingAdminProposalCount() > 0 ? "bg-obf-warning-ink" : "bg-obf-success"
-            }`}/>
-            <Copy size={11} bold lines={1}>
-              {hasCommunityApproval()
-                ? "社区助理待授权"
-                : pendingAdminProposalCount() > 0
-                  ? `社区 · ${pendingAdminProposalCount()} 项提案待确认`
-                  : communityUnread() > 0
-                    ? `社区 · ${communityOnlineCount()} 在线 · ${communityUnread()} 新消息`
-                    : `社区 · ${communityOnlineCount()} 在线`}
-            </Copy>
-          </Button>
-        </View>
-      ) : null}
     </View>
 
     {/* World-native spatial-first dock & on-demand log veil (hidden in mobile landscape) */}

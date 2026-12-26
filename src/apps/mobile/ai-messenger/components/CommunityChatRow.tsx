@@ -207,20 +207,20 @@ export function CommunityChatRow(p: {
       role="button"
       focusable
       onPress={p.onToggleSelect}
-      class={`${bubbleRadius} px-3.5 py-2.5 gap-1.5 active:opacity-85 ${
+      class={`max-w-[84%] ${bubbleRadius} px-3.5 py-2.5 gap-2 active:opacity-85 ${
         p.mine
           ? "bg-accent border border-primary/15"
           : isAgent
             ? "bg-secondary border border-primary/25"
             : "bg-card border border-border/50"
       }`}
-      style={{
-        maxWidth: p.mine ? "82%" : "88%",
-        ...(p.mine ? {} : { boxShadow: "0 1px 2px rgba(0,0,0,0.05)" }),
-      }}>
+      style={p.mine ? undefined : { boxShadow: "0 1px 2px rgba(0,0,0,0.05)" }}>
       {parsed.quote ? (
-        <View class="border-l-2 border-obf-link/60 bg-background/60 rounded-lg px-2.5 py-1">
-          <Copy size={11} muted lines={2}>{parsed.quote}</Copy>
+        <View class="flex-row items-stretch rounded-xl bg-secondary/70 px-2 py-1.5 gap-2">
+          <View class="w-[3px] rounded-full bg-obf-link/80"/>
+          <View class="flex-1 min-w-0">
+            <Copy size={12} muted lines={2}>{parsed.quote}</Copy>
+          </View>
         </View>
       ) : null}
 
@@ -277,22 +277,19 @@ export function CommunityChatRow(p: {
           ))}
         </View>
       ) : null}
-
-      <View class="flex-row items-center justify-end gap-2">
-        {p.linkedIssueId ? (
-          <View class="rounded-md bg-background/80 px-1.5 py-0.5">
-            <Copy size={9} class="text-obf-link">已转议题</Copy>
-          </View>
-        ) : null}
-        {isOptimistic || p.row.groupEnd ? (
-          <Copy size={10} muted>{isOptimistic ? "发送中…" : shortClock(m.time)}</Copy>
-        ) : null}
-      </View>
     </View>
   );
 
+  const isAdminRole = !isAgent && p.senderRole === "admin";
+  const peerHeaderClock = !p.mine && p.row.groupStart && !p.isDm ? shortClock(m.time) : "";
+  const showPeerOutsideFooter =
+    !p.mine &&
+    (!!p.linkedIssueId ||
+      (p.isDm && p.row.groupEnd) ||
+      (!p.row.groupStart && p.row.groupEnd));
+
   const avatarNode = p.avatarUri ? (
-    <View class="h-8 w-8 rounded-full overflow-hidden border border-border/40">
+    <View class="h-8 w-8 rounded-full overflow-hidden border border-border/50 bg-card">
       <Image src={p.avatarUri} style={{ width: 32, height: 32, objectFit: "cover" }}/>
     </View>
   ) : (
@@ -317,6 +314,16 @@ export function CommunityChatRow(p: {
         <View class="items-end">
           {backlinkChip}
           {bubbleBody}
+          {isOptimistic || p.row.groupEnd || p.linkedIssueId ? (
+            <View class="mt-0.5 pr-1 flex-row items-center gap-1.5">
+              {p.linkedIssueId ? (
+                <View class="rounded-md bg-background/80 px-1.5 py-0.5">
+                  <Copy size={9} class="text-obf-link">已转议题</Copy>
+                </View>
+              ) : null}
+              <Copy size={10} muted>{isOptimistic ? "发送中…" : shortClock(m.time)}</Copy>
+            </View>
+          ) : null}
           {reactionPills}
           {threadSummary}
           {actionBar}
@@ -342,11 +349,19 @@ export function CommunityChatRow(p: {
                 <View class="flex-row items-center gap-1.5 mb-1 pl-0.5">
                   <Copy size={11} bold muted lines={1}>{p.senderName}</Copy>
                   {showRole ? (
-                    <View class={`rounded-md px-1.5 py-0.5 ${isAgent ? "bg-accent/70" : "bg-background/80"}`}>
-                      <Copy size={9} class={isAgent ? "text-obf-link" : ""} muted={!isAgent}>
+                    <View class={`rounded-md px-1.5 py-0.5 ${
+                      isAgent ? "bg-accent/70" : isAdminRole ? "bg-accent/75" : "bg-background/85"
+                    }`}>
+                      <Copy
+                        size={9}
+                        class={isAgent ? "text-obf-link" : isAdminRole ? "text-accent-foreground" : ""}
+                        muted={!isAgent && !isAdminRole}>
                         {isAgent ? "助理" : roleLabel(p.senderRole ?? "")}
                       </Copy>
                     </View>
+                  ) : null}
+                  {peerHeaderClock ? (
+                    <Copy size={10} muted>{peerHeaderClock}</Copy>
                   ) : null}
                 </View>
               ) : null}
@@ -355,6 +370,20 @@ export function CommunityChatRow(p: {
             </View>
           </View>
           <View class="pl-10 items-start">
+            {showPeerOutsideFooter ? (
+              <View class="mt-0.5 pl-0.5 flex-row items-center gap-1.5">
+                {p.linkedIssueId ? (
+                  <View class="rounded-md bg-background/80 px-1.5 py-0.5">
+                    <Copy size={9} class="text-obf-link">已转议题</Copy>
+                  </View>
+                ) : null}
+                {p.isDm && p.row.groupEnd ? (
+                  <Copy size={10} muted>{shortClock(m.time)}</Copy>
+                ) : !p.row.groupStart && p.row.groupEnd ? (
+                  <Copy size={10} muted>{shortClock(m.time)}</Copy>
+                ) : null}
+              </View>
+            ) : null}
             {reactionPills}
             {threadSummary}
             {p.selected ? actionBar : null}
