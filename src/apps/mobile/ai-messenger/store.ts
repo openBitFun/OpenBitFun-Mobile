@@ -1,3 +1,36 @@
+import {
+  DEFAULT_COMMUNITY_URL,
+  mergeCommunityChatMessages,
+  mergeCommunityIntoWorldSnapshot,
+  type CommunityChatMessage,
+  type CommunityImIndexItem,
+  type CommunitySnapshot,
+  type CommunityStatus,
+  type CommunityUser,
+} from "./domain/communityWorld.ts";
+import {
+  cancelCommunityLogin,
+  createCommunityIssue,
+  decideCommunityProposal,
+  defaultCommunityStatus,
+  fetchCommunityAvatar,
+  fetchCommunityChatFilePreview,
+  fetchCommunityImIndex,
+  fetchCommunityMessages,
+  fetchCommunitySnapshot,
+  inviteCommunityLobbyAssistant,
+  loadCommunityStatus,
+  logoutCommunity,
+  markCommunitySpaceRead,
+  pollCommunityLogin,
+  revokeCommunityMessage,
+  sendCommunityMessage,
+  signInCommunityLocalPersona,
+  startCommunityLogin,
+  toggleCommunityIssueVote,
+  uploadCommunityChatFile,
+  type CommunityPersona,
+} from "./runtime/communityBridge";
 import { hostSession } from "./runtime/host";
 import { needsDecision } from "./domain/recovery";
 import { computed, platform, signal, Storage } from "nsh";
@@ -421,6 +454,7 @@ async function initNativeRuntime() {
         void refreshAccountDevices().catch(() => {});
       }
     }
+    void restoreCommunity();
     void refreshMiniApps();
   } catch {
     // Keep local mode functional if native runtime is unavailable (e.g. Web).
@@ -1660,8 +1694,535 @@ export function worldDeviceDirectory() {
   return auth.signedIn && auth.userId && !auth.requiresDeviceAuthorization ? deviceListStatus() : "failed";
 }
 
+export const communityStatus = signal<CommunityStatus>(defaultCommunityStatus);
+export const communitySnapshot = signal<CommunitySnapshot | null>(null);
+export const communityBusy = signal(false);
+export const communityError = signal<string | null>(null);
+export const communityLocalPersonas = signal<{ baseUrl: string; personas: CommunityPersona[] } | null>(null);
+export const communityImIndex = signal<CommunityImIndexItem[]>([]);
+export const communityMessagesBySpace = signal<Record<string, CommunityChatMessage[]>>({});
+export const communityNewestSeqBySpace = signal<Record<string, number>>({});
+export const communityChatLoading = signal(false);
+export const communitySending = signal(false);
+export const communityVotingIssueId = signal<string | null>(null);
+export const communityCreatingIssue = signal(false);
+export const communityDecidingProposalId = signal<string | null>(null);
+export const communityRevokeOffsetMs = signal<number>(120_000);
+export const communityAvatarMap = signal<Record<string, string>>({});
+export const communityFilePreviewMap = signal<Record<string, string>>({});
+export const communityThreadBroadcastByRoot = signal<Record<string, boolean>>({});
+export const communityUploadingFile = signal(false);
+
+const inFlightAvatars = new Set<string>();
+const inFlightFilePreviews = new Set<string>();
+
+function clearCommunityStateData(): void {
+  communitySnapshot.set(null);
+  communityImIndex.set([]);
+  communityMessagesBySpace.set({});
+  communityNewestSeqBySpace.set({});
+  communityRevokeOffsetMs.set(120_000);
+  communityAvatarMap.set({});
+  communityFilePreviewMap.set({});
+  communityThreadBroadcastByRoot.set({});
+  inFlightAvatars.clear();
+  inFlightFilePreviews.clear();
+}
+
+export function setCommunityThreadBroadcast(rootId: string, value: boolean): void {
+  communityThreadBroadcastByRoot.set({
+    ...communityThreadBroadcastByRoot(),
+    [rootId]: value,
+  });
+}
+
+export function ensureCommunityAvatars(users: readonly CommunityUser[]): void {
+  if (platform.os === "web" || !communityStatus().connected) return;
+  const cached = communityAvatarMap();
+  const versions: string[] = [];
+  for (const u of users) {
+    const v = u.avatarVersion?.trim();
+    if (!v || cached[v] || inFlightAvatars.has(v)) continue;
+    inFlightAvatars.add(v);
+    versions.push(v);
+  }
+  if (versions.length === 0) return;
+  void (async () => {
+    const updates: Record<string, string> = {};
+    for (const v of versions) {
+      try {
+        const uri = await fetchCommunityAvatar(v);
+        if (uri) updates[v] = uri;
+      } catch {
+        // Leave monogram fallback on transient failure
+      } finally {
+        inFlightAvatars.delete(v);
+      }
+    }
+    if (Object.keys(updates).length > 0 && communityStatus().connected) {
+      communityAvatarMap.set({ ...communityAvatarMap(), ...updates });
+    }
+  })();
+}
+
+export function ensureCommunityFilePreview(fileId: string, name: string): void {
+  if (platform.os === "web" || !communityStatus().connected) return;
+  if (!fileId || !name) return;
+  if (communityFilePreviewMap()[fileId] || inFlightFilePreviews.has(fileId)) return;
+  inFlightFilePreviews.add(fileId);
+  void (async () => {
+    try {
+      const uri = await fetchCommunityChatFilePreview(fileId, name);
+      if (uri && communityStatus().connected) {
+        communityFilePreviewMap.set({ ...communityFilePreviewMap(), [fileId]: uri });
+      }
+    } catch {
+      // Leave graceful fallback link card on error
+    } finally {
+      inFlightFilePreviews.delete(fileId);
+    }
+  })();
+}
+
+const inFlightChatSpaces = new Set<string>();
+
+function sameChatList(a: readonly CommunityChatMessage[], b: readonly CommunityChatMessage[]): boolean {
+  if (a.length !== b.length) return false;
+  if (a.length === 0) return true;
+  const aLast = a[a.length - 1]!;
+  const bLast = b[b.length - 1]!;
+  return a[0]!.id === b[0]!.id && aLast.id === bLast.id && aLast.seq === bLast.seq;
+}
+
+function sameImIndex(a: readonly CommunityImIndexItem[], b: readonly CommunityImIndexItem[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x.space !== y.space || x.newest !== y.newest || x.read !== y.read) return false;
+  }
+  return true;
+}
+
+export async function refreshCommunityChat(
+  space = "lobby",
+  options: boolean | { markAsRead?: boolean; silent?: boolean; forceFull?: boolean } = false,
+): Promise<void> {
+  if (platform.os === "web" || !communityStatus().connected) return;
+  if (inFlightChatSpaces.has(space)) return;
+  const opts = typeof options === "boolean" ? { markAsRead: options, silent: false, forceFull: false } : options;
+  const markAsRead = !!opts.markAsRead;
+  const prevList = communityMessagesBySpace()[space] ?? [];
+  const prevSeq = communityNewestSeqBySpace()[space] ?? 0;
+  const shouldSpin = !opts.silent && prevList.length === 0;
+  inFlightChatSpaces.add(space);
+  if (shouldSpin) communityChatLoading.set(true);
+  try {
+    const after = !opts.forceFull && prevList.length > 0 && prevSeq > 0 ? prevSeq : undefined;
+    let [res, items] = await Promise.all([
+      fetchCommunityMessages(space, undefined, after),
+      fetchCommunityImIndex(),
+    ]);
+    if (typeof res.revokeBefore === "number" && Number.isFinite(res.revokeBefore)) {
+      communityRevokeOffsetMs.set(Math.max(0, Date.now() - res.revokeBefore));
+    }
+    if (after !== undefined && res.newest < prevSeq) {
+      res = await fetchCommunityMessages(space, undefined, undefined);
+      const replaced = mergeCommunityChatMessages([], res.messages);
+      if (!sameChatList(prevList, replaced)) {
+        communityMessagesBySpace.set({
+          ...communityMessagesBySpace(),
+          [space]: replaced,
+        });
+      }
+    } else if (after !== undefined) {
+      if (res.messages.length > 0) {
+        const merged = mergeCommunityChatMessages(prevList, res.messages);
+        if (!sameChatList(prevList, merged)) {
+          communityMessagesBySpace.set({
+            ...communityMessagesBySpace(),
+            [space]: merged,
+          });
+        }
+      }
+    } else {
+      const full = mergeCommunityChatMessages([], res.messages);
+      if (!sameChatList(prevList, full)) {
+        communityMessagesBySpace.set({
+          ...communityMessagesBySpace(),
+          [space]: full,
+        });
+      }
+    }
+    if (res.newest !== prevSeq) {
+      communityNewestSeqBySpace.set({
+        ...communityNewestSeqBySpace(),
+        [space]: res.newest,
+      });
+    }
+    let nextItems = items;
+    if (markAsRead && res.newest > 0) {
+      const existing = nextItems.find(it => it.space === space);
+      if (!existing || existing.read < res.newest) {
+        const ok = await markCommunitySpaceRead(space, res.newest);
+        if (ok) {
+          nextItems = existing
+            ? nextItems.map(it => (it.space === space ? { ...it, newest: Math.max(it.newest, res.newest), read: res.newest } : it))
+            : [...nextItems, { space, newest: res.newest, read: res.newest, time: Date.now() }];
+        }
+      }
+    }
+    if (!sameImIndex(communityImIndex(), nextItems)) {
+      communityImIndex.set(nextItems);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes("unauthorized")) {
+      clearCommunityStateData();
+      communityStatus.set({
+        ...communityStatus(),
+        connected: false,
+        currentUserId: null,
+        currentUserName: null,
+        developer: false,
+        pendingAuth: false,
+      });
+    }
+  } finally {
+    inFlightChatSpaces.delete(space);
+    if (shouldSpin) communityChatLoading.set(false);
+  }
+}
+
+export async function sendCommunityChat(
+  space: string,
+  text: string,
+  options?: { ex?: string },
+): Promise<boolean> {
+  const trimmed = text.trim();
+  if (!trimmed || communitySending()) return false;
+  const ex = options?.ex?.trim() || undefined;
+  const isReaction = !!ex?.startsWith("obf:1:emoji:");
+  communitySending.set(true);
+  communityError.set(null);
+  try {
+    const sent = await sendCommunityMessage(space, trimmed, ex);
+    const prev = communityMessagesBySpace()[space] ?? [];
+    const curSeq = communityNewestSeqBySpace()[space] ?? 0;
+    const myUserId = communityStatus().currentUserId ?? "";
+    const optimistic: CommunityChatMessage = {
+      id: `optimistic:${sent.clientMsgId}`,
+      space,
+      seq: curSeq + 0.5,
+      senderId: myUserId,
+      time: new Date(sent.time).toISOString(),
+      text: sent.text,
+      ex: sent.ex ?? ex ?? null,
+    };
+    communityMessagesBySpace.set({
+      ...communityMessagesBySpace(),
+      [space]: mergeCommunityChatMessages(prev, [optimistic]),
+    });
+    await refreshCommunityChat(space, { markAsRead: true, silent: true });
+
+    const shouldInviteLobby =
+      space === "lobby" &&
+      !isReaction &&
+      (/@[^\n]+的助[手理]/.test(trimmed) ||
+        /^obf:1:(?:both|thread):[a-f0-9]{32}$/.test(ex ?? ""));
+
+    const reconcile = async () => {
+      if (!communityStatus().connected) return;
+      await refreshCommunityChat(space, { markAsRead: true, silent: true });
+      if (shouldInviteLobby) {
+        const list = communityMessagesBySpace()["lobby"] ?? [];
+        const matched = [...list].reverse().find(
+          m => m.id.startsWith("im-") && m.senderId === myUserId && m.text.trim() === trimmed,
+        );
+        if (matched) {
+          await inviteCommunityLobbyAssistant(matched.id).catch(() => {});
+          void refreshCommunitySnapshot();
+        }
+      }
+    };
+    setTimeout(() => { void reconcile(); }, 700);
+    return true;
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    communitySending.set(false);
+  }
+}
+
+export async function toggleCommunityReaction(
+  space: string,
+  targetMessageId: string,
+  symbol: string,
+  existingMyReactionId?: string | null,
+): Promise<boolean> {
+  if (existingMyReactionId) {
+    return await revokeCommunityChatMessage(space, existingMyReactionId);
+  }
+  return await sendCommunityChat(space, symbol, { ex: `obf:1:emoji:${targetMessageId}` });
+}
+
+export async function sendCommunityChatImage(
+  space: string,
+  params: { name: string; mimeType: string; dataBase64: string; caption?: string; ex?: string },
+): Promise<boolean> {
+  if (communityUploadingFile() || communitySending()) return false;
+  communityUploadingFile.set(true);
+  communityError.set(null);
+  try {
+    const uploaded = await uploadCommunityChatFile(space, params.name, params.dataBase64);
+    const localUri = `data:${params.mimeType};base64,${params.dataBase64}`;
+    communityFilePreviewMap.set({
+      ...communityFilePreviewMap(),
+      [uploaded.id]: localUri,
+    });
+    const cap = params.caption?.trim() ?? "";
+    const outgoing = cap ? `${cap}\n${uploaded.url}` : uploaded.url;
+    return await sendCommunityChat(space, outgoing, { ex: params.ex });
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    communityUploadingFile.set(false);
+  }
+}
+
+export async function revokeCommunityChatMessage(space: string, messageId: string): Promise<boolean> {
+  communityError.set(null);
+  try {
+    await revokeCommunityMessage(space, messageId);
+    const prev = communityMessagesBySpace()[space] ?? [];
+    communityMessagesBySpace.set({
+      ...communityMessagesBySpace(),
+      [space]: prev.filter(m => m.id !== messageId),
+    });
+    await refreshCommunityChat(space, false);
+    return true;
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  }
+}
+
+export async function voteCommunityIssue(issueId: string): Promise<boolean> {
+  const snap = communitySnapshot();
+  if (!snap || communityVotingIssueId() === issueId) return false;
+  communityVotingIssueId.set(issueId);
+  communityError.set(null);
+  const prevIssues = snap.issues;
+  communitySnapshot.set({
+    ...snap,
+    issues: snap.issues.map(iss =>
+      iss.id === issueId
+        ? { ...iss, myVoted: !iss.myVoted, votes: Math.max(0, iss.votes + (iss.myVoted ? -1 : 1)) }
+        : iss,
+    ),
+  });
+  try {
+    await toggleCommunityIssueVote(issueId);
+    await refreshCommunitySnapshot();
+    return true;
+  } catch (err) {
+    const cur = communitySnapshot();
+    if (cur) communitySnapshot.set({ ...cur, issues: prevIssues });
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    communityVotingIssueId.set(null);
+  }
+}
+
+export async function submitCommunityIssue(params: {
+  title: string;
+  text: string;
+  category?: string;
+  milestoneId?: string;
+  sourceMessageId?: string;
+}): Promise<string | null> {
+  if (communityCreatingIssue()) return null;
+  communityCreatingIssue.set(true);
+  communityError.set(null);
+  try {
+    const res = await createCommunityIssue(params);
+    await refreshCommunitySnapshot();
+    return res.id ?? "created";
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    communityCreatingIssue.set(false);
+  }
+}
+
+export async function decideCommunityIssueProposal(
+  issueId: string,
+  proposalId: string,
+  approve: boolean,
+): Promise<boolean> {
+  if (communityDecidingProposalId() === proposalId) return false;
+  communityDecidingProposalId.set(proposalId);
+  communityError.set(null);
+  try {
+    await decideCommunityProposal(issueId, proposalId, approve);
+    await refreshCommunitySnapshot();
+    return true;
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    communityDecidingProposalId.set(null);
+  }
+}
+
+export async function restoreCommunity(): Promise<void> {
+  if (platform.os === "web") return;
+  try {
+    const status = await loadCommunityStatus();
+    communityStatus.set(status);
+    if (status.connected) {
+      await refreshCommunitySnapshot();
+    }
+  } catch {
+    // Non-blocking startup restore
+  }
+}
+
+export async function refreshCommunitySnapshot(): Promise<CommunitySnapshot | null> {
+  if (platform.os === "web") return null;
+  try {
+    const snap = await fetchCommunitySnapshot();
+    communitySnapshot.set(snap);
+    communityError.set(null);
+    communityStatus.set({
+      connected: true,
+      baseUrl: snap.baseUrl,
+      currentUserId: snap.currentUserId,
+      currentUserName: snap.currentUserName,
+      developer: snap.developer,
+      pendingAuth: false,
+    });
+    void refreshCommunityChat("lobby", { markAsRead: false, silent: true });
+    ensureCommunityAvatars(snap.users);
+    return snap;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes("unauthorized")) {
+      clearCommunityStateData();
+      communityStatus.set({
+        ...communityStatus(),
+        connected: false,
+        currentUserId: null,
+        currentUserName: null,
+        developer: false,
+        pendingAuth: false,
+      });
+    }
+    communityError.set(msg.replace(/^unauthorized:\s*/, ""));
+    return null;
+  }
+}
+
+export async function startCommunitySignIn(baseUrl?: string) {
+  communityBusy.set(true);
+  communityError.set(null);
+  communityLocalPersonas.set(null);
+  try {
+    const target = baseUrl?.trim() || DEFAULT_COMMUNITY_URL;
+    const res = await startCommunityLogin(target);
+    if (res.mode === "local") {
+      communityLocalPersonas.set({ baseUrl: res.baseUrl, personas: res.personas });
+      return res;
+    }
+    communityStatus.set({
+      ...communityStatus(),
+      baseUrl: res.baseUrl,
+      pendingAuth: true,
+    });
+    return res;
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    communityBusy.set(false);
+  }
+}
+
+export async function pollCommunitySignIn() {
+  try {
+    const res = await pollCommunityLogin();
+    if (res.status === "authenticated") {
+      communityStatus.set({
+        ...communityStatus(),
+        connected: true,
+        baseUrl: res.baseUrl ?? communityStatus().baseUrl,
+        pendingAuth: false,
+      });
+      await refreshCommunitySnapshot();
+    } else if (res.status === "denied" || res.status === "expired") {
+      communityStatus.set({ ...communityStatus(), pendingAuth: false });
+      communityError.set(res.message ?? "社区授权未完成，请重试");
+    }
+    return res;
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return { status: "pending" as const };
+  }
+}
+
+export async function signInCommunityLocal(baseUrl: string, personaId: string): Promise<boolean> {
+  communityBusy.set(true);
+  communityError.set(null);
+  try {
+    const res = await signInCommunityLocalPersona(baseUrl, personaId);
+    if (res.status === "authenticated") {
+      communityLocalPersonas.set(null);
+      communityStatus.set({
+        ...communityStatus(),
+        connected: true,
+        baseUrl: res.baseUrl ?? baseUrl,
+        pendingAuth: false,
+      });
+      await refreshCommunitySnapshot();
+      return true;
+    }
+    return false;
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    communityBusy.set(false);
+  }
+}
+
+export async function cancelCommunitySignIn(): Promise<void> {
+  await cancelCommunityLogin();
+  communityLocalPersonas.set(null);
+  communityStatus.set({ ...communityStatus(), pendingAuth: false });
+}
+
+export async function signOutCommunity(): Promise<void> {
+  communityBusy.set(true);
+  try {
+    await logoutCommunity();
+    clearCommunityStateData();
+    communityLocalPersonas.set(null);
+    communityError.set(null);
+    communityStatus.set({
+      ...defaultCommunityStatus,
+      baseUrl: communityStatus().baseUrl,
+    });
+  } finally {
+    communityBusy.set(false);
+  }
+}
+
 export function currentWorldSnapshot(now = Date.now(), cartridge?: WorldSnapshot["workstation"]["cartridge"]): WorldSnapshot {
-  return projectWorldSnapshot({
+  const base = projectWorldSnapshot({
     directory: worldDeviceDirectory(),
     cartridge,
     state: appState(),
@@ -1671,4 +2232,5 @@ export function currentWorldSnapshot(now = Date.now(), cartridge?: WorldSnapshot
     world: worldState(),
     now,
   });
+  return mergeCommunityIntoWorldSnapshot(base, communitySnapshot(), now);
 }

@@ -17,12 +17,19 @@ import { Button } from "nsh/base";
 import { cartridgeArt } from "../world/cartridges";
 import { CabinPins } from "../components/CabinPins";
 import { BifangAvatar } from "../components/BifangCompanion";
+import { CommunityNpcCard } from "../components/CommunityNpcCard";
+import { CommunitySheet, type CommunityTabKey } from "../components/CommunitySheet";
 import { NativeIslandView } from "../components/NativeIslandView";
 import { WorldDialogueLayer } from "../components/WorldDialogueLayer";
 import { WorldHubSheet } from "../components/WorldHubSheet";
 import { WorldInteractSheet } from "../components/WorldInteractSheets";
 import { WorldSplashOverlay } from "../components/WorldSplashOverlay";
 import { pendingApprovals } from "../domain/attention";
+import {
+  pendingCommunityProposals,
+  recentPeerLobbyQuotes,
+  totalCommunityUnread,
+} from "../domain/communityWorld.ts";
 import {
   boardNotes,
   type CabinMarkers,
@@ -41,10 +48,16 @@ import {
   cabinCue,
   changeActiveRoom,
   chatReady,
+  communityImIndex,
+  communityMessagesBySpace,
+  communitySnapshot,
+  communityStatus,
   currentWorldSnapshot,
   deviceListStatus,
   hapticSelection,
   petBifangInWorld,
+  refreshCommunityChat,
+  refreshCommunitySnapshot,
   setWorldDialogueMode,
   syncWorldRemoteSessions,
   worldDialogueMode,
@@ -77,6 +90,11 @@ export function WorldScreen() {
   const webError = signal<string | null>(null);
   const activeSheet = signal<Exclude<WorldInteractTarget, "bifang"> | null>(null);
   const hubOpen = signal(false);
+  const communityOpen = signal(false);
+  const communityTab = signal<CommunityTabKey>("members");
+  const communityChatSpace = signal<string>("lobby");
+  const selectedCommunityNpc = signal<string | null>(null);
+  const focusAgentSeq = signal({ id: "", seq: 0 });
   const attentionClock = signal(Date.now());
   let petIdx = 0;
   const markers = signal<{ positions: CabinMarkers; aspect?: number } | null>(null);
@@ -184,6 +202,20 @@ export function WorldScreen() {
     return () => clearInterval(timer);
   });
 
+  let lastCommunityFgRefresh = 0;
+  effect(() => {
+    if (lifecycle() !== "active" || !communityStatus().connected) return;
+    if (Date.now() - lastCommunityFgRefresh > 4000) {
+      lastCommunityFgRefresh = Date.now();
+      void refreshCommunitySnapshot();
+    }
+    const timer = setInterval(() => {
+      lastCommunityFgRefresh = Date.now();
+      void refreshCommunitySnapshot();
+    }, 10_000);
+    return () => clearInterval(timer);
+  });
+
   effect(() => {
     if (lifecycle() !== "active") return;
     const now = Math.max(Date.now(), attentionClock());
@@ -278,7 +310,39 @@ export function WorldScreen() {
     wasModelReady = ready;
   });
 
+  function openCommunity(tab: CommunityTabKey = "members", chatSpace?: string) {
+    selectedCommunityNpc.set(null);
+    if (chatSpace) communityChatSpace.set(chatSpace);
+    communityTab.set(tab);
+    communityOpen.set(true);
+    if (tab === "lobby") {
+      void refreshCommunityChat(chatSpace ?? communityChatSpace(), true);
+    }
+  }
+
+  function focusIslandAgent(agentId: string) {
+    focusAgentSeq.set({ id: agentId, seq: focusAgentSeq().seq + 1 });
+  }
+
+  function locateCommunityAgent(agentId: string, room: RoomId) {
+    communityOpen.set(false);
+    if (activeRoom() !== room) {
+      closeUp.set(false);
+      bubble.set("");
+      changeActiveRoom(room);
+      sendToWorld({ type: "set_room", room });
+    }
+    selectedCommunityNpc.set(agentId);
+    focusIslandAgent(agentId);
+  }
+
   function openAgent(agentId: string) {
+    if (agentId.startsWith("community:")) {
+      hapticSelection();
+      selectedCommunityNpc.set(agentId);
+      focusIslandAgent(agentId);
+      return;
+    }
     const agent = snap().agents.find(item => item.id === agentId);
     if (agent?.sessionId) {
       navigation.push({ name: "session", id: agent.sessionId });
@@ -298,6 +362,7 @@ export function WorldScreen() {
 
   function handleRoomSelect(room: RoomId) {
     if (room === worldState().activeRoom) return;
+    selectedCommunityNpc.set(null);
     if (useCabin()) {
       traveling.set(!!markers() && sceneReady());
       markers.set(null);
@@ -324,6 +389,10 @@ export function WorldScreen() {
   function handleBackgroundTap() {
     if (keyboardFrame().height > 0) {
       Keyboard.dismiss();
+      return;
+    }
+    if (selectedCommunityNpc()) {
+      selectedCommunityNpc.set(null);
       return;
     }
     if (worldDialogueMode() === "veil") {
@@ -459,7 +528,32 @@ export function WorldScreen() {
     if (activity === "working" || activity === "delegating") return "bg-obf-brand-dot";
     return "bg-obf-link";
   };
-  const hasAttentionDot = () => approvals().length > 0 || unreadDirectCount() > 0;
+  const hasCommunityApproval = () =>
+    !!communitySnapshot()?.jobs.some(j => j.state === "approval" || j.permission);
+  const pendingAdminProposalCount = () =>
+    communitySnapshot()?.admin ? pendingCommunityProposals(communitySnapshot()).length : 0;
+  const communityOnlineCount = () =>
+    communitySnapshot()?.users.filter(u => u.online && !u.removed).length ?? 0;
+  const communityUnread = () => totalCommunityUnread(communityImIndex());
+  const communityQuotesByUser = computed(() =>
+    recentPeerLobbyQuotes(communityMessagesBySpace()["lobby"] ?? []),
+  );
+  const islandAgentQuotes = computed(() => {
+    const out: Record<string, string> = {};
+    for (const [uid, q] of Object.entries(communityQuotesByUser())) {
+      out[`community:${uid}`] = q.text;
+    }
+    return out;
+  });
+  const selectedNpcQuote = () => {
+    const id = selectedCommunityNpc();
+    if (!id || !id.startsWith("community:") || id === "community:staff" || id.startsWith("community:job:")) {
+      return null;
+    }
+    return communityQuotesByUser()[id.slice("community:".length)]?.text ?? null;
+  };
+  const hasAttentionDot = () =>
+    approvals().length > 0 || unreadDirectCount() > 0 || hasCommunityApproval() || pendingAdminProposalCount() > 0 || communityUnread() > 0;
 
   return <View class="flex-1 bg-background" style={{ position: "relative" }}>
     {/* Full-screen 3D isometric diorama canvas */}
@@ -498,12 +592,15 @@ export function WorldScreen() {
         <NativeIslandView
           snapshot={snap()}
           ratio={targetVisibleRatio()}
-          paused={hubOpen() || !!activeSheet() || worldDialogueMode() === "veil"}
+          paused={hubOpen() || !!activeSheet() || communityOpen() || worldDialogueMode() === "veil"}
           cameraMode={closeUp() && targetVisibleRatio() > 0.34 ? "closeup" : "follow"}
           petSeq={petSeq()}
           introSeq={introSeq()}
+          focusAgentSeq={focusAgentSeq()}
+          selectedAgentId={selectedCommunityNpc()}
+          agentQuotes={islandAgentQuotes()}
           speech={bubble()}
-          showOverlays={!hubOpen() && !activeSheet() && worldDialogueMode() !== "veil" && !keyboardFrame().height}
+          showOverlays={!hubOpen() && !activeSheet() && !communityOpen() && worldDialogueMode() !== "veil" && !keyboardFrame().height}
           onReady={() => gpuReady.set(true)}
           onPet={() => triggerPet()}
           onAgentInteract={openAgent}
@@ -670,6 +767,39 @@ export function WorldScreen() {
           </Button>
         </View>
       </View>
+
+      {communityStatus().connected && communitySnapshot() && !closeUp() && !hubOpen() && !activeSheet() && !communityOpen() && worldDialogueMode() !== "veil" && !keyboardFrame().height ? (
+        <View class="mt-2 items-start" style={{ pointerEvents: "box-none" }}>
+          <Button
+            testID="world-community-pill"
+            accessibilityLabel="OpenBitFun 社区状态"
+            onPress={() => {
+              hapticSelection();
+              openCommunity(
+                pendingAdminProposalCount() > 0
+                  ? "issues"
+                  : communityUnread() > 0
+                    ? "lobby"
+                    : "members",
+              );
+            }}
+            class={`h-8 rounded-full px-3 flex-row items-center gap-1.5 active:opacity-70 ${glassFallbackClass}`}
+            style={glassStyle}>
+            <View class={`h-2 w-2 rounded-full ${
+              hasCommunityApproval() || pendingAdminProposalCount() > 0 ? "bg-obf-warning-ink" : "bg-obf-success"
+            }`}/>
+            <Copy size={11} bold lines={1}>
+              {hasCommunityApproval()
+                ? "社区助理待授权"
+                : pendingAdminProposalCount() > 0
+                  ? `社区 · ${pendingAdminProposalCount()} 项提案待确认`
+                  : communityUnread() > 0
+                    ? `社区 · ${communityOnlineCount()} 在线 · ${communityUnread()} 新消息`
+                    : `社区 · ${communityOnlineCount()} 在线`}
+            </Copy>
+          </Button>
+        </View>
+      ) : null}
     </View>
 
     {/* World-native spatial-first dock & on-demand log veil (hidden in mobile landscape) */}
@@ -708,12 +838,30 @@ export function WorldScreen() {
       </View>
     ) : null}
 
+    {!isLandscape() && !hubOpen() && !activeSheet() && !communityOpen() && worldDialogueMode() !== "veil" && !keyboardFrame().height ? (
+      <CommunityNpcCard
+        agentId={selectedCommunityNpc()}
+        snapshot={communitySnapshot()}
+        activeRoom={activeRoom()}
+        latestQuote={selectedNpcQuote()}
+        onClose={() => selectedCommunityNpc.set(null)}
+        onGreet={(id, speech) => {
+          focusIslandAgent(id);
+          triggerPet(speech);
+        }}
+        onGoToRoom={(room, id) => locateCommunityAgent(id, room)}
+        onOpenChat={space => openCommunity("lobby", space)}
+        onOpenCommunity={tab => openCommunity(tab)}
+      />
+    ) : null}
+
     {/* Direct room-entity sheets */}
     <WorldInteractSheet
       target={activeSheet()}
       clock={attentionClock()}
       onOpen={target => activeSheet.set(target)}
       onClose={() => activeSheet.set(null)}
+      onOpenCommunity={tab => openCommunity(tab ?? "members")}
       onCelebrate={speech => sendToWorld({ type: "trigger_celebrate", speech })}
     />
 
@@ -723,6 +871,26 @@ export function WorldScreen() {
       clock={attentionClock()}
       onClose={() => hubOpen.set(false)}
       onOpenInteract={target => activeSheet.set(target)}
+      onOpenCommunity={() => openCommunity("members")}
+    />
+
+    {/* OpenBitFun-Community live sync sheet */}
+    <CommunitySheet
+      open={communityOpen()}
+      tab={communityTab()}
+      chatSpace={communityChatSpace()}
+      onTabChange={tab => {
+        communityTab.set(tab);
+        if (tab === "lobby") void refreshCommunityChat(communityChatSpace(), true);
+      }}
+      onChatSpaceChange={sp => {
+        communityChatSpace.set(sp);
+        void refreshCommunityChat(sp, true);
+      }}
+      onClose={() => communityOpen.set(false)}
+      onConnected={speech => sendToWorld({ type: "trigger_celebrate", speech })}
+      onMessageSent={speech => sendToWorld({ type: "trigger_celebrate", speech })}
+      onLocateAgent={locateCommunityAgent}
     />
   </View>;
 }

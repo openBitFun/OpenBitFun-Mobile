@@ -10,6 +10,8 @@ import {
 } from "../domain/world.ts";
 import { CartridgeDeck, DeviceRadio } from "./CabinStations";
 import { CabinShelf, TodoBoard, WorkTable } from "./CabinObjects";
+import { activeCommunityMilestone } from "../domain/communityWorld.ts";
+import type { CommunityTabKey } from "./CommunitySheet";
 import {
   addGoal,
   bifangColor,
@@ -17,6 +19,7 @@ import {
   changeRoomTheme,
   changeScenePreset,
   changeTimeOverride,
+  communitySnapshot,
   hapticSelection,
   setBifangColor,
   setBifangFinish,
@@ -64,6 +67,7 @@ export function WorldInteractSheet(p: {
   onClose: () => void;
   clock: number;
   onOpen: (target: Exclude<WorldInteractTarget, "bifang">) => void;
+  onOpenCommunity?: (tab?: CommunityTabKey) => void;
   onCelebrate: (speech: string) => void;
 }) {
   const goalDraft = signal("");
@@ -94,8 +98,23 @@ export function WorldInteractSheet(p: {
     if (target === "workbench") return <WorkTable close={closeSheet} open={p.onOpen} clock={p.clock}/>;
     if (target === "bookshelf") return <CabinShelf close={closeSheet}/>;
     if (target === "corkboard" || target === "calendar") {
-      return <TodoBoard calendar={target === "calendar"} clock={p.clock}
-        close={closeSheet} open={p.onOpen} celebrate={p.onCelebrate}/>;
+      const cSnap = communitySnapshot();
+      return <View class="gap-3">
+        {target === "corkboard" && cSnap && cSnap.issues.length > 0 && p.onOpenCommunity ? (
+          <Button
+            onPress={() => {
+              hapticSelection();
+              closeSheet();
+              p.onOpenCommunity?.("issues");
+            }}
+            class="rounded-2xl border border-border/70 bg-accent/60 px-3.5 py-2.5 flex-row items-center justify-between active:opacity-75">
+            <Copy size={12} bold class="text-obf-link">{`查看 ${cSnap.issues.length} 条社区议题`}</Copy>
+            <ControlIcon name="chevron" size={14} tone="link"/>
+          </Button>
+        ) : null}
+        <TodoBoard calendar={target === "calendar"} clock={p.clock}
+          close={closeSheet} open={p.onOpen} celebrate={p.onCelebrate}/>
+      </View>;
     }
     const world = worldState();
     if (target === "mirror") {
@@ -158,9 +177,28 @@ export function WorldInteractSheet(p: {
     }
 
     if (target === "plant") {
+      const cSnap = communitySnapshot();
+      const activeMs = cSnap ? activeCommunityMilestone(cSnap) : null;
       const stage = computePlantStage(world.goals);
       const stageNames = ["刚发芽", "抽枝长叶", "含苞待放", "繁花盛开"] as const;
       return <View class="gap-4">
+        {activeMs && p.onOpenCommunity ? (
+          <Button
+            onPress={() => {
+              hapticSelection();
+              closeSheet();
+              p.onOpenCommunity?.("roadmap");
+            }}
+            class="rounded-2xl border border-border/70 bg-accent/60 px-3.5 py-3 flex-row items-center justify-between gap-2 active:opacity-75">
+            <View class="gap-0.5 flex-1 min-w-0">
+              <Copy size={13} bold lines={1}>{`社区版本里程碑 · ${activeMs.version || activeMs.title}`}</Copy>
+              <Copy size={11} muted lines={1}>
+                {activeMs.issueCount > 0 ? `已完成 ${activeMs.closedCount}/${activeMs.issueCount} 项议题` : "正在规划中"}
+              </Copy>
+            </View>
+            <ControlIcon name="chevron" size={15} tone="link"/>
+          </Button>
+        ) : null}
         <View class="rounded-2xl bg-accent/60 p-3.5 flex-row items-center justify-between">
           <View class="flex-row items-center gap-2.5">
             <ControlIcon name="leaf" size={20} tone="accent"/>

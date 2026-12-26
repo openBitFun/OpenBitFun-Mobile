@@ -10,6 +10,8 @@ import {
   authState,
   chatDrafts,
   chatReady,
+  communitySnapshot,
+  communityStatus,
   dispatch,
   hapticSelection,
   miniAppCatalog,
@@ -23,6 +25,7 @@ export function WorldHubSheet(p: {
   clock: number;
   onClose: () => void;
   onOpenInteract: (target: Exclude<WorldInteractTarget, "bifang">) => void;
+  onOpenCommunity: () => void;
 }) {
   const newTopicOpen = signal(false);
   const newTopicTitle = signal("");
@@ -99,6 +102,29 @@ export function WorldHubSheet(p: {
       </View>
 
       <Scroll style={{ maxHeight: maxHeight() - 86 }} contentClass="px-5 py-4 pb-8 gap-5">
+        {/* Section 0: OpenBitFun Community live bridge */}
+        <Button
+          testID="hub-community-entry"
+          onPress={() => {
+            hapticSelection();
+            p.onClose();
+            p.onOpenCommunity();
+          }}
+          class="rounded-2xl border border-border/70 bg-accent/60 px-4 py-3 flex-row items-center justify-between gap-2.5 active:opacity-75">
+          <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
+            <View class={`h-2.5 w-2.5 rounded-full ${communityStatus().connected ? "bg-obf-success" : "bg-obf-brand-dot"}`}/>
+            <View class="gap-0.5 min-w-0 flex-1">
+              <Copy size={14} bold lines={1}>OpenBitFun 社区</Copy>
+              <Copy size={11} muted lines={1}>
+                {communitySnapshot()
+                  ? `已连 · ${communitySnapshot()!.users.filter(u => u.online && !u.removed).length} 人在线 · ${communitySnapshot()!.repo}`
+                  : "连接 community.openbitfun.com 同步伙伴、议题与路线图"}
+              </Copy>
+            </View>
+          </View>
+          <ControlIcon name="chevron" size={16} tone="link"/>
+        </Button>
+
         {/* Section 1: Conversations & Topics */}
         <View class="gap-2.5">
           <View class="flex-row items-center justify-between">

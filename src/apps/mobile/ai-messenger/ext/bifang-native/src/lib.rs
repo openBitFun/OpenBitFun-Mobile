@@ -16,6 +16,8 @@ mod calendar;
 mod speech;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod community;
+#[cfg(not(target_arch = "wasm32"))]
 mod config;
 #[cfg(not(target_arch = "wasm32"))]
 mod events;
@@ -56,6 +58,7 @@ fn native(registry: &mut Registry) {
         .module::<Calendar>()
         .module::<Speech>()
         .module::<Auth>()
+        .module::<Community>()
         .module::<Devices>()
         .module::<Im>();
     #[cfg(not(target_arch = "wasm32"))]
@@ -99,6 +102,19 @@ mod bridge {
                 BifangRuntime::open(dir)
                     .map(Arc::new)
                     .map_err(|e| format!("init bifang runtime failed: {e}"))
+            })
+            .clone()
+    }
+
+    pub fn community() -> Result<Arc<crate::community::CommunityClient>, String> {
+        static COMMUNITY: OnceLock<Result<Arc<crate::community::CommunityClient>, String>> =
+            OnceLock::new();
+        COMMUNITY
+            .get_or_init(|| {
+                let rt = runtime()?;
+                Ok(Arc::new(crate::community::CommunityClient::new(
+                    rt.secrets().clone(),
+                )))
             })
             .clone()
     }
@@ -1426,6 +1442,330 @@ impl MiniApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             Ok(crate::runtime::host_capabilities_json().to_string())
+        }
+    }
+}
+
+/// OpenBitFun-Community client (`https://community.openbitfun.com` or local dev).
+/// Session cookies stay inside `SecretStore` and are never returned to JS.
+#[module]
+pub struct Community;
+
+#[module]
+impl Community {
+    /// Returns cached connection status JSON without hitting the network.
+    pub async fn status() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok(r#"{"connected":false,"baseUrl":"https://community.openbitfun.com","currentUserId":null,"currentUserName":null,"developer":false,"pendingAuth":false}"#.to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { Ok(client.status_json()) }).await
+        }
+    }
+
+    /// Starts GitHub OAuth flow (or discovers local dev personas).
+    pub async fn start_login(base_url: Option<String>) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = base_url;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.start_login(base_url).await }).await
+        }
+    }
+
+    /// Polls active GitHub OAuth login flow.
+    pub async fn poll_login() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.poll_login().await }).await
+        }
+    }
+
+    /// Signs in with a local dev test persona on `http://127.0.0.1` / `localhost`.
+    pub async fn local_login(base_url: String, persona_id: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (base_url, persona_id);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.local_login(base_url, persona_id).await }).await
+        }
+    }
+
+    /// Cancels an in-flight login flow.
+    pub async fn cancel_login() -> Result<bool, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok(false);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move {
+                client.cancel_login();
+                Ok(true)
+            })
+            .await
+        }
+    }
+
+    /// Fetches and projects a bounded `CommunitySnapshot` JSON from `/api/state`.
+    pub async fn fetch_snapshot() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.fetch_snapshot().await }).await
+        }
+    }
+
+    /// Signs out and clears the saved Community session cookie.
+    pub async fn logout() -> Result<bool, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok(false);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move {
+                client.logout().await?;
+                Ok(true)
+            })
+            .await
+        }
+    }
+
+    /// Returns OpenIM conversation index JSON (`{ items: [{ space, newest, read, time }] }`).
+    pub async fn fetch_im_index() -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return Ok(r#"{"items":[]}"#.to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.fetch_im_index().await }).await
+        }
+    }
+
+    /// Fetches OpenIM message history JSON for `lobby`, `dm:<userId>`, or an issue space.
+    pub async fn fetch_messages(
+        space: String,
+        before: Option<f64>,
+        after: Option<f64>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (space, before, after);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            let before_cursor = before.filter(|v| *v > 0.0).map(|v| v as u64);
+            let after_cursor = after.filter(|v| *v > 0.0).map(|v| v as u64);
+            bridge::run_on_tokio(async move {
+                client
+                    .fetch_messages(space, before_cursor, after_cursor)
+                    .await
+            })
+            .await
+        }
+    }
+
+    /// Marks an OpenIM conversation as read up to `seq`.
+    pub async fn mark_read(space: String, seq: f64) -> Result<bool, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (space, seq);
+            return Ok(false);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            let s = seq.max(0.0) as u64;
+            bridge::run_on_tokio(async move { client.mark_read(space, s).await }).await
+        }
+    }
+
+    /// Sends one text message to `lobby` or `dm:<userId>` via OpenIM `text-v1` WebSocket.
+    pub async fn send_message(
+        space: String,
+        text: String,
+        ex: Option<String>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (space, text, ex);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.send_message(space, text, ex).await }).await
+        }
+    }
+
+    /// Fetches a cached GitHub avatar data URI for a 32-hex `avatarVersion`.
+    pub async fn fetch_avatar(version: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = version;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.fetch_avatar(version).await }).await
+        }
+    }
+
+    /// Fetches an inline raster preview data URI for an authenticated `/api/chat-files/{id}` attachment.
+    pub async fn fetch_chat_file_preview(file_id: String, name: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (file_id, name);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move {
+                client.fetch_chat_file_preview(file_id, name).await
+            })
+            .await
+        }
+    }
+
+    /// Uploads a raw chat attachment (max 4 MiB) to `/api/chat-files`.
+    pub async fn upload_chat_file(
+        space: String,
+        name: String,
+        data_base64: String,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (space, name, data_base64);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move {
+                client.upload_chat_file(space, name, data_base64).await
+            })
+            .await
+        }
+    }
+
+    /// Invites mentioned member assistants in the lobby after the OpenIM message sequence settles.
+    pub async fn invite_lobby_assistant(message_id: String) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = message_id;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.invite_lobby_assistant(message_id).await })
+                .await
+        }
+    }
+
+    /// Revokes one of the user's own OpenIM messages.
+    pub async fn revoke_message(space: String, message_id: String) -> Result<bool, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (space, message_id);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.revoke_message(space, message_id).await }).await
+        }
+    }
+
+    /// Toggles the user's vote on an open Community issue (`POST /api/action` `op: "vote"`).
+    pub async fn toggle_issue_vote(issue_id: String) -> Result<bool, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = issue_id;
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.toggle_issue_vote(issue_id).await }).await
+        }
+    }
+
+    /// Creates a new Community issue (or converts an OpenIM lobby message into one).
+    pub async fn create_issue(
+        title: String,
+        text: String,
+        category: Option<String>,
+        milestone: Option<String>,
+        source_message_id: Option<String>,
+    ) -> Result<String, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (title, text, category, milestone, source_message_id);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            let cat = category.unwrap_or_else(|| "feature".to_string());
+            bridge::run_on_tokio(async move {
+                client
+                    .create_issue(title, text, cat, milestone, source_message_id)
+                    .await
+            })
+            .await
+        }
+    }
+
+    /// Approves (`confirm`) or sends back (`reject`) a pending issue proposal (admin only).
+    pub async fn decide_proposal(
+        issue_id: String,
+        proposal_id: String,
+        approve: bool,
+    ) -> Result<bool, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (issue_id, proposal_id, approve);
+            return Err("web_unsupported".to_string());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move {
+                client
+                    .decide_proposal(issue_id, proposal_id, approve)
+                    .await
+            })
+            .await
         }
     }
 }

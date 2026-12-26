@@ -1083,6 +1083,8 @@ pub struct IslandWorld {
     last_orbit_seq: i64,
     last_zoom_seq: i64,
     last_tap_seq: i64,
+    last_focus_seq: u64,
+    had_agent_markers: bool,
     pending_tap: Option<(f32, f32)>,
     last_anchor_emit: f32,
     last_screen_draw: f32,
@@ -1122,6 +1124,8 @@ impl Default for IslandWorld {
             last_orbit_seq: 0,
             last_zoom_seq: 0,
             last_tap_seq: 0,
+            last_focus_seq: 0,
+            had_agent_markers: false,
             pending_tap: None,
             last_anchor_emit: -1.0,
             last_screen_draw: -1.0,
@@ -1233,6 +1237,29 @@ impl GpuRenderer for IslandWorld {
                         let x = v.get("x").and_then(JsonValue::as_f64).unwrap_or(0.5) as f32;
                         let y = v.get("y").and_then(JsonValue::as_f64).unwrap_or(0.5) as f32;
                         self.pending_tap = Some((x, y));
+                    }
+                }
+            }
+            "focusAgent" => {
+                if let Some(v) = value {
+                    let seq = v.get("seq").and_then(JsonValue::as_u64).unwrap_or(0);
+                    let id = v.get("id").and_then(JsonValue::as_str).unwrap_or("");
+                    if seq > self.last_focus_seq && !id.is_empty() {
+                        self.last_focus_seq = seq;
+                        if let Some(a) = self.bifang.agents.iter_mut().find(|x| x.id == id) {
+                            a.hop_timer = plush::PET_DURATION;
+                            let ap = a.pos;
+                            self.props.spawn_ripple(ap.x, ap.z, hex_to_linear(0xFBBF24));
+                            let to_center = Vec3::new(-ap.x, 0.0, -ap.z);
+                            let dir = if to_center.length_squared() > 0.01 {
+                                to_center.normalize()
+                            } else {
+                                Vec3::Z
+                            };
+                            let gx = (ap.x + dir.x * 1.15).clamp(-9.5, 9.5);
+                            let gz = (ap.z + dir.z * 1.15).clamp(-9.5, 9.5);
+                            self.bifang.walk_to(gx, gz);
+                        }
                     }
                 }
             }
@@ -1786,24 +1813,28 @@ impl GpuRenderer for IslandWorld {
             if let Some((bx, by)) = self.camera.project_screen(self.bifang.pos + Vec3::new(0.0, 0.96, 0.0)) {
                 frame.emit("bubbleAnchor", json!({ "x": bx, "y": by }));
             }
-            if !self.bifang.agents.is_empty() {
-                let markers: Vec<serde_json::Value> = self
-                    .bifang
-                    .agents
-                    .iter()
-                    .filter(|a| !a.is_subagent)
-                    .filter_map(|a| {
-                        let (ax, ay) = self.camera.project_screen(a.pos + Vec3::new(0.0, 0.78, 0.0))?;
-                        Some(json!({
-                            "id": a.id,
-                            "name": a.name,
-                            "status": a.status_label,
-                            "activity": a.activity,
-                            "x": ax,
-                            "y": ay,
-                        }))
-                    })
-                    .collect();
+            let markers: Vec<serde_json::Value> = self
+                .bifang
+                .agents
+                .iter()
+                .filter(|a| !a.is_subagent)
+                .filter_map(|a| {
+                    let (ax, ay) = self.camera.project_screen(a.pos + Vec3::new(0.0, 0.78, 0.0))?;
+                    if !(0.03..=0.97).contains(&ax) || !(0.06..=0.96).contains(&ay) {
+                        return None;
+                    }
+                    Some(json!({
+                        "id": a.id,
+                        "name": a.name,
+                        "status": a.status_label,
+                        "activity": a.activity,
+                        "x": ax,
+                        "y": ay,
+                    }))
+                })
+                .collect();
+            if !markers.is_empty() || self.had_agent_markers {
+                self.had_agent_markers = !markers.is_empty();
                 frame.emit("agentMarkers", json!({ "agents": markers }));
             }
         }

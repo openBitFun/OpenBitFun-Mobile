@@ -16,6 +16,7 @@ type SeqPoint = { x: number; y: number; seq: number };
 type SeqOrbit = { dx: number; dy: number; seq: number };
 type SeqPet = { seq: number; celebrate: boolean };
 type SeqIntro = { seq: number; immediate: boolean };
+type SeqFocusAgent = { id: string; seq: number };
 
 const IslandSurface = gpuView<{
   snapshot: WorldSnapshot;
@@ -26,13 +27,14 @@ const IslandSurface = gpuView<{
   intro: SeqIntro;
   orbit: SeqOrbit;
   tap: SeqPoint;
+  focusAgent: SeqFocusAgent;
 }, {
   ready: { width: number; height: number };
   interact: { target: WorldInteractTarget | "agent" | "background"; agentId?: string };
   bubbleAnchor: { x: number; y: number };
   agentMarkers: { agents: NativeIslandAgentMarker[] };
 }>("bifang.island", {
-  props: ["snapshot", "ratio", "paused", "cameraMode", "pet", "intro", "orbit", "tap"],
+  props: ["snapshot", "ratio", "paused", "cameraMode", "pet", "intro", "orbit", "tap", "focusAgent"],
   events: ["ready", "interact", "bubbleAnchor", "agentMarkers"],
 });
 
@@ -50,6 +52,9 @@ export function NativeIslandView(p: {
   cameraMode: "follow" | "closeup" | "aerial";
   petSeq: SeqPet;
   introSeq: SeqIntro;
+  focusAgentSeq?: SeqFocusAgent;
+  selectedAgentId?: string | null;
+  agentQuotes?: Record<string, string>;
   speech: string;
   showOverlays: boolean;
   onReady: () => void;
@@ -82,6 +87,7 @@ export function NativeIslandView(p: {
       intro={p.introSeq}
       orbit={orbit()}
       tap={tap()}
+      focusAgent={p.focusAgentSeq ?? { id: "", seq: 0 }}
       onReady={p.onReady}
       onBubbleAnchor={e => anchor.set({ x: e.x, y: e.y })}
       onAgentMarkers={e => agents.set(e.agents)}
@@ -153,22 +159,38 @@ export function NativeIslandView(p: {
     {p.showOverlays && agents().length > 0 && size.width > 0 ? (
       <View class="absolute inset-0" style={{ pointerEvents: "box-none" }}>
         {agents()
-          .filter(m => m.y > 0.08 && m.y < p.ratio - 0.06)
-          .map(m => (
-            <Button
-              accessibilityLabel={m.name}
-              onPress={() => p.onAgentInteract(m.id)}
-              class="rounded-full bg-card/90 border border-border/60 px-2.5 py-1 flex-row items-center gap-1.5 active:opacity-75"
+          .filter(m => m.x > 0.04 && m.x < 0.96 && m.y > 0.08 && m.y < p.ratio - 0.08)
+          .map(m => {
+            const selected = p.selectedAgentId === m.id;
+            const quote = p.agentQuotes?.[m.id];
+            return <View
               style={{
                 position: "absolute",
-                left: Math.max(8, Math.min(size.width - 128, m.x * size.width - 52)),
-                top: Math.max(56, m.y * size.height - 28),
-                maxWidth: 120,
+                left: Math.max(8, Math.min(size.width - 148, m.x * size.width - 70)),
+                top: Math.max(56, m.y * size.height - (quote ? 56 : 30)),
+                width: 140,
+                alignItems: "center",
+                pointerEvents: "box-none",
               }}>
-              <View class={`h-1.5 w-1.5 rounded-full ${dotClass(m.activity)}`}/>
-              <Copy size={10} bold lines={1}>{m.name}</Copy>
-            </Button>
-          ))}
+              {quote ? (
+                <View
+                  class="mb-1 rounded-xl bg-card/95 border border-border/60 px-2 py-0.5"
+                  style={{ maxWidth: 136 }}>
+                  <Copy size={10} lines={1}>{quote}</Copy>
+                </View>
+              ) : null}
+              <Button
+                accessibilityLabel={m.name}
+                onPress={() => p.onAgentInteract(m.id)}
+                class={`rounded-full px-2.5 py-1 flex-row items-center gap-1.5 border active:opacity-75 ${
+                  selected ? "bg-card border-primary" : "bg-card/90 border-border/60"
+                }`}
+                style={{ maxWidth: 136 }}>
+                <View class={`h-1.5 w-1.5 rounded-full ${dotClass(m.activity)}`}/>
+                <Copy size={10} bold lines={1}>{m.name}</Copy>
+              </Button>
+            </View>;
+          })}
       </View>
     ) : null}
   </View>;
