@@ -1,5 +1,5 @@
 import type { ConnectorSession } from "./runtime/host";
-import type { PluginIntent } from "./domain/plugins";
+import type { DailyDigest, PluginIntent } from "./domain/plugins";
 import type { ModelMode } from "./runtime/bridge";
 import { createNavStack } from "nsh/base";
 import { activeConversationId, activeTab, removeChatReadingPosition, saveChatReadingPosition } from "./store";
@@ -22,6 +22,8 @@ export type Route =
   | { name: "settings_account" }
   | { name: "settings_plugins"; setupHost?: boolean }
   | { name: "automation_activity"; session: ConnectorSession }
+  | { name: "briefing"; session: ConnectorSession }
+  | { name: "digest"; session: ConnectorSession; digest: DailyDigest; preview?: boolean }
   | { name: "repair"; session: ConnectorSession; id: string }
   | { name: "code_task"; session: ConnectorSession; id: string }
   | { name: "connector_detail"; service: PluginIntent; session: ConnectorSession }

@@ -362,6 +362,48 @@ test("Gmail lists sent threads only on demand and can cancel the conditional mor
   await app.waitUntil(() => !watching);
 }, 40000);
 
+test("Gmail keeps continuous replies separate from a one-off reminder and respects cancellation", async () => {
+  const mail = { owner: "me@example.test", thread: "t1", title: "周五安排", to: "support@example.test", at: Date.now() };
+  const requests: object[] = [];
+  let tracking = false;
+  const app = await open("./App.tsx", { platform: "android", network: {
+    [list]: () => ({ body: { jobs: [], tracking: tracking ? [{ ...mail, kind: "mail", id: "ongoing" }] : [],
+      plugins: [{ name: "Gmail", scope: mail.owner, detail: "仅邮件头", checked: mail.at, tracking: true }] } }),
+    ["GET " + origin + "/api/gmail/sent"]: { body: [mail] },
+    ["POST " + origin + "/api/tracking"]: req => {
+      const body = JSON.parse(String(req.body));
+      requests.push(body);
+      tracking = body.action === "start";
+      return { body: {} };
+    },
+    ["POST " + origin + "/api/follow"]: req => {
+      requests.push(JSON.parse(String(req.body)));
+      return { body: { due: mail.at + 86400000 } };
+    }
+  } });
+  await login(app, "gmail");
+  await app.waitFor("id:show-sent");
+  await app.press("id:show-sent");
+  await app.waitFor("id:track-sent-0");
+  let choice = "取消";
+  app.onDialog(() => choice);
+  await app.press("id:track-sent-0");
+  expect(requests).toEqual([]);
+  choice = "有回信时告诉我";
+  await app.press("id:track-sent-0");
+  await app.waitFor("停止跟进");
+  await app.press("id:track-sent-0");
+  await app.waitUntil(() => !app.shows("停止跟进"));
+  choice = "明早没回再提醒我";
+  await app.press("id:track-sent-0");
+  await app.waitUntil(() => requests.length === 3);
+  expect(requests).toEqual([
+    { action: "start", thread: "t1", owner: mail.owner },
+    { action: "stop", id: "ongoing" },
+    { thread: "t1", conditional: true }
+  ]);
+}, 40000);
+
 test("the companion opens ongoing goals and updates the chosen step with its version", async () => {
   let version = 1;
   const app = await open("./App.tsx", { platform: "android", network: {
@@ -384,6 +426,10 @@ test("the companion opens ongoing goals and updates the chosen step with its ver
   await app.press("id:goal-7");
   await app.waitFor("id:step-7-0");
   await app.press("id:step-7-0");
+  await app.waitFor("1/1");
+  expect(app.shows("id:step-7-0")).toBe(true);
+  expect(app.texts()).toContain("已完成");
+  await app.press("id:goal-7");
   await app.waitFor("步骤已完成");
   expect(version).toBe(2);
   expect(app.texts()).toContain("暂停写入");

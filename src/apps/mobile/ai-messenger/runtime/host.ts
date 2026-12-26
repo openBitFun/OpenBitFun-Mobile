@@ -10,6 +10,7 @@ function createSession() {
   let credentials: Credentials = { address: "", token: "" };
   let generation = 0;
   const remote = signal(false);
+  const goalId = signal<number | null>(null);
   const latest = signal<Snapshot | null>(null);
   const items = signal<TimelineItem[]>([]);
   const older = signal<Cursor | null>(null);
@@ -20,6 +21,7 @@ function createSession() {
   const running = () => pending()[0];
   function resetChat() {
     submissions = Promise.resolve();
+    goalId.set(null);
     items.set([]);
     older.set(null);
     chatError.set("");
@@ -189,6 +191,14 @@ function createSession() {
     return data()?.jobs.find(item => item.id === id) ?? items().find(item => item.job?.id === id)?.job;
   }
 
+  function track(input: { action: "start"; thread: string; owner: string } |
+    { action: "start"; number: number; url: string } | { action: "stop"; id: string }) {
+    return run(async () => {
+      await api("tracking", input);
+      await refresh();
+    });
+  }
+
   function toggleAlerts() {
     if (alerts()) return alerts.set(false);
     void run(async () => {
@@ -197,7 +207,7 @@ function createSession() {
     });
   }
 
-  function watch(openJob: (job: Job) => void) {
+  function watch(openJob: (job: Job) => void, openTimeline: () => void) {
     effect(() => () => disconnect());
     effect(() => {
       if (returning() === "opening" && lifecycle() !== "active") returning.set("away");
@@ -210,6 +220,7 @@ function createSession() {
     effect(() => {
       if (!alerts()) return;
       const off = Notifications.on("press", ({ id }) => {
+        if (items().some(row => row.key === id && (row.update || row.digest))) return openTimeline();
         const job = data()?.jobs.find(item => "github:" + item.id === id);
         if (job && ["pr", "issue"].includes(job.kind)) openJob(job);
       });
@@ -253,7 +264,7 @@ function createSession() {
 
   }
 
-  return { watch, disconnect, chat, remote, latest, job, items, older, syncing, syncHistory, chatError, running, cancel, busy, data, warning, run, refresh, authorize, alerts, toggleAlerts, manageGoogle: () => openExternal("https://myaccount.google.com/connections"), api, offset, address: () => credentials.address };
+  return { watch, track, goalId, disconnect, chat, remote, latest, job, items, older, syncing, syncHistory, chatError, running, cancel, busy, data, warning, run, refresh, authorize, alerts, toggleAlerts, manageGoogle: () => openExternal("https://myaccount.google.com/connections"), api, offset, address: () => credentials.address };
 }
 
 export const hostSession = createSession();

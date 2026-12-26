@@ -486,6 +486,12 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
             <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
             <Copy size={15} muted>正在回复…</Copy>
           </View> : null}
+        {item?.turn?.briefing && hostSession.latest()?.briefing ? <Button testID={"chat-briefing-" + item.turn.id}
+          class="self-start min-h-11 flex-row items-center gap-1 active:opacity-60"
+          onPress={() => navigation.push({ name: "briefing", session: hostSession })}>
+          <Copy size={15} class="text-obf-link">管理晨报</Copy>
+          <ControlIcon name="chevron" tone="link" size={15}/>
+        </Button> : null}
         {review && review.kind === "pr" && review.status === "draft" && review.body ? <Button
           testID={"chat-review-" + review.id} class="self-start min-h-11 flex-row items-center gap-1 active:opacity-60"
           onPress={() => navigation.push({ name: "code_task", id: review.id, session: hostSession })}>

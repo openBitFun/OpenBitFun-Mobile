@@ -186,22 +186,62 @@ export function github(env, review, send = request, accounts, credential = local
     return { number, url: prefix + number, title: pr.title.slice(0, 180), draft: !!pr.draft, head: pr.head.sha };
   }
 
-  async function check(input) {
-    const { token } = await auth(false);
+  async function observedItem(input) {
     const pr = input.kind === 'pr';
+    const expected = 'https://github.com/' + repo + (pr ? '/pull/' : '/issues/') + input.number;
+    if (!['pr', 'issue'].includes(input.kind) || !Number.isSafeInteger(input.number) || input.url !== expected) throw stale();
+    const { token } = await auth(false);
     const item = await call(token, '/repos/' + repo + (pr ? '/pulls/' : '/issues/') + input.number);
-    if (item.number !== input.number || input.url !== task(item, pr).url || !!item.pull_request) throw stale();
+    if (item.number !== input.number || !!item.pull_request || (pr && item.base?.repo?.full_name && item.base.repo.full_name !== repo)) throw stale();
+    return item;
+  }
+
+  // Observe only the configured repository. Never derive a write destination
+  // from a comment, a check name, or the PR's fork.
+  async function observe(input) {
+    const item = await observedItem(input);
+    if (!['open', 'closed'].includes(item.state)) throw stale();
+    const state = item.merged_at || item.merged ? 'merged' : item.state;
+    const result = { state, title: item.title, comments: item.comments, reviews: item.review_comments };
+    if (input.kind !== 'pr' || state !== 'open') return result;
+    const head = item.head?.sha;
+    if (!/^[a-f0-9]{40}$/i.test(head)) throw stale();
+    result.head = head;
+    result.draft = !!item.draft;
+    try {
+      const checks = await runsFor(head);
+      const runs = checks.check_runs;
+      const broken = runs.filter(c => ['failure','timed_out','action_required','startup_failure'].includes(c.conclusion));
+      result.ci = broken.length ? 'failed' : !runs.length ? 'none' :
+        checks.total_count !== runs.length ? 'partial' :
+        runs.some(c => c.status !== 'completed') ? 'pending' :
+        runs.every(c => c.conclusion === 'success') ? 'passed' : 'other';
+      if (broken.length) result.failure = String(broken[0].name || '').replace(/[\r\n]/g, ' ').slice(0, 70);
+    } catch {
+      // Missing checks permission must not mask a later close or merge.
+      result.ci = 'unknown';
+    }
+    return result;
+  }
+
+  async function check(input) {
+    const item = await observedItem(input);
     const state = item.merged_at ? '已合入' : item.state === 'closed' ? '已关闭' : item.draft ? '仍是草稿' : '仍开放';
     return state + (version(item) === input.revision ? '，标题、说明和版本没有变化。' : '，内容有更新，请查看原帖。');
+  }
+
+  async function runsFor(head) {
+    const checks = await call((await auth('checks')).token,
+      '/repos/' + repo + '/commits/' + head + '/check-runs?per_page=100');
+    if (!Array.isArray(checks.check_runs) || checks.check_runs.some(c => c.head_sha !== head)) throw stale();
+    return checks;
   }
 
   async function checkRuns(input, { advice = false } = {}) {
     if (input.kind !== 'pr' || !/^[a-f0-9]{40}$/i.test(input.head)) throw stale();
     const { item } = await current(input, (await auth(false)).token);
     if (item.head.sha !== input.head) throw stale();
-    const checks = await call((await auth('checks')).token,
-      '/repos/' + repo + '/commits/' + input.head + '/check-runs?per_page=100');
-    if (!Array.isArray(checks.check_runs) || checks.check_runs.some(c => c.head_sha !== input.head)) throw stale();
+    const checks = await runsFor(input.head);
     const runs = checks.check_runs;
     const passed = runs.filter(c => c.status === 'completed' && c.conclusion === 'success').length;
     const pending = runs.filter(c => c.status !== 'completed').length;
@@ -356,7 +396,7 @@ export function github(env, review, send = request, accounts, credential = local
 
   return {
     summarize: manual && review && env.GITHUB_EVENT_SUMMARIES === 'true' ? data => review('brief', data) : undefined,
-    related, check, checkRuns, webhook, poll, connect, cursor: 'github:' + repo, prepare, prepareWrite, prepareMerge, manual, canReview: !!review,
+    related, observe, check, checkRuns, webhook, poll, connect, cursor: 'github:' + repo, prepare, prepareWrite, prepareMerge, manual, canReview: !!review,
     get allowMerge() { return allowMerge && writable(); },
     get readOnly() { return !writable(); },
     cliAuthor: login, cli,

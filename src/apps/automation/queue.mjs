@@ -1,3 +1,4 @@
+import { briefing } from './briefing.mjs';
 import { personal } from './personal.mjs';
 import { followups } from './followups.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -55,6 +56,17 @@ export function queue(path, plugins, notifyGithub, options) {
   // obtain a GitHub credential, fetch files or approve a job.
   const follows = followups(db, plugins, options);
   const workspace = personal(db);
+  const plan = briefing(db, options);
+  // A read, retry or dismissal must not turn old mail into a new arrival.
+  db.exec(`
+    INSERT OR IGNORE INTO arrivals SELECT id,updated FROM jobs WHERE plugin='gmail';
+    CREATE TRIGGER IF NOT EXISTS gmail_arrival AFTER INSERT ON jobs WHEN NEW.plugin='gmail'
+    BEGIN INSERT OR IGNORE INTO arrivals VALUES(NEW.id, NEW.updated); END;
+    CREATE INDEX IF NOT EXISTS arrivals_time ON arrivals(at);
+  `);
+  if (!db.prepare("PRAGMA table_info(digests)").all().some(row => row.name === 'details')) {
+    db.exec('ALTER TABLE digests ADD COLUMN details TEXT');
+  }
   const source = plugins.github;
   const scope = source?.manual && source.summarize && source.describe().scope;
   function scheduleBrief(row) {
@@ -384,24 +396,27 @@ export function queue(path, plugins, notifyGithub, options) {
   }
 
   function itemsSince(since, until = Date.now()) {
-    return db.prepare(`SELECT plugin, input, draft, status, updated FROM jobs
-      WHERE updated >= ? AND updated < ? ORDER BY updated ASC`).all(since, until).map(row => ({
-      plugin: row.plugin, input: JSON.parse(row.input), draft: row.draft ? JSON.parse(row.draft) : undefined,
-      status: row.status, updated: row.updated
-    }));
+    return db.prepare(`SELECT input FROM arrivals JOIN jobs ON jobs.id=arrivals.job
+      WHERE arrivals.at >= ? AND arrivals.at < ? AND json_extract(input,'$.kind') IN ('merge','mail')
+      ORDER BY arrivals.at DESC, jobs.rowid DESC`).all(since, until).map(row => ({ input: JSON.parse(row.input) }));
   }
 
   function digestFor(day) {
-    return db.prepare('SELECT day, body, mail_count AS mailCount, github_count AS githubCount, created FROM digests WHERE day=?').get(day) || null;
+    const row = db.prepare(`SELECT day, body, mail_count AS mailCount, github_count AS githubCount, created, details
+      FROM digests WHERE day=?`).get(day);
+    if (!row) return null;
+    const { details, ...digest } = row;
+    return details ? { ...digest, ...JSON.parse(details) } : digest;
   }
 
   function latestDigest() {
-    return db.prepare('SELECT day, body, mail_count AS mailCount, github_count AS githubCount, created FROM digests ORDER BY day DESC LIMIT 1').get() || null;
+    const last = db.prepare('SELECT day FROM digests ORDER BY day DESC LIMIT 1').get();
+    return last ? digestFor(last.day) : null;
   }
 
-  function saveDigest(day, body, mailCount, githubCount) {
-    db.prepare('INSERT OR IGNORE INTO digests VALUES (?, ?, ?, ?, ?)')
-      .run(day, body, mailCount, githubCount, Date.now());
+  function saveDigest(day, body, mailCount, githubCount, created = Date.now(), details = null) {
+    db.prepare('INSERT OR IGNORE INTO digests (day,body,mail_count,github_count,created,details) VALUES (?,?,?,?,?,?)')
+      .run(day, body, mailCount, githubCount, created, details ? JSON.stringify(details) : null);
     return digestFor(day);
   }
 
@@ -443,8 +458,9 @@ export function queue(path, plugins, notifyGithub, options) {
   function turn(id) {
     const row = db.prepare('SELECT * FROM chat_turns WHERE id=?').get(id);
     if (row?.status === 'completed') {
-      const reviewId = focusFor(id)?.reviewId;
-      if (reviewId) row.reviewId = reviewId;
+      const focus = focusFor(id);
+      if (focus?.reviewId) row.reviewId = focus.reviewId;
+      if (focus?.kind === 'briefing') row.briefing = true;
     }
     return row;
   }
@@ -546,6 +562,6 @@ export function queue(path, plugins, notifyGithub, options) {
     try { return { text: await source.checkRuns(input, { advice: true }), verified: true }; }
     catch { return { text: '未能核对 PR #' + input.number + ' 的当前检查结果，CI 状态还不能确认。' }; }
   }
-  return { personal: workspace, linkedIssues, linkReview, pending, defer, claim, focusFor, previousFocus, follows, reference, checks, summarizeNext, timeline, turn, beginTurn, finishTurn, chatHistory, resume, enqueue, act, runNext, poll, snapshot, itemsSince, digestFor, latestDigest, saveDigest,
+  return { briefing: plan, personal: workspace, linkedIssues, linkReview, pending, defer, claim, focusFor, previousFocus, follows, reference, checks, summarizeNext, timeline, turn, beginTurn, finishTurn, chatHistory, resume, enqueue, act, runNext, poll, snapshot, itemsSince, digestFor, latestDigest, saveDigest,
     deliver, notificationStatus, close: () => db.close() };
 }

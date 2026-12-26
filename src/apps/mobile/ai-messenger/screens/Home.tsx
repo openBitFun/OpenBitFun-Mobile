@@ -58,6 +58,7 @@ export function Home(p: { drawer: ReturnType<typeof signal<boolean>>; nativeHead
     } else {
       tabOffset.set(0);
     }
+    if (TABS[previousTab] === "此刻" && next !== previousTab) hostSession.goalId.set(null);
     previousTab = next;
   });
 

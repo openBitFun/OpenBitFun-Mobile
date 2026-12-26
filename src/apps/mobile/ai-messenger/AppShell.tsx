@@ -1,7 +1,8 @@
+import { Briefing, Digest } from "./screens/Briefing";
 import { hostSession } from "./runtime/host";
 import { effect, lifecycle, platform, signal, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
-import { navigation, type Route } from "./navigation";
+import { navigation, openChat, type Route } from "./navigation";
 import { Home } from "./screens/Home";
 import {
   SettingsAccountScreen,
@@ -29,6 +30,8 @@ import { Copy } from "./ui";
 function Page(p: { route: Route }) {
   switch (p.route.name) {
     case "automation_activity": return <AutomationActivity session={p.route.session}/>;
+    case "briefing": return <Briefing session={p.route.session}/>;
+    case "digest": return <Digest session={p.route.session} digest={p.route.digest} preview={p.route.preview}/>;
     case "repair": return <RepairScreen session={p.route.session} id={p.route.id}/>;
     case "code_task": return <CodeTask session={p.route.session} id={p.route.id}/>;
     case "connector_detail": return <ConnectorDetail service={p.route.service} session={p.route.session}/>;
@@ -74,7 +77,7 @@ export default function AppShell() {
     const name = job.repair && job.repairOptions ? "repair" : "code_task";
     if (route?.name === name && route.id === job.id) return;
     navigation.push({ name, session: hostSession, id: job.id });
-  });
+  }, () => openChat());
   effect(() => {
     if (lifecycle() === "background") void handleAppBackgrounded();
   });

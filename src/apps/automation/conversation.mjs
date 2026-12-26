@@ -1,3 +1,4 @@
+import { briefingCommand } from './briefing.mjs';
 import { Problem } from './common.mjs';
 import { chatPrompt } from './prompts.mjs';
 
@@ -94,6 +95,11 @@ export function chatRuntime(generate, jobs, model) {
   // slower answer cannot change the meaning of the next instruction.
   async function route(id, message) {
     const finish = text => settle(id, 'completed', text);
+    const briefingReply = briefingCommand(message, jobs.briefing);
+    if (briefingReply) {
+      jobs.follows.remember(id, { kind: 'briefing' });
+      return finish(briefingReply);
+    }
     const plan = message.trim().match(/^(?:新建)?目标[：:]([\s\S]*)$/);
     if (plan) {
       const [title, ...steps] = plan[1].split(/[;；\n]/).map(s => s.trim()).filter(Boolean);
@@ -107,10 +113,57 @@ export function chatRuntime(generate, jobs, model) {
         g.steps.find(s => !s.done)?.text || '待确认完成')).join('\n') || '还没有目标。可以说「目标：准备发版；审阅 #19；整理说明」。');
     }
     const numbers = references(message);
+    const tracking = jobs.follows.tracking;
+    const intent = message.trim().replace(/[，,\s]/g, '').replace(/[。！!]$/, '').replace(/^(?:请帮我|帮我|请)/, '');
+    if (/^(?:查看跟进|我在跟进什么|正在跟进什么|我的跟进)[？?]?$/.test(intent)) {
+      const items = tracking.list();
+      const codes = items.filter(w => w.number).map(w => '#' + w.number);
+      const mailCount = items.length - codes.length;
+      const names = [...codes, ...(mailCount ? [mailCount + ' 条邮件往来'] : [])].join('、');
+      return finish(items.length ? '我在跟进 ' + names + '。在「此刻」可以逐条查看或停止。' :
+        '还没有持续跟进的事项。可以说「帮我盯着 #19」。');
+    }
+    const mailIntent = message.trim().match(/^(?:请帮我|帮我|请)?\s*(持续跟进|跟进|盯着|停止跟进)\s*邮件\s*《([^《》\r\n]{1,180})》[。！!]?$/);
+    if (mailIntent) {
+      // Keep mail titles and recipients out of subsequent model context,
+      // including when the subject matches several sent threads.
+      jobs.follows.remember(id, { kind: 'mail' });
+      try {
+        if (mailIntent[1] === '停止跟进') {
+          const matches = tracking.list().filter(item => item.kind === 'mail' && item.title === mailIntent[2]);
+          if (matches.length !== 1) return finish('没能唯一确定这封邮件，请在「此刻」选择要停止的跟进。');
+          tracking.stop(matches[0].id);
+          return finish('已停止跟进这条邮件往来。');
+        }
+        const source = await jobs.follows.sentByTitle(mailIntent[2]);
+        jobs.follows.remember(id, source);
+        return finish((await tracking.start(source)).reply);
+      } catch (error) { return finish('没有开始跟进。' + messageForError(error)); }
+    }
+    const trackCommand = /^(?:持续跟进|盯着|盯一下|跟进|关注|持续关注|留意)(?:有(?:新)?(?:进展|变化|更新)就?(?:告诉|提醒)我)?$|^有(?:新)?(?:进展|变化|更新)就?(?:告诉|提醒)我$/;
+    const stripped = intent.replace(/^(?:PR|Issue)?#\d{1,9}\b|(?:PR|Issue)?#\d{1,9}(?=有|$)/i, '');
+    const stopping = /^(?:停止跟进|取消跟进|不用盯了|停止持续跟进)$/.test(stripped);
+    if (trackCommand.test(stripped) || stopping) {
+      const prior = !numbers.length && jobs.previousFocus(id);
+      const number = numbers.length === 1 ? numbers[0] : prior?.number;
+      const ref = number && jobs.reference(number);
+      const source = ref && (!prior || prior.url === ref.input.url) ? ref.input : prior?.thread ? prior : null;
+      if (!source || numbers.length > 1) return finish('请指定一件事，例如「帮我盯着 #19」。也可以在 Gmail 里选择一封发件。');
+      jobs.follows.remember(id, source);
+      try {
+        if (stopping) {
+          const found = tracking.find(source);
+          if (found && tracking.stop(found.id)) return finish('已经停止持续跟进。单独约定的提醒不受影响。');
+          if (stripped === '取消跟进' && jobs.follows.cancel(source)) return finish('这条提醒已经取消。');
+          return finish('这件事没有在持续跟进。');
+        }
+        return finish((await tracking.start(source)).reply);
+      } catch (error) { return finish('跟进设置没有变。' + messageForError(error)); }
+    }
     const command = message.replace(/[，。！？、\s]/g, '').replace(/^(?:请帮我|帮我|请)/, '')
       .replace(/^(?:Issue|PR)?#\d+/i, '').replace(/(?:Issue|PR)?#\d+$/i, '');
     const schedule = command.match(/^(明早|明天早上?|周[日一二三四五六天](?:早上|上午)?)(?:如果|要是)?(还没回|没回|没回复|还没回复|没回信)?(?:再)?提醒我(?:一下|看看|跟进)?$/);
-    const cancel = /^(?:取消提醒|取消跟进|停止跟进|不用再提醒我了)$/.test(command);
+    const cancel = /^(?:取消提醒|不用再提醒我了)$/.test(command);
     const hold = /^(?:先别|不要|先不要|暂停|别)(?:发布|发出去|合入|合并|提交|发评论)(?:了)?$/.test(command);
     const release = command === '恢复发布';
     if (release && !/^(?:恢复发布(?:PR|Issue)?#\d+|(?:PR|Issue)?#\d+恢复发布)$/i.test(message.replace(/\s/g, ''))) {
@@ -124,7 +177,7 @@ export function chatRuntime(generate, jobs, model) {
     let focus = ref && (!target || ref.input.url === target.url) ? ref.input : target?.thread ? { ...target, kind: 'mail' } : undefined;
     const query = !numbers.length && command.match(/^(?:再)?(?:看看|查一下|查查)(.{1,30}?)(?:的)?(?:回信|回复|邮件)$/);
     if (query) {
-      const candidates = jobs.follows.active().filter(w => w.thread &&
+      const candidates = [...jobs.follows.active(), ...tracking.list()].filter(w => w.thread &&
         [w.title, w.party].some(text => text?.toLowerCase().includes(query[1].toLowerCase())));
       if (candidates.length !== 1) return finish('没能唯一确定这封邮件。请在 Gmail 连接器里选择要跟进的往来。');
       focus = candidates[0];

@@ -106,13 +106,13 @@ export function gmail(env, accounts, send = request) {
       const m = await get('/messages/' + encodeURIComponent(id) + '?' + fields + '&fields=threadId,internalDate,labelIds,payload(headers)');
       if (!m.labelIds?.includes('SENT') || !m.threadId || seen.has(m.threadId)) continue;
       seen.add(m.threadId);
-      results.push({ thread: m.threadId, title: header(m, 'subject') || '（无主题）', to: header(m, 'to'), at: Number(m.internalDate) });
+      results.push({ owner, thread: m.threadId, title: header(m, 'subject') || '（无主题）', to: header(m, 'to'), at: Number(m.internalDate) });
     }
     if (owner !== account()?.email) throw new Problem('邮箱已变更，请重新同步',409);
     return results;
   }
 
-  async function thread(id, owner) {
+  async function thread(id, owner, { includeIncoming = false } = {}) {
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id) || !owner || account()?.email !== owner) throw new Problem('请核对 Gmail 账号与会话', 403);
     const data = await get('/threads/' + id + '?' + fields + '&fields=id,messages(id,internalDate,labelIds,payload(headers))');
     if (account()?.email !== owner || data.id !== id || !data.messages?.length ||
@@ -130,8 +130,12 @@ export function gmail(env, accounts, send = request) {
     const subject = header(last, 'subject');
     const canDraft = outgoing && address && address.toLowerCase() !== owner.toLowerCase() &&
       /^<[^<>\s]+>$/.test(messageId) && subject.length > 0 && subject.length <= 180;
+    const sent = messages.findLast(m => m.labelIds.includes('SENT'));
+    const incoming = includeIncoming ? messages.filter(m => !m.labelIds.some(label => ['SENT', 'TRASH', 'SPAM'].includes(label))) : [];
     return { owner, thread: id, url: link(id), title: subject || '（无主题）', at: Number(last.internalDate),
-      outgoing, party: outgoing ? to : header(last, 'from'), sentBefore: messages.some(m => m.labelIds.includes('SENT')),
+      outgoing, party: outgoing ? to : header(last, 'from'), sentBefore: !!sent,
+      sentTitle: includeIncoming && sent ? header(sent, 'subject') || '（无主题）' : undefined,
+      incoming: includeIncoming ? incoming.map(m => ({ id: m.id, at: Number(m.internalDate), from: header(m, 'from').slice(0, 120) })) : undefined,
       version: digest([owner, id, messages.map(m => m.id), outgoing, to, messageId, subject]),
       reply: canDraft ? { to: address, messageId, subject } : undefined };
   }

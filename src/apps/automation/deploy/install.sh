@@ -13,7 +13,7 @@ if getent passwd bifang >/dev/null || [ -n "$(ss -lntH 'sport = :8787')" ]; then
 fi
 install -d -m 0755 /opt/bifang/plugins
 install -m 0755 node bifang-review /opt/bifang/
-install -m 0644 cli.mjs server.mjs common.mjs queue.mjs followups.mjs personal.mjs conversation.mjs prompts.mjs oauth.mjs repair.mjs /opt/bifang/
+install -m 0644 cli.mjs server.mjs common.mjs queue.mjs briefing.mjs tracking.mjs followups.mjs personal.mjs conversation.mjs prompts.mjs oauth.mjs repair.mjs /opt/bifang/
 install -m 0644 plugins/github.mjs plugins/gmail.mjs /opt/bifang/plugins/
 install -m 0755 deploy/bifang /usr/local/bin/bifang
 install -m 0644 deploy/bifang.service /etc/systemd/system/bifang.service

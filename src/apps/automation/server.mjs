@@ -23,19 +23,12 @@ async function read(req) {
 
 const messageForError = error => error instanceof Problem ? error.message : '连接失败，请检查网络或主机配置';
 
-function localParts(now, timeZone) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
-  }).formatToParts(now).filter(item => item.type !== 'literal').map(item => [item.type, item.value]));
-  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour), minute: Number(parts.minute) };
-}
-
-function digestBody(day, items, hours, unavailable) {
+function digestBody(day, items, hours, unavailable, source) {
   const mail = items.filter(item => item.input.kind === 'mail');
   const github = items.filter(item => item.input.kind === 'merge');
   const counts = [];
-  if (mail.length || !unavailable.includes('Gmail')) counts.push('新增 ' + mail.length + ' 封邮件');
-  if (github.length || !unavailable.includes('GitHub')) counts.push('GitHub 合入 ' + github.length + ' 个 PR');
+  if (source !== 'github' && (mail.length || !unavailable.includes('Gmail'))) counts.push('新增 ' + mail.length + ' 封邮件');
+  if (source !== 'gmail' && (github.length || !unavailable.includes('GitHub'))) counts.push('GitHub 合入 ' + github.length + ' 个 PR');
   const lines = [`毕方每日晨报 · ${day}`];
   if (counts.length) lines.push((unavailable.length ? '已同步记录中，' : '') + '过去 ' + hours + ' 小时' + counts.join('，') + '。');
   if (mail.length) {
@@ -107,10 +100,8 @@ export function host(env, send, githubSource) {
   }), { timeZone, hour });
   const state = {};
   const syncing = new Set();
-  const digestHour = hour;
   const digestWindowHours = Math.max(1, Number(env.AUTOMATION_DIGEST_WINDOW_HOURS || 24));
-  localParts(new Date(), timeZone);
-  if (digestHour < 0 || digestHour > 23 || !Number.isFinite(digestWindowHours)) throw new Problem('晨报时间配置无效');
+  if (!Number.isFinite(digestWindowHours)) throw new Problem('晨报时间配置无效');
   async function sync(name) {
     if (syncing.has(name)) return;
     syncing.add(name);
@@ -136,30 +127,59 @@ export function host(env, send, githubSource) {
     ? chatRuntime((...args) => sdkDraft(env, ...args), jobs, env.REVIEW_MODEL)
     : undefined;
   function snapshot(offset) {
-    return { personal: jobs.personal.snapshot(), quietDrafts: jobs.follows.quiet(), watches: jobs.follows.active(), chat: chat ? { model: env.REVIEW_MODEL, persistent: true, concurrent: true } : undefined, jobs: jobs.snapshot(30, offset).jobs, plugins: services(), digest: jobs.latestDigest() };
+    return {
+      tracking: jobs.follows.tracking.list(), briefing: jobs.briefing.status(), personal: jobs.personal.snapshot(),
+      quietDrafts: jobs.follows.quiet(), watches: jobs.follows.active(),
+      chat: chat ? { model: env.REVIEW_MODEL, persistent: true, concurrent: true } : undefined,
+      jobs: jobs.snapshot(30, offset).jobs, plugins: services(), digest: jobs.latestDigest()
+    };
+  }
+
+  function previewDigest(now, plan) {
+    const { day } = jobs.briefing.local(now);
+    const { source, days } = plan;
+    const last = jobs.latestDigest();
+    const created = now.getTime();
+    const hourMs = 3600000;
+    // Include the weekend in Monday's report. Do not repeat the previous
+    // report's arrivals or replay a long backlog after a pause.
+    const monday = days === 'weekdays' && new Date(day + 'T00:00Z').getUTCDay() === 1;
+    const window = (digestWindowHours + (monday ? 48 : 0)) * hourMs;
+    // Anchor consecutive runs to the previous checkpoint, even if polling
+    // drift or a DST change stretches the local day beyond 24 hours.
+    const consecutive = last && Date.parse(day) - Date.parse(last.day) === (monday ? 72 : 24) * hourMs;
+    const since = consecutive && digestWindowHours >= 24 ? last.created + 1 :
+      Math.max(created - window, last ? last.created + 1 : 0);
+    const items = jobs.itemsSince(since, created + 1).filter(({ input }) =>
+      source === 'both' || input.kind === (source === 'gmail' ? 'mail' : 'merge'));
+    const selected = services().filter(p => source === 'both' || p.name.toLowerCase() === source);
+    const unavailable = selected.filter(p => p.error || !p.checked).map(p => p.name);
+    const mailCount = items.filter(item => item.input.kind === 'mail').length;
+    const githubCount = items.length - mailCount;
+    const hours = Math.max(0.1, Math.ceil((created - since) / hourMs * 10) / 10);
+    const body = digestBody(day, items, hours, unavailable, source);
+    const entries = ['mail', 'merge'].flatMap(kind => items.filter(row => row.input.kind === kind).slice(0, 12)
+      .map(({ input }) => ({ kind, title: String(input.title || '（无标题）').slice(0, 180),
+        target: String(input.target || '').slice(0, 160), url: input.url,
+        at: input.received || input.mergedAt, summary: input.summary?.slice(0, 240) })));
+    return { day, created, body, mailCount, githubCount, entries, unavailable, source, since };
   }
 
   async function generateDailyDigest(now = new Date()) {
-    const local = localParts(now, timeZone);
-    if (local.hour < digestHour) return null;
-    if (syncing.size) return null;
-    if (jobs.digestFor(local.day)) return jobs.digestFor(local.day);
-    const items = jobs.itemsSince(now.getTime() - digestWindowHours * 60 * 60 * 1000, now.getTime() + 1)
-      .filter(item => ['mail', 'merge'].includes(item.input.kind));
-    if (!items.length && !Object.values(state).some(provider => provider.checked)) return null;
-    const mailCount = items.filter(item => item.input.kind === 'mail').length;
-    const githubCount = items.filter(item => item.input.kind === 'merge').length;
-    const unavailable = services().filter(p => p.error || !p.checked).map(p => p.name);
-    // Keep the daily checkpoint even when it is quiet. Otherwise a later
-    // arrival could trigger a surprise "morning" push in the afternoon.
-    const body = digestBody(local.day, items, digestWindowHours, unavailable);
-    const saved = jobs.saveDigest(local.day, body, mailCount, githubCount);
+    const plan = jobs.briefing.status(now);
+    if (!plan.enabled || (plan.source === 'both' ? syncing.size : syncing.has(plan.source))) return null;
+    if (!plan.due) return jobs.digestFor(jobs.briefing.local(now).day) ?? null;
+    const { day, body, mailCount, githubCount, created, ...details } = previewDigest(now, plan);
+    if (!mailCount && !githubCount && !Object.entries(state).some(([name, provider]) =>
+      (plan.source === 'both' || plan.source === name) && provider.checked)) return null;
+    // A quiet checkpoint prevents a surprise afternoon notification.
+    const saved = jobs.saveDigest(day, body, mailCount, githubCount, created, details);
     if (notifyUrl && saved && (mailCount || githubCount)) {
       try {
         await fetch(notifyUrl, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
           headers: { 'Content-Type': 'application/json', ...(env.AUTOMATION_NOTIFY_BEARER ? { Authorization: 'Bearer ' + env.AUTOMATION_NOTIFY_BEARER } : {}) },
-          body: JSON.stringify({ event: 'daily_digest', title: '毕方每日晨报', ...saved })
+          body: JSON.stringify({ event: 'daily_digest', title: '毕方每日晨报', day, body, mailCount, githubCount, created })
         });
       } catch {
         // The digest remains available through /api/jobs even when the optional notifier is offline.
@@ -214,6 +234,7 @@ export function host(env, send, githubSource) {
         return reply(await chat.send(input));
       }
       if (req.method === 'GET' && path === '/api/status') {
+        const plan = jobs.briefing.status();
         return reply({
           services: services().map(({ name, scope, checked, error, connect }) => ({
             name, checked, connect, connected: Boolean(checked && !error && !connect),
@@ -221,7 +242,7 @@ export function host(env, send, githubSource) {
           })),
           review: { engine: env.BIFANG_REVIEW_BIN ? 'OpenBitFun SDK' : 'HTTP', configured: hasModel },
           githubNotifications: { enabled: Boolean(githubNotify), ...jobs.notificationStatus() },
-          digest: { timeZone, hour: digestHour, latest: jobs.latestDigest()?.day || null, notifications: Boolean(notifyUrl) }
+          digest: { ...plan, hour: Number(plan.time.slice(0, 2)), latest: jobs.latestDigest()?.day || null, notifications: Boolean(notifyUrl) }
         });
       }
       if (req.method === 'GET' && path === '/api/activity') {
@@ -235,6 +256,13 @@ export function host(env, send, githubSource) {
         return reply(goal[1] ? jobs.personal.change(Number(goal[1]), body?.version, body?.action, body?.index)
           : jobs.personal.create(body?.title, body?.steps ?? []));
       }
+      if (post && path === '/api/briefing') {
+        return reply(jobs.briefing.save(JSON.parse((await read(req)).toString())));
+      }
+      if (req.method === 'GET' && path === '/api/briefing/preview') {
+        const now = new Date();
+        return reply(previewDigest(now, jobs.briefing.status(now)));
+      }
       if (post && path === '/api/preferences') {
         const input = JSON.parse((await read(req)).toString());
         if (typeof input?.quietDrafts !== 'boolean') throw new Problem('请指定草稿提醒偏好', 400);
@@ -242,6 +270,21 @@ export function host(env, send, githubSource) {
         return reply({ quietDrafts: jobs.follows.quiet() });
       }
       if (req.method === 'GET' && path === '/api/gmail/sent') return reply(await plugins.gmail.sent());
+      if (post && path === '/api/tracking') {
+        const input = JSON.parse((await read(req)).toString());
+        if (input?.action === 'stop' && typeof input.id === 'string') {
+          return reply({ stopped: jobs.follows.tracking.stop(input.id) });
+        }
+        if (input?.action !== 'start' || (input.thread != null && input.number != null)) throw new Problem('请指定跟进事项', 400);
+        if (input.thread != null) {
+          if (typeof input.thread !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.thread) ||
+              !input.owner || input.owner !== plugins.gmail.describe().scope) throw new Problem('请重新选择发件和账号', 409);
+          return reply(await jobs.follows.tracking.start({ kind: 'mail', thread: input.thread, owner: input.owner }));
+        }
+        const ref = Number.isSafeInteger(input.number) && input.number > 0 && jobs.reference(input.number);
+        if (!ref || !['pr','issue'].includes(ref.input.kind) || ref.input.url !== input.url) throw new Problem('请重新选择原帖', 409);
+        return reply(await jobs.follows.tracking.start(ref.input));
+      }
       if (post && (path === '/api/follow' || path === '/api/unfollow')) {
         const input = JSON.parse((await read(req)).toString());
         if (input?.thread ? typeof input.thread !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.thread)
@@ -290,7 +333,10 @@ export function host(env, send, githubSource) {
     };
     refresh();
     const timer = setInterval(refresh, 60000);
-    const followTimer = setInterval(() => { void jobs.follows.tick(); }, 5000);
+    const followTimer = setInterval(() => {
+      void jobs.follows.tick();
+      void jobs.follows.tracking.tick().catch(() => console.error('持续跟进未完成，请检查主机存储'));
+    }, 5000);
     const digestTimer = setInterval(() => { void generateDailyDigest(); }, 30000);
     void generateDailyDigest();
     let busy = 0;
