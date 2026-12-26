@@ -1,4 +1,7 @@
-import { effect, Keyboard, keyboardFrame, openUrl, Scroll, signal, View } from "nsh";
+import { AlertDialog } from "nsh/base";
+import { TrackingList } from "../components/Tracking";
+import { BriefingRow } from "../components/BriefingRow";
+import { computed, effect, Keyboard, keyboardFrame, openUrl, Scroll, signal, View } from "nsh";
 import { hostSession, type ConnectorSession } from "../runtime/host";
 import { navigation, openChat } from "../navigation";
 import { access, allowedLink, hostOrigin, labels, serviceState, type Job, type PluginIntent, type Provider } from "../domain/plugins";
@@ -70,7 +73,7 @@ export function ConnectorDetail(p: { session: ConnectorSession; service: PluginI
   const state = () => serviceState(data(), id);
   const plugin = () => state().plugin;
   const google = id === "gmail";
-  type Sent = { title: string; to: string; at: number; thread: string };
+  type Sent = { owner?: string; title: string; to: string; at: number; thread: string };
   const sent = signal<Sent[] | null>(null);
   function toggleSent() {
     if (sent()) return sent.set(null);
@@ -81,6 +84,17 @@ export function ConnectorDetail(p: { session: ConnectorSession; service: PluginI
       await p.session.api(stop ? "unfollow" : "follow", { thread, conditional: true });
       await refresh(0);
     });
+  }
+  async function selectMail(mail: Sent, once: boolean, trackingId?: string) {
+    if (trackingId) return p.session.track({ action: "stop", id: trackingId });
+    if (once || !data()?.tracking || !mail.owner) return track(mail.thread, once);
+    const choice = await AlertDialog.show({
+      title: mail.title, description: "持续跟进只在收到回信时提醒。选择明早提醒，届时还没收到回信会帮你拟一份追问。",
+      actions: [{ id: "replies", label: "有回信时告诉我" }, { id: "once", label: "明早没回再提醒我" },
+        { id: "cancel", label: "取消", role: "cancel" }]
+    });
+    if (choice.action === "once") track(mail.thread, false);
+    if (choice.action === "replies") await p.session.track({ action: "start", thread: mail.thread, owner: mail.owner });
   }
   const scope = () => plugin()?.scope;
   const cta = () => {
@@ -131,15 +145,17 @@ export function ConnectorDetail(p: { session: ConnectorSession; service: PluginI
           })}/>
       </ListGroup> : null}
       {google && state().connected && plugin()?.tracking ? <ListGroup title="等待回信"
-        footer="选择一封已发送邮件，毕方会留意回信。到明天晨报时间还没收到回信时，会在主对话提醒你。单一收件人且可回复时，会备好追问草稿。">
+        footer={data()?.tracking ? "选择一封发件，持续留意回信，或约定明早核对一次。" :
+          "选择一封已发送邮件，明早还没收到回信时，会在主对话提醒你。"}>
         <ListRow title={sent() ? "收起最近发件" : "从最近发件中选择"} icon="mail" testID="show-sent"
           onPress={toggleSent} divider={!!sent()}/>
         {sent()?.length === 0 ? <ListRow title="没有最近发件" divider={false}/> : null}
         {sent()?.map((m, index) => {
           const watch = data()?.watches?.find(w => w.thread === m.thread);
+          const ongoing = data()?.tracking?.find(w => w.thread === m.thread && w.owner === m.owner);
           return <ListRow title={m.title} subtitle={m.to + " · " + new Date(m.at).toLocaleDateString()}
-            testID={"track-sent-" + index} value={watch ? "取消跟进" : "跟进"} valueTone="link"
-            divider={index !== sent()!.length - 1} onPress={() => track(m.thread, !!watch)}/>;
+            testID={"track-sent-" + index} value={ongoing ? "停止跟进" : watch ? "取消跟进" : "跟进"} valueTone="link"
+            divider={index !== sent()!.length - 1} onPress={() => void selectMail(m, !!watch, ongoing?.id)}/>;
         })}
       </ListGroup> : null}
       {google && (state().connect === "search" || plugin()?.detail?.startsWith("收件箱搜索")) ?
@@ -202,10 +218,10 @@ export function PluginsScreen(p: { setupHost?: boolean }) {
       </ListGroup> : null}
 
       {data() ? <ListGroup title="自动化" footer="本次连接期间，通知会显示仓库名和任务标题。">
-        <ListRow testID="connector-activity" title="每日晨报与任务记录" icon="bell"
+        <ListRow testID="connector-activity" title={data()?.briefing ? "晨报与任务记录" : "每日晨报与任务记录"} icon="bell"
           value={data()?.jobs.length ? data()!.jobs.length + " 项" : data()?.digest?.day}
           onPress={() => navigation.push({ name: "automation_activity", session })}/>
-        <ListRow title="GitHub 任务通知" icon="link" value={session.alerts() ? "已开启" : "开启"}
+        <ListRow title={data()?.tracking ? "任务与跟进通知" : "GitHub 任务通知"} icon="link" value={session.alerts() ? "已开启" : "开启"}
           testID="github-alerts" divider={false} onPress={session.toggleAlerts}/>
       </ListGroup> : null}
     </Scroll>
@@ -221,6 +237,8 @@ export function AutomationActivity(p: { session: ConnectorSession }) {
       data.set(p.session.latest());
     }
   });
+  const connected = computed(() => !!data());
+  const hasTracking = computed(() => !!data()?.tracking?.length);
   const confirm = signal<Job | null>(null);
   const hostOpen = signal(false);
   function connect(provider: Provider) {
@@ -237,8 +255,8 @@ export function AutomationActivity(p: { session: ConnectorSession }) {
   return <Screen large title="自动化" back={() => navigation.pop()}>
     <Scroll class="flex-1" contentClass="px-5 pt-2 pb-10 gap-5">
       {warning() && !hostOpen() ? <Feedback tone="warning" message={warning()}/> : null}
-      {!data() ? <Action title="重新连接主机" onPress={() => hostOpen.set(true)}/> : <View class="gap-3">
-        {data()?.digest ? <View class="rounded-[14px] bg-card ios:bg-grouped-row p-4 gap-2">
+      {!connected() ? <Action title="重新连接主机" onPress={() => hostOpen.set(true)}/> : <View class="gap-3">
+        {data()?.briefing ? <BriefingRow session={p.session} plan={data()!.briefing!}/> : data()?.digest ? <View class="rounded-[14px] bg-card ios:bg-grouped-row p-4 gap-2">
           <View class="flex-row items-center justify-between gap-2">
             <View class="flex-row items-center gap-2"><ControlIcon name="bell" size={17} tone="muted"/><Copy bold size={16}>每日晨报</Copy></View>
             <Copy size={12} muted>{data()!.digest!.day}</Copy>
@@ -247,7 +265,8 @@ export function AutomationActivity(p: { session: ConnectorSession }) {
           <Copy size={12} muted>由主机生成。推送需在主机上另行配置。</Copy>
         </View> : null}
 
-        {data()?.watches?.length ? <ListGroup title="正在跟进">
+        {hasTracking() ? <TrackingList session={p.session}/> : null}
+        {data()?.watches?.length ? <ListGroup title={data()?.tracking ? "定时提醒" : "正在跟进"}>
           {data()?.watches?.map((w, i) => <ListRow title={w.title || w.target || "Gmail 邮件"}
             subtitle={new Date(w.due).toLocaleString()} value="取消提醒" divider={i !== data()!.watches!.length - 1}
             onPress={() => void run(async () => {

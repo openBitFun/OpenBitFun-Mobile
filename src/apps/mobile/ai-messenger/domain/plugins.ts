@@ -1,3 +1,5 @@
+import type { BriefingPlan, DailyDigest } from "./briefing.ts";
+export type { DailyDigest } from "./briefing.ts";
 export const labels = {
   cancelled: "已停止", ready: "待派发", merging: "正在合并", merged: "已合并", merge_uncertain: "请核对合并结果",
   queued: "等待处理", running: "处理中", needs_permission: "等待授权", failed: "处理失败",
@@ -45,15 +47,18 @@ export function taskNotice(job: Job) {
   if (!event) return;
   return { title: event + " · " + job.target.split(" · ")[0], body: job.title.slice(0, 160), id: "github:" + job.id };
 }
-export type DailyDigest = {
-  day: string; body: string; mailCount: number; githubCount: number; created: number;
-};
 export type Goal = {
   id: number; title: string; state: "active" | "paused" | "completed"; version: number;
   steps: { text: string; done: boolean }[];
 };
 export type Activity = { seq: number; at: number; kind: string; event: string; subject: string; job?: string; version?: string };
+export type Tracking = {
+  id: string; kind: "mail" | "issue" | "pr"; title: string; target?: string; url: string;
+  thread?: string; owner?: string; number?: number; checked: number; error: boolean;
+  ci?: "failed" | "passed" | "none" | "partial" | "unknown" | "pending" | "other";
+};
 export type Snapshot = {
+  tracking?: Tracking[];
   personal?: { goals: Goal[]; activity: Activity[]; turns: { id: string; status: string }[] };
   chat?: { model: string; persistent: boolean; concurrent?: boolean };
   quietDrafts?: boolean;
@@ -61,6 +66,7 @@ export type Snapshot = {
   jobs: Job[];
   plugins: { tracking?: boolean; compose?: boolean; readOnly?: boolean; allowMerge?: boolean; cliAuthor?: string; createDraft?: boolean;
     name: string; scope: string; detail: string; connect?: Provider; error?: string; checked?: number }[];
+  briefing?: BriefingPlan;
   digest?: DailyDigest | null;
 };
 

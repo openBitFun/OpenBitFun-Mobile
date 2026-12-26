@@ -1,3 +1,4 @@
+import { TrackCode } from "../components/Tracking";
 import { openUrl, Scroll, signal, View } from "nsh";
 import { navigation } from "../navigation";
 import { allowedLink, type Repair } from "../domain/plugins";
@@ -78,6 +79,7 @@ export function RepairScreen(p: { session: ConnectorSession; id: string }) {
           </View>
         </>}
         {warning() ? <Feedback tone="warning" message={warning()}/> : null}
+        <TrackCode session={p.session} job={job()!}/>
         <View class="grow justify-end gap-2">
           {!plan() ? <Action testID="propose" variant="primary" title={working() ? "正在生成修改并复核…" : "生成修复建议"} busy={busy()} onPress={() => act("propose")}/>
             : plan()!.stage === "proposed" ? <>

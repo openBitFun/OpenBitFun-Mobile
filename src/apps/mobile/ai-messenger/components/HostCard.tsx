@@ -1,4 +1,7 @@
-import { Clipboard, openUrl, View } from "nsh";
+import { trackingGoal } from "../domain/personal";
+import { activeTab } from "../store";
+import { calendarDay, digestSummary } from "../domain/briefing";
+import { Clipboard, Keyboard, openUrl, View } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
 import type { FollowUpdate, TimelineItem } from "../domain/hostChat";
 import { allowedLink, githubMessage } from "../domain/plugins";
@@ -9,15 +12,15 @@ import { ControlIcon, Copy } from "../ui";
 export function HostCard(p: { item: TimelineItem }) {
   if (p.item.update) return <FollowMessage update={p.item.update}/>;
   const digest = p.item.digest;
-  if (digest) return <Button testID="chat-digest" class="rounded-[14px] bg-card ios:bg-grouped-row px-4 py-3 gap-2"
-    onPress={() => navigation.push({ name: "automation_activity", session })}>
-    <View class="flex-row items-center gap-2">
-      <ControlIcon name="bell" size={17}/>
-      <Copy size={16} bold class="flex-1">每日晨报</Copy>
-      <Copy size={13} muted>{digest.day}</Copy>
-    </View>
-    <Copy size={15} lines={6}>{digest.body.split("\n").slice(1).join("\n").trim() || digest.body}</Copy>
-  </Button>;
+  if (digest) return <View class="px-1 py-1.5 items-start">
+    <Copy size={17}>{"早上好。" + digestSummary(digest) + "。" +
+      (digest.unavailable?.length ? digest.unavailable.join("、") + " 还没同步完。" : "")}</Copy>
+    {digest.entries?.length ? <Copy size={15} muted lines={2} class="mt-2">{digest.entries[0].title}</Copy> : null}
+    <Button testID="chat-digest" class="min-h-11 justify-center"
+      onPress={() => navigation.push({ name: "digest", session, digest })}>
+      <Copy size={15} class="text-obf-link">{"查看 " + calendarDay(digest.day) + "的晨报"}</Copy>
+    </Button>
+  </View>;
   const job = p.item.job!;
   const message = githubMessage(job);
   const current = () => session.job(job.id)?.revision === job.revision;
@@ -90,6 +93,8 @@ export function HostCard(p: { item: TimelineItem }) {
 function FollowMessage(p: { update: FollowUpdate }) {
   const note = p.update;
   const draft = note.draft;
+  const following = () => note.trackingId && session.latest()?.tracking?.some(item => item.id === note.trackingId);
+  const goal = () => trackingGoal(session.latest(), note);
   async function inspect() {
     if (!draft) return;
     const canSave = draft.state === "preview";
@@ -118,9 +123,19 @@ function FollowMessage(p: { update: FollowUpdate }) {
       if (job) navigation.push({ name: job.repair && job.repairOptions ? "repair" : "code_task", id: job.id, session });
       else navigation.push({ name: "automation_activity", session });
     }}><Copy size={15} class="text-obf-link">查看任务</Copy></Button> : null}
-    {note.url ? <Button class="min-h-11 justify-center" onPress={() => void session.run(async () => {
-      if (!(await openUrl(allowedLink(note.url!))).opened) throw new Error("无法打开原文");
-    })}><Copy size={15} class="text-obf-link">{note.mail ? "查看邮件往来" : "查看 GitHub 原帖"}</Copy></Button> : null}
+    {goal() ? <Button testID="tracking-goal" class="min-h-11 justify-center"
+      onPress={() => { Keyboard.dismiss(); session.goalId.set(goal()?.id ?? null); activeTab.set("此刻"); }}>
+      <Copy size={15} class="text-obf-link">{"核对目标 · " + goal()!.title}</Copy>
+    </Button> : null}
+    {note.url || following() ? <View class="w-full flex-row items-center flex-wrap gap-5">
+      {note.url ? <Button class="min-h-11 justify-center" onPress={() => void session.run(async () => {
+        if (!(await openUrl(allowedLink(note.url!))).opened) throw new Error("无法打开原文");
+      })}><Copy size={15} class="text-obf-link">{note.mail ? "查看邮件往来" : "查看 GitHub 原帖"}</Copy></Button> : null}
+      {following() ? <Button class="min-h-11 justify-center" disabled={session.busy()} testID={"chat-stop-" + note.id}
+        onPress={() => void session.track({ action: "stop", id: note.trackingId! })}>
+        <Copy muted size={14}>停止跟进</Copy>
+      </Button> : null}
+    </View> : null}
     {draft?.state === "saved" ? <Copy muted size={14}>已保存到 Gmail 草稿箱，尚未发送。</Copy> :
       draft?.state === "uncertain" ? <Copy muted size={14}>保存结果未确认，请到 Gmail 核对。</Copy> :
       draft?.state === "expired" ? <Copy muted size={14}>邮件状态已更新，旧草稿已过期。</Copy> : null}

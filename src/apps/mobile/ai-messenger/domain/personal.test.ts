@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hostPresence, personalWork, issuesFor } from "./personal.ts";
+import { hostPresence, personalWork, issuesFor, trackingGoal } from "./personal.ts";
 import { githubMessage, type Job, type Snapshot } from "./plugins.ts";
 
 test("avatar status reflects actual work, pending choices and scheduled follow-ups", () => {
@@ -42,4 +42,22 @@ test("a verified PR and the proposed fix for its issue share one decision only f
   assert.equal(personalWork(data).decisions.length, 2);
   issue.status = "failed";
   assert.equal(personalWork(data).decisions.length, 2);
+});
+
+test("progress only suggests a unique active goal in the matching repo", () => {
+  const note = { number: 19, url: "https://github.com/demo/mobile/pull/19" };
+  const step = { text: "确认 PR #19 的测试", done: false };
+  const goal = { title: "周五发版", state: "active" as const, id: 1, steps: [step], version: 1 };
+  const data: Snapshot = { plugins: [{ name: "GitHub", scope: "demo/mobile", detail: "" }],
+    jobs: [], personal: { goals: [goal], turns: [], activity: [] } };
+  assert.equal(trackingGoal(data, note), goal);
+  assert.equal(trackingGoal(data, { ...note, url: "https://github.com/other/repo/pull/19" }), undefined);
+  step.done = true;
+  assert.equal(trackingGoal(data, note), undefined);
+  step.done = false;
+  step.text = "核对 #190 和 other/repo#19";
+  assert.equal(trackingGoal(data, note), undefined);
+  step.text = "测试 #19";
+  data.personal!.goals.push({ ...goal, id: 2 });
+  assert.equal(trackingGoal(data, note), undefined);
 });

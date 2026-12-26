@@ -1,3 +1,4 @@
+import { TrackCode } from "../components/Tracking";
 import { issuesFor } from "../domain/personal";
 import { Clipboard, openUrl, Scroll, signal, View } from "nsh";
 import { allowedLink, labels } from "../domain/plugins";
@@ -83,6 +84,7 @@ export function CodeTask(p: { session: ConnectorSession; id: string }) {
               copied.set(item.revision);
             })}/> : null}
           {job()!.canMerge ? <Action testID="merge-task" title="合并到 main" onPress={() => confirm.set({ action: "merge", revision: job()!.revision })}/> : null}
+          <TrackCode session={p.session} job={job()!}/>
           {p.session.data()?.watches && number() && !job()!.local ? <Action variant="quiet" disabled={busy()}
             title={watch() ? "取消提醒 · " + new Date(watch()!.due).toLocaleString() : "明早再提醒我"}
             onPress={() => void run(async () => {

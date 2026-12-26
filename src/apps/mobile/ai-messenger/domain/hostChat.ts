@@ -2,11 +2,12 @@ import type { DailyDigest, Job } from "./plugins.ts";
 import type { Message } from "./types.ts";
 
 export type HostTurn = {
-  id: string; message: string; model: string; created: number; finished?: number; reply?: string; reviewId?: string;
+  id: string; message: string; model: string; created: number; finished?: number; reply?: string; reviewId?: string; briefing?: boolean;
   status: "queued" | "running" | "completed" | "cancelled" | "interrupted" | "failed" | "unknown";
 };
 export type Cursor = { key: string; at: number };
 export type FollowUpdate = {
+  trackingId?: string; ended?: boolean; number?: number;
   id: string; jobId?: string; body: string; at: number; url?: string; mail: boolean; title?: string; due?: number;
   draft?: { to: string; subject: string; body: string; state: "preview" | "saving" | "saved" | "uncertain" | "expired" };
 };

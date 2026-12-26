@@ -1,3 +1,4 @@
+import { tracking } from './tracking.mjs';
 import { digest, Problem } from './common.mjs';
 
 // A weekday refers to the next occurrence in the host's local calendar.
@@ -46,6 +47,8 @@ export function followups(db, plugins, { timeZone = 'Asia/Shanghai', hour = 8 } 
     const watching = db.prepare('SELECT due FROM watches WHERE id=?').get(row.watch);
     const latest = !db.prepare('SELECT 1 FROM updates WHERE watch=? AND rowid>?').get(row.watch, row.rowid);
     return { id, at: row.at, body: row.body, url: row.url, title: facts?.title,
+      trackingId: facts?.trackingId, ended: facts?.ended,
+      number: facts?.trackingId ? facts.number : undefined,
       due: latest ? watching?.due : undefined, mail: !!facts?.thread,
       draft: row.draft ? { body: row.draft, to: facts.reply.to, state: row.state, subject: facts.reply.subject } : undefined };
   }
@@ -84,6 +87,7 @@ export function followups(db, plugins, { timeZone = 'Asia/Shanghai', hour = 8 } 
       let facts;
       if (s.kind === 'mail') {
         facts = await plugins.gmail.thread(s.thread, s.owner);
+        if (tracker.find(s)) throw new Problem('已在持续跟进，切换为单次提醒前请先停止跟进。', 409);
         if (conditional && !facts.outgoing) throw new Problem('最近一封是来信，没有待追问的发件。', 409);
       } else if (!plugins.github?.check || !s.number || !s.url?.startsWith('https://github.com/' + plugins.github.describe().scope + '/')) {
         throw new Problem('无法定位原帖，请重新选择', 409);
@@ -153,7 +157,24 @@ export function followups(db, plugins, { timeZone = 'Asia/Shanghai', hour = 8 } 
       }
     } finally { active.delete(row.watch); }
   }
+  const tracker = tracking(db, plugins, record);
   return { schedule, cancel, tick, view, saveDraft, sourceOf,
+    tracking: { ...tracker, async start(source, now) {
+      if (source.kind !== 'mail') return tracker.start(sourceOf(source), now);
+      const key = watchId(source);
+      if (active.has(key) || db.prepare('SELECT 1 FROM watches WHERE id=?').get(key)) {
+        throw new Problem('正在核对或已有单次提醒，请先在「此刻」确认。', 409);
+      }
+      active.add(key);
+      try { return await tracker.start(sourceOf(source), now); }
+      finally { active.delete(key); }
+    } },
+    async sentByTitle(title) {
+      const matches = (await plugins.gmail.sent()).filter(item => item.title === title);
+      if (matches.length !== 1) throw new Problem('最近发件里没能唯一确定这封邮件，请在 Gmail 连接器里选择。', 409);
+      const { owner, thread } = matches[0];
+      return { kind: 'mail', owner, thread };
+    },
     quiet: () => !!db.prepare("SELECT value FROM preferences WHERE name='quietDrafts'").get()?.value,
     setQuiet: on => db.prepare("INSERT OR REPLACE INTO preferences VALUES ('quietDrafts',?)").run(+on),
     async mailStatus(source) {

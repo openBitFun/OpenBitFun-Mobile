@@ -45,7 +45,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     const device = deviceById(p.state, s.deviceId);
     return !!device?.online && !device.presenceUnknown && device.awarenessEnabled !== false;
   }));
-  const personal = () => hostSession.remote() && !!hostSession.latest()?.personal;
+  const personal = computed(() => hostSession.remote() && !!hostSession.latest()?.personal);
   const quiet = () => !personal() && !interrupted().length && !artifacts().length && !p.approvals.length &&
     !progress().length && !activeRemoteSessions().length && !reminders() && !calendar() && !pinnedMiniApps().length;
   const savedCount = () => drafts().length + memos().length;

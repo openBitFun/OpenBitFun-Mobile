@@ -32,12 +32,12 @@ export function hostPresence(snapshot: Snapshot | null, replying: boolean) {
   }
   if (replying || snapshot.personal?.turns.length) return { mood: "running", label: "正在回复" } as const;
   if (decisions.length) return { mood: "awaiting", label: decisions.length + " 项等你决定" } as const;
-  const watches = snapshot.watches?.length;
+  const watches = (snapshot.watches?.length ?? 0) + (snapshot.tracking?.length ?? 0);
   return { mood: "idle", label: watches ? "跟进中 · " + watches + " 项" : "在这里" } as const;
 }
 
 const events: Record<string, string> = {
-  ...labels, scheduled: "已设提醒", prepared: "已拟好追问", reported: "已反馈", cancelled: "已取消",
+  ...labels, tracking: "开始跟进", stopped: "停止跟进", rescheduled: "已调整晨报", scheduled: "已设提醒", prepared: "已拟好追问", reported: "已反馈", cancelled: "已取消",
   hold: "暂停写入", release: "解除暂停", proposed: "已拟好修复方案", opening: "正在创建草稿 PR",
   opened: "已建草稿 PR", checked: "已核对检查结果", created: "已设目标", active: "已恢复",
   progress: "步骤已更新", paused: "已暂停", completed: "目标已完成", saving: "保存中",
@@ -45,4 +45,17 @@ const events: Record<string, string> = {
 };
 export function eventLabel(row: Activity) {
   return row.event === "uncertain" ? "结果待核对" : events[row.event] ?? "状态已更新";
+}
+
+// Only suggest a goal for an unambiguous, unfinished step in this repository.
+// The external event is never authority to mark the step complete.
+export function trackingGoal(snapshot: Snapshot | null, note: { number?: number; url?: string }) {
+  const { number, url } = note;
+  const repo = snapshot?.plugins.find(p => p.name === "GitHub")?.scope;
+  if (!repo || !number || !Number.isSafeInteger(number) ||
+      !["pull", "issues"].some(path => url === "https://github.com/" + repo + "/" + path + "/" + number)) return;
+  const reference = new RegExp("(?:^|[^a-zA-Z0-9_./-]|PR|Issue)#" + number + "(?![0-9])", "i");
+  const goals = snapshot?.personal?.goals.filter(g => g.state === "active" &&
+    g.steps.some(step => !step.done && reference.test(step.text)));
+  return goals?.length === 1 ? goals[0] : undefined;
 }
