@@ -1,4 +1,4 @@
-import { gpuView, lifecycle, signal, View } from "nsh";
+import { effect, gpuView, lifecycle, signal, View } from "nsh";
 import { Button } from "nsh/base";
 import type { WorldInteractTarget, WorldSnapshot } from "../domain/world.ts";
 import { Copy } from "../ui";
@@ -72,6 +72,13 @@ export function NativeIslandView(p: {
   let dragging = false;
   let suppressUntil = 0;
 
+  effect(() => {
+    if (lifecycle() !== "active") {
+      dragging = false;
+      suppressUntil = 0;
+    }
+  });
+
   return <View
     testID="bifang-native-island"
     class="flex-1"
@@ -127,6 +134,7 @@ export function NativeIslandView(p: {
         suppressUntil = Date.now() + 120;
       }}
       onPress={e => {
+        if (lifecycle() !== "active") return;
         if (e.clickCount && Date.now() < suppressUntil) return;
         if (!size.width || !size.height) return;
         tap.set({

@@ -175,6 +175,49 @@ export const OBSTACLES: readonly ObstacleCircle[] = [
   { x: -6.8, z: 6.2, r: 0.58 },
   { x: -8.8, z: 3.8, r: 0.52 },
   { x: -3.0, z: 8.2, r: 0.52 },
+  // Island boulders (Rock_0..Rock_7)
+  { x: -10.2, z: 0.5, r: 0.98, name: "rock-0" },
+  { x: 10.4, z: 1.0, r: 1.08, name: "rock-1" },
+  { x: -5.8, z: 8.5, r: 1.18, name: "rock-2" },
+  { x: 7.1, z: 7.1, r: 0.95, name: "rock-3" },
+  { x: -9.6, z: -4.4, r: 0.88, name: "rock-4" },
+  { x: 9.8, z: -4.2, r: 1.05, name: "rock-5" },
+  { x: 2.8, z: 9.2, r: 0.92, name: "rock-6" },
+  { x: -3.3, z: -9.6, r: 1.12, name: "rock-7" },
+  // Campfire log stools
+  { x: -4.99, z: 5.31, r: 0.38, name: "stool-0" },
+  { x: -4.55, z: 3.67, r: 0.38, name: "stool-1" },
+  { x: -2.65, z: 3.67, r: 0.38, name: "stool-2" },
+  // Island lampposts
+  { x: -2.6, z: -1.2, r: 0.26, name: "lamp-0" },
+  { x: 2.6, z: -0.8, r: 0.26, name: "lamp-1" },
+  { x: -2.8, z: 2.2, r: 0.26, name: "lamp-2" },
+  { x: 2.8, z: 2.6, r: 0.26, name: "lamp-3" },
+  { x: -1.4, z: 6.2, r: 0.26, name: "lamp-4" },
+  { x: 2.2, z: 5.4, r: 0.26, name: "lamp-5" },
+  // Crossroads signpost
+  { x: -1.6, z: -0.8, r: 0.26, name: "signpost" },
+  // Low sculpted bushes
+  { x: -7.4, z: -3.5, r: 0.52 },
+  { x: -7.0, z: -4.6, r: 0.45 },
+  { x: -1.4, z: -6.2, r: 0.48 },
+  { x: 1.6, z: -6.4, r: 0.52 },
+  { x: 7.6, z: -2.6, r: 0.48 },
+  { x: 7.2, z: 0.8, r: 0.46 },
+  { x: -5.2, z: 6.2, r: 0.48 },
+  { x: 2.8, z: 6.8, r: 0.52 },
+  { x: -1.6, z: 7.6, r: 0.45 },
+  // Wooden fence runs (posts + rail midpoints)
+  { x: -8.0, z: 0.6, r: 0.34 },
+  { x: -8.25, z: 1.2, r: 0.34 },
+  { x: -8.5, z: 1.8, r: 0.34 },
+  { x: -8.4, z: 2.4, r: 0.34 },
+  { x: -8.3, z: 3.0, r: 0.34 },
+  { x: -7.6, z: -6.2, r: 0.34 },
+  { x: -7.15, z: -6.7, r: 0.34 },
+  { x: -6.7, z: -7.2, r: 0.34 },
+  { x: -6.15, z: -7.5, r: 0.34 },
+  { x: -5.6, z: -7.8, r: 0.34 },
 ];
 
 export const AGENT_SLOTS: {
@@ -203,9 +246,9 @@ export const AGENT_SLOTS: {
   // Around the garden campfire
   celebrating: [
     { x: -2.25, z: 4.45, facingYaw: -1.2 },
-    { x: -4.25, z: 3.45, facingYaw: 0.6 },
+    { x: -3.65, z: 3.25, facingYaw: 0.6 },
     { x: -2.15, z: 5.85, facingYaw: -2.0 },
-    { x: -5.05, z: 5.25, facingYaw: 1.5 },
+    { x: -5.35, z: 4.45, facingYaw: 1.5 },
   ],
   failed: [
     { x: -1.9, z: 1.4, facingYaw: 0.5 },
@@ -240,7 +283,7 @@ export function resolveMovement(
   let nx = x + dx;
   let nz = z + dz;
 
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 4; pass++) {
     for (const obs of OBSTACLES) {
       const ox = nx - obs.x;
       const oz = nz - obs.z;

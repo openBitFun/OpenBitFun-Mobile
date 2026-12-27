@@ -60,8 +60,15 @@ export default function AppShell() {
     if (route?.name === name && route.id === job.id) return;
     navigation.push({ name, session: hostSession, id: job.id });
   });
+  let wasBackground = false;
   effect(() => {
-    if (lifecycle() === "background") void handleAppBackgrounded();
+    const isBg = lifecycle() === "background";
+    if (isBg && !wasBackground) {
+      wasBackground = true;
+      queueMicrotask(() => { void handleAppBackgrounded(); });
+    } else if (!isBg) {
+      wasBackground = false;
+    }
   });
   const ready = () => archiveReady() && nativeBootReady();
   return <View class="flex-1 bg-background">

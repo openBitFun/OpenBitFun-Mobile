@@ -8,14 +8,13 @@ pub mod plush;
 pub mod props;
 pub mod textures;
 
-use std::sync::mpsc::{SyncSender, sync_channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use nsh_core::JsonValue;
 use nsh_gpu::{
-    GpuContext, GpuFrame, GpuRenderer,
+    GpuContext, GpuFrame, GpuRenderer, GpuWaker,
     wgpu::{self as gpu, util::DeviceExt},
 };
 use serde_json::json;
@@ -1091,7 +1090,7 @@ pub struct IslandWorld {
     last_day_drawn: u32,
     last_cart_drawn: String,
     screen_atlas: ScreenAtlas,
-    wake: Option<SyncSender<Instant>>,
+    waker: Option<GpuWaker>,
     mb: MeshBuilder,
     screen_verts: Vec<FxVertex>,
     screen_idxs: Vec<u32>,
@@ -1132,7 +1131,7 @@ impl Default for IslandWorld {
             last_day_drawn: 0,
             last_cart_drawn: String::new(),
             screen_atlas: ScreenAtlas::default(),
-            wake: None,
+            waker: None,
             mb: MeshBuilder::default(),
             screen_verts: Vec::with_capacity(32),
             screen_idxs: Vec::with_capacity(48),
@@ -1149,20 +1148,12 @@ impl GpuRenderer for IslandWorld {
         self.gpu = None;
         self.last_time = None;
         self.emitted_ready = false;
-        let waker = cx.waker();
-        let (tx, rx) = sync_channel::<Instant>(1);
-        if std::thread::Builder::new()
-            .name("island-clock".into())
-            .spawn(move || {
-                while let Ok(next) = rx.recv() {
-                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
-                    waker.wake();
-                }
-            })
-            .is_ok()
-        {
-            self.wake = Some(tx);
-        }
+        self.pending_tap = None;
+        self.last_anchor_emit = -1.0;
+        self.last_screen_draw = -1.0;
+        self.last_day_drawn = 0;
+        self.last_cart_drawn.clear();
+        self.waker = Some(cx.waker());
     }
 
     fn animating(&self) -> bool {
@@ -1171,7 +1162,20 @@ impl GpuRenderer for IslandWorld {
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
         match name {
-            "paused" => self.paused = value.and_then(JsonValue::as_bool).unwrap_or(false),
+            "paused" => {
+                let next = value.and_then(JsonValue::as_bool).unwrap_or(false);
+                if next != self.paused {
+                    self.paused = next;
+                    self.last_time = None;
+                    self.pending_tap = None;
+                    if !next {
+                        self.last_anchor_emit = -1.0;
+                        if let Some(w) = &self.waker {
+                            w.wake();
+                        }
+                    }
+                }
+            }
             "ratio" => {
                 if let Some(r) = value.and_then(JsonValue::as_f64) {
                     self.camera.set_visible_ratio(r as f32);
@@ -1362,14 +1366,23 @@ impl GpuRenderer for IslandWorld {
                 island,
                 &self.screen_atlas,
             ));
+            self.last_screen_draw = -1.0;
+            self.last_day_drawn = 0;
+            self.last_cart_drawn.clear();
+            self.last_anchor_emit = -1.0;
         }
 
         let now = frame.time();
-        let dt = self
-            .last_time
-            .map(|prev| now.saturating_sub(prev).as_secs_f32().clamp(0.001, 0.05))
-            .unwrap_or(0.016);
-        self.last_time = Some(now);
+        let dt = if self.paused {
+            0.0
+        } else {
+            let step = self
+                .last_time
+                .map(|prev| now.saturating_sub(prev).as_secs_f32().clamp(0.001, 0.05))
+                .unwrap_or(0.016);
+            self.last_time = Some(now);
+            step
+        };
         let now_sec = now.as_secs_f32();
 
         // Advance mood, props, character sim & camera
@@ -1579,7 +1592,7 @@ impl GpuRenderer for IslandWorld {
             self.screen_atlas.draw_cartridge(&self.props.cartridge);
             atlas_dirty = true;
         }
-        if now_sec - self.last_screen_draw >= 0.24 || self.last_screen_draw < 0.0 {
+        if now_sec < self.last_screen_draw || now_sec - self.last_screen_draw >= 0.24 || self.last_screen_draw < 0.0 {
             self.last_screen_draw = now_sec;
             for i in 0..4 {
                 self.screen_atlas.draw_monitor(i, self.props.occupied_desks[i], now_sec);
@@ -1808,7 +1821,7 @@ impl GpuRenderer for IslandWorld {
             frame.emit("ready", json!({ "width": w, "height": h }));
         }
 
-        if now_sec - self.last_anchor_emit >= 0.06 {
+        if now_sec < self.last_anchor_emit || now_sec - self.last_anchor_emit >= 0.06 {
             self.last_anchor_emit = now_sec;
             if let Some((bx, by)) = self.camera.project_screen(self.bifang.pos + Vec3::new(0.0, 0.96, 0.0)) {
                 frame.emit("bubbleAnchor", json!({ "x": bx, "y": by }));
@@ -1837,15 +1850,6 @@ impl GpuRenderer for IslandWorld {
                 self.had_agent_markers = !markers.is_empty();
                 frame.emit("agentMarkers", json!({ "agents": markers }));
             }
-        }
-
-        if let Some(tx) = &self.wake {
-            let interval = if self.camera.is_moving() || self.bifang.hop_timer > 0.0 {
-                16
-            } else {
-                33
-            };
-            let _ = tx.try_send(Instant::now() + Duration::from_millis(interval));
         }
     }
 }

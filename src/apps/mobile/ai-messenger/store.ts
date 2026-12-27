@@ -2092,7 +2092,7 @@ export async function restoreCommunity(): Promise<void> {
   }
 }
 
-export async function refreshCommunitySnapshot(): Promise<CommunitySnapshot | null> {
+export async function refreshCommunitySnapshot(options?: { silent?: boolean }): Promise<CommunitySnapshot | null> {
   if (platform.os === "web") return null;
   try {
     const snap = await fetchCommunitySnapshot();
@@ -2121,8 +2121,10 @@ export async function refreshCommunitySnapshot(): Promise<CommunitySnapshot | nu
         developer: false,
         pendingAuth: false,
       });
+      communityError.set(msg.replace(/^unauthorized:\s*/, ""));
+    } else if (!options?.silent || !communitySnapshot()) {
+      communityError.set(msg.replace(/^unauthorized:\s*/, ""));
     }
-    communityError.set(msg.replace(/^unauthorized:\s*/, ""));
     return null;
   }
 }

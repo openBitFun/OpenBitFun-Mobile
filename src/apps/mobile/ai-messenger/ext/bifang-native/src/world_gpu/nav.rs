@@ -101,6 +101,49 @@ pub const OBSTACLES: &[ObstacleCircle] = &[
     ObstacleCircle { x: -6.8, z: 6.2, r: 0.58 },
     ObstacleCircle { x: -8.8, z: 3.8, r: 0.52 },
     ObstacleCircle { x: -3.0, z: 8.2, r: 0.52 },
+    // Island boulders (Rock_0..Rock_7)
+    ObstacleCircle { x: -10.2, z: 0.5, r: 0.98 },
+    ObstacleCircle { x: 10.4, z: 1.0, r: 1.08 },
+    ObstacleCircle { x: -5.8, z: 8.5, r: 1.18 },
+    ObstacleCircle { x: 7.1, z: 7.1, r: 0.95 },
+    ObstacleCircle { x: -9.6, z: -4.4, r: 0.88 },
+    ObstacleCircle { x: 9.8, z: -4.2, r: 1.05 },
+    ObstacleCircle { x: 2.8, z: 9.2, r: 0.92 },
+    ObstacleCircle { x: -3.3, z: -9.6, r: 1.12 },
+    // Campfire log stools
+    ObstacleCircle { x: -4.99, z: 5.31, r: 0.38 },
+    ObstacleCircle { x: -4.55, z: 3.67, r: 0.38 },
+    ObstacleCircle { x: -2.65, z: 3.67, r: 0.38 },
+    // Island lampposts
+    ObstacleCircle { x: -2.6, z: -1.2, r: 0.26 },
+    ObstacleCircle { x: 2.6, z: -0.8, r: 0.26 },
+    ObstacleCircle { x: -2.8, z: 2.2, r: 0.26 },
+    ObstacleCircle { x: 2.8, z: 2.6, r: 0.26 },
+    ObstacleCircle { x: -1.4, z: 6.2, r: 0.26 },
+    ObstacleCircle { x: 2.2, z: 5.4, r: 0.26 },
+    // Crossroads signpost
+    ObstacleCircle { x: -1.6, z: -0.8, r: 0.26 },
+    // Low sculpted bushes
+    ObstacleCircle { x: -7.4, z: -3.5, r: 0.52 },
+    ObstacleCircle { x: -7.0, z: -4.6, r: 0.45 },
+    ObstacleCircle { x: -1.4, z: -6.2, r: 0.48 },
+    ObstacleCircle { x: 1.6, z: -6.4, r: 0.52 },
+    ObstacleCircle { x: 7.6, z: -2.6, r: 0.48 },
+    ObstacleCircle { x: 7.2, z: 0.8, r: 0.46 },
+    ObstacleCircle { x: -5.2, z: 6.2, r: 0.48 },
+    ObstacleCircle { x: 2.8, z: 6.8, r: 0.52 },
+    ObstacleCircle { x: -1.6, z: 7.6, r: 0.45 },
+    // Wooden fence runs (posts + rail midpoints)
+    ObstacleCircle { x: -8.0, z: 0.6, r: 0.34 },
+    ObstacleCircle { x: -8.25, z: 1.2, r: 0.34 },
+    ObstacleCircle { x: -8.5, z: 1.8, r: 0.34 },
+    ObstacleCircle { x: -8.4, z: 2.4, r: 0.34 },
+    ObstacleCircle { x: -8.3, z: 3.0, r: 0.34 },
+    ObstacleCircle { x: -7.6, z: -6.2, r: 0.34 },
+    ObstacleCircle { x: -7.15, z: -6.7, r: 0.34 },
+    ObstacleCircle { x: -6.7, z: -7.2, r: 0.34 },
+    ObstacleCircle { x: -6.15, z: -7.5, r: 0.34 },
+    ObstacleCircle { x: -5.6, z: -7.8, r: 0.34 },
 ];
 
 pub const WORK_SLOTS: &[AgentWorkSlot] = &[
@@ -121,9 +164,9 @@ pub const AWAITING_SLOTS: &[(f32, f32, f32)] = &[
 
 pub const CELEBRATING_SLOTS: &[(f32, f32, f32)] = &[
     (-2.25, 4.45, -1.2),
-    (-4.25, 3.45, 0.6),
+    (-3.65, 3.25, 0.6),
     (-2.15, 5.85, -2.0),
-    (-5.05, 5.25, 1.5),
+    (-5.35, 4.45, 1.5),
 ];
 
 pub const FAILED_SLOTS: &[(f32, f32, f32)] = &[
@@ -218,7 +261,7 @@ pub fn clamp_to_walkable(x: f32, z: f32) -> (f32, f32) {
 pub fn resolve_movement(x: f32, z: f32, dx: f32, dz: f32, radius: f32) -> (f32, f32) {
     let mut nx = x + dx;
     let mut nz = z + dz;
-    for _ in 0..2 {
+    for _ in 0..4 {
         for obs in OBSTACLES {
             let ox = nx - obs.x;
             let oz = nz - obs.z;
@@ -409,6 +452,60 @@ mod tests {
         assert!((dx.hypot(dz) - 1.0).abs() < 1e-4 && dist > 6.0);
         for a in LANDMARK_ANCHORS {
             assert!(sample_walk_y(a.x, a.z).is_finite());
+        }
+    }
+
+    #[test]
+    fn boulders_and_props_block_actors_and_slots_are_clear() {
+        let radius = 0.44;
+        // Rocks & lampposts push actors cleanly outside
+        for (ox, oz, orad) in [
+            (-10.2, 0.5, 0.98),
+            (10.4, 1.0, 1.08),
+            (-5.8, 8.5, 1.18),
+            (7.1, 7.1, 0.95),
+            (-9.6, -4.4, 0.88),
+            (9.8, -4.2, 1.05),
+            (2.8, 9.2, 0.92),
+            (-3.3, -9.6, 1.12),
+            (-2.6, -1.2, 0.26),
+            (2.6, -0.8, 0.26),
+            (-2.8, 2.2, 0.26),
+            (2.8, 2.6, 0.26),
+            (-1.4, 6.2, 0.26),
+            (2.2, 5.4, 0.26),
+        ] {
+            let (rx, rz) = resolve_movement(ox, oz, 0.0, 0.0, radius);
+            let dist = (rx - ox).hypot(rz - oz);
+            let expected = orad + radius - 1e-3;
+            assert!(
+                dist >= expected || (rx.hypot(rz) - ISLAND_WALK_RADIUS).abs() < 0.05,
+                "rock/lamp ({ox},{oz}) dist={dist} < {expected}"
+            );
+        }
+
+        // Bifang spawn and all NPC slots stay clear of every obstacle
+        let bifang_r = 0.44;
+        for obs in OBSTACLES {
+            let d = (-0.6 - obs.x).hypot(1.8 - obs.z);
+            assert!(d >= obs.r + bifang_r - 1e-3, "Bifang spawn overlaps obs ({},{})", obs.x, obs.z);
+        }
+        let npc_r = 0.36;
+        for s in WORK_SLOTS {
+            for obs in OBSTACLES {
+                let is_desk = (obs.r - 0.72).abs() < 1e-4 && obs.x > 3.0 && obs.z < -1.5;
+                let min_d = if is_desk { 0.90 } else { obs.r + npc_r - 1e-3 };
+                let d = (s.x - obs.x).hypot(s.z - obs.z);
+                assert!(d >= min_d, "WORK_SLOT ({},{}) overlaps ({},{}) d={d:.3} < {min_d:.3}", s.x, s.z, obs.x, obs.z);
+            }
+        }
+        for group in [AWAITING_SLOTS, CELEBRATING_SLOTS, FAILED_SLOTS, REST_SLOTS] {
+            for &(sx, sz, _) in group {
+                for obs in OBSTACLES {
+                    let d = (sx - obs.x).hypot(sz - obs.z);
+                    assert!(d >= obs.r + npc_r - 1e-3, "slot ({sx},{sz}) overlaps ({},{})", obs.x, obs.z);
+                }
+            }
         }
     }
 }

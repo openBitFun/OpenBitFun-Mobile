@@ -141,6 +141,10 @@ pub struct CommunityClient {
     state: Mutex<InnerState>,
 }
 
+fn is_retryable_transport_err(e: &reqwest::Error) -> bool {
+    e.is_connect() || e.is_request() || e.is_body()
+}
+
 impl CommunityClient {
     pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
         ensure_rustls_provider();
@@ -148,6 +152,8 @@ impl CommunityClient {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(6))
             .timeout(Duration::from_secs(12))
+            .pool_idle_timeout(Duration::from_secs(15))
+            .tcp_keepalive(Duration::from_secs(15))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -432,13 +438,18 @@ impl CommunityClient {
         };
         let cookie_hdr = format!("{cookie_name}={cookie_value}");
 
-        let resp = self
-            .http
-            .get(format!("{base_url}/api/state"))
-            .header(COOKIE, &cookie_hdr)
-            .send()
-            .await
-            .map_err(|e| format!("同步社区状态失败：{e}"))?;
+        let url = format!("{base_url}/api/state");
+        let resp = match self.http.get(&url).header(COOKIE, &cookie_hdr).send().await {
+            Ok(r) => r,
+            Err(e) if is_retryable_transport_err(&e) => self
+                .http
+                .get(&url)
+                .header(COOKIE, &cookie_hdr)
+                .send()
+                .await
+                .map_err(|e2| format!("同步社区状态失败：{e2}"))?,
+            Err(e) => return Err(format!("同步社区状态失败：{e}")),
+        };
 
         if resp.status().as_u16() == 401 {
             self.clear_session();
@@ -580,17 +591,24 @@ impl CommunityClient {
 
     pub async fn fetch_im_index(&self) -> Result<String, String> {
         let (base_url, cookie_hdr) = self.load_creds()?;
-        let resp = self
-            .http
-            .post(format!("{base_url}/im/index"))
-            .header(ORIGIN, &base_url)
-            .header(COOKIE, &cookie_hdr)
-            .header("X-OBF-Client", "community")
-            .header("Content-Type", "application/json")
-            .body("{}")
-            .send()
-            .await
-            .map_err(|e| format!("获取社区未读数失败：{e}"))?;
+        let url = format!("{base_url}/im/index");
+        let send_idx = || {
+            self.http
+                .post(&url)
+                .header(ORIGIN, &base_url)
+                .header(COOKIE, &cookie_hdr)
+                .header("X-OBF-Client", "community")
+                .header("Content-Type", "application/json")
+                .body("{}")
+                .send()
+        };
+        let resp = match send_idx().await {
+            Ok(r) => r,
+            Err(e) if is_retryable_transport_err(&e) => send_idx()
+                .await
+                .map_err(|e2| format!("获取社区未读数失败：{e2}"))?,
+            Err(e) => return Err(format!("获取社区未读数失败：{e}")),
+        };
         let code = resp.status().as_u16();
         if code == 401 {
             self.clear_session();
@@ -628,17 +646,24 @@ impl CommunityClient {
                 payload["after"] = json!(a);
             }
         }
-        let resp = self
-            .http
-            .post(format!("{base_url}/im/history"))
-            .header(ORIGIN, &base_url)
-            .header(COOKIE, &cookie_hdr)
-            .header("X-OBF-Client", "community")
-            .header("Content-Type", "application/json")
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| format!("读取社区消息失败：{e}"))?;
+        let url = format!("{base_url}/im/history");
+        let send_hist = || {
+            self.http
+                .post(&url)
+                .header(ORIGIN, &base_url)
+                .header(COOKIE, &cookie_hdr)
+                .header("X-OBF-Client", "community")
+                .header("Content-Type", "application/json")
+                .json(&payload)
+                .send()
+        };
+        let resp = match send_hist().await {
+            Ok(r) => r,
+            Err(e) if is_retryable_transport_err(&e) => send_hist()
+                .await
+                .map_err(|e2| format!("读取社区消息失败：{e2}"))?,
+            Err(e) => return Err(format!("读取社区消息失败：{e}")),
+        };
         let code = resp.status().as_u16();
         if code == 401 {
             self.clear_session();

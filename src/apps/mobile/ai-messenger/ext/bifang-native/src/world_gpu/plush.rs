@@ -1083,6 +1083,7 @@ pub struct BifangSim {
     prev_vel_z: f32,
     pub dust: Vec<(Vec3, Vec3, f32)>,
     dust_timer: f32,
+    stuck_timer: f32,
     pub agents: Vec<AgentEntry>,
     agent_positions: HashMap<String, Vec3>,
 }
@@ -1111,6 +1112,7 @@ impl Default for BifangSim {
             prev_vel_z: 0.0,
             dust: Vec::new(),
             dust_timer: 0.0,
+            stuck_timer: 0.0,
             agents: Vec::new(),
             agent_positions: HashMap::new(),
         }
@@ -1129,7 +1131,9 @@ impl BifangSim {
     }
 
     pub fn walk_to(&mut self, x: f32, z: f32) {
-        self.move_target = Some((x, z));
+        let (tx, tz) = resolve_movement(x, z, 0.0, 0.0, 0.46);
+        self.move_target = Some((tx, tz));
+        self.stuck_timer = 0.0;
     }
 
     pub fn sync_agents(&mut self, raw: &[serde_json::Value]) {
@@ -1200,8 +1204,15 @@ impl BifangSim {
                     s
                 }
             };
+            let (tx, tz) = resolve_movement(tx, tz, 0.0, 0.0, 0.36);
             let target = Vec3::new(tx, sample_walk_y(tx, tz) + 0.31, tz);
-            let start_pos = self.agent_positions.get(&id).copied().unwrap_or(target);
+            let start_pos = match self.agent_positions.get(&id).copied() {
+                Some(p) => {
+                    let (rx, rz) = resolve_movement(p.x, p.z, 0.0, 0.0, 0.36);
+                    Vec3::new(rx, sample_walk_y(rx, rz) + 0.31, rz)
+                }
+                None => target,
+            };
 
             next.push(AgentEntry {
                 id,
@@ -1256,6 +1267,8 @@ impl BifangSim {
         let speed = self.vel_x.hypot(self.vel_z);
 
         if speed > 0.02 {
+            let prev_x = self.pos.x;
+            let prev_z = self.pos.z;
             let (nx, nz) = resolve_movement(
                 self.pos.x,
                 self.pos.z,
@@ -1265,6 +1278,21 @@ impl BifangSim {
             );
             self.pos.x = nx;
             self.pos.z = nz;
+            let moved = (nx - prev_x).hypot(nz - prev_z);
+            if let Some((tx, tz)) = self.move_target {
+                let dist_to_goal = (tx - nx).hypot(tz - nz);
+                if dist_to_goal < 0.85 && moved < dt * 0.12 {
+                    self.stuck_timer += dt;
+                    if self.stuck_timer > 0.35 {
+                        self.move_target = None;
+                        self.vel_x = 0.0;
+                        self.vel_z = 0.0;
+                        self.stuck_timer = 0.0;
+                    }
+                } else {
+                    self.stuck_timer = 0.0;
+                }
+            }
             let target_yaw = self.vel_x.atan2(self.vel_z);
             let diff = target_yaw - self.yaw;
             self.yaw += diff.sin().atan2(diff.cos()) * (dt * 11.0).min(1.0);
@@ -1272,6 +1300,29 @@ impl BifangSim {
             let to_cam = (cam_pos.x - self.pos.x).atan2(cam_pos.z - self.pos.z);
             let diff = to_cam - self.yaw;
             self.yaw += diff.sin().atan2(diff.cos()) * (dt * 6.0).min(1.0);
+        }
+
+        // Soft separation between Bifang and non-subagent NPC companions
+        let mut sep_x = 0.0f32;
+        let mut sep_z = 0.0f32;
+        let min_actor_d = 0.78f32;
+        for a in &self.agents {
+            if a.is_subagent {
+                continue;
+            }
+            let ox = self.pos.x - a.pos.x;
+            let oz = self.pos.z - a.pos.z;
+            let d = ox.hypot(oz);
+            if d < min_actor_d && d > 1e-4 {
+                let push = (min_actor_d - d) * 0.35;
+                sep_x += (ox / d) * push;
+                sep_z += (oz / d) * push;
+            }
+        }
+        if sep_x.abs() > 1e-4 || sep_z.abs() > 1e-4 {
+            let (sx, sz) = resolve_movement(self.pos.x, self.pos.z, sep_x, sep_z, 0.44);
+            self.pos.x = sx;
+            self.pos.z = sz;
         }
 
         let ground_y = sample_walk_y(self.pos.x, self.pos.z);

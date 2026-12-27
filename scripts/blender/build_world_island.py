@@ -542,11 +542,9 @@ def build_plaza_and_paths():
             py = sample_terrain_y(px, pz) + 0.018
             add_box(f"{prefix}_{i}", px, py, pz, rx * 2, 0.07, rz * 2, "M_PathStone", bevel=0.03, rot_y_deg=ry, parent=root)
 
-    stones_between("Path_Cabin", [(-2.8, -2.2, 40), (-3.4, -2.75, 42), (-2.1, -1.6, 36)], 0.44, 0.32)
-    stones_between("Path_Studio", [(2.4, -1.9, -35), (3.1, -2.4, -38), (1.7, -1.35, -32)], 0.46, 0.34)
-    stones_between("Path_Garden", [(0.0, 3.8, 0), (0.05, 5.0, 8), (0.0, 6.2, -5), (0.0, 7.2, 4)], 0.50, 0.36)
-    stones_between("Path_Radio", [(-4.5, 0.8, 22), (-5.5, 1.3, 18), (-3.6, 0.4, 28)], 0.36, 0.28)
-    stones_between("Path_Arcade", [(4.3, 1.2, -22), (5.2, 1.75, -18), (3.4, 0.65, -26)], 0.36, 0.28)
+    stones_between("Path_Garden", [(-1.60, 5.55, 14), (-0.78, 6.78, -14), (-0.32, 7.25, -18), (0.0, 7.55, 2)], 0.40, 0.30)
+    stones_between("Path_Radio", [(-5.55, 1.25, 18), (-6.15, 1.55, 14)], 0.36, 0.28)
+    stones_between("Path_Arcade", [(5.55, 1.35, -18), (6.15, 1.65, -14)], 0.36, 0.28)
 
     # Southern Wooden Coastal Pier
     pier_y = 0.14
@@ -1031,8 +1029,8 @@ def build_nature_and_surroundings():
 
     rocks = [
         (-10.2, 0.5, 0.95, 0.55), (10.4, 1.0, 1.05, 0.60), (-5.8, 8.5, 1.15, 0.65),
-        (6.8, 7.2, 0.92, 0.52), (-9.6, -4.4, 0.85, 0.48), (9.8, -4.2, 1.02, 0.56),
-        (2.8, 9.2, 0.88, 0.50), (-2.6, -9.8, 1.10, 0.62),
+        (7.1, 7.1, 0.92, 0.52), (-9.6, -4.4, 0.85, 0.48), (9.8, -4.2, 1.02, 0.56),
+        (2.8, 9.2, 0.88, 0.50), (-3.3, -9.6, 1.10, 0.62),
     ]
     for idx, (rx_r, rz_r, rw, rh) in enumerate(rocks):
         ry_r = sample_terrain_y(rx_r, rz_r)

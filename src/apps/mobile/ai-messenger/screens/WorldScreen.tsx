@@ -105,6 +105,8 @@ export function WorldScreen() {
   const gpuReady = signal(false);
   const petSeq = signal({ seq: 0, celebrate: false });
   const introSeq = signal({ seq: 0, immediate: false });
+  let nextPetSeq = 0;
+  let nextIntroSeq = 0;
   const closeUp = signal(false);
   const nativePet = signal(0);
   const nativeCue = signal<CabinCue | null>(null);
@@ -195,7 +197,7 @@ export function WorldScreen() {
     ) {
       return;
     }
-    void syncWorldRemoteSessions();
+    queueMicrotask(() => { void syncWorldRemoteSessions(); });
     const timer = setInterval(() => {
       void syncWorldRemoteSessions();
     }, 12_000);
@@ -207,11 +209,11 @@ export function WorldScreen() {
     if (lifecycle() !== "active" || !communityStatus().connected) return;
     if (Date.now() - lastCommunityFgRefresh > 4000) {
       lastCommunityFgRefresh = Date.now();
-      void refreshCommunitySnapshot();
+      queueMicrotask(() => { void refreshCommunitySnapshot({ silent: true }); });
     }
     const timer = setInterval(() => {
       lastCommunityFgRefresh = Date.now();
-      void refreshCommunitySnapshot();
+      void refreshCommunitySnapshot({ silent: true });
     }, 10_000);
     return () => clearInterval(timer);
   });
@@ -242,10 +244,12 @@ export function WorldScreen() {
     }
     if (useNativeIsland()) {
       if (msg.type === "trigger_pet" || msg.type === "trigger_celebrate") {
-        petSeq.set({ seq: petSeq().seq + 1, celebrate: msg.type === "trigger_celebrate" });
+        nextPetSeq += 1;
+        petSeq.set({ seq: nextPetSeq, celebrate: msg.type === "trigger_celebrate" });
         if (msg.speech) bubble.set(msg.speech);
       } else if (msg.type === "play_intro") {
-        introSeq.set({ seq: introSeq().seq + 1, immediate: reduceMotion() });
+        nextIntroSeq += 1;
+        introSeq.set({ seq: nextIntroSeq, immediate: reduceMotion() });
       }
       return;
     }
@@ -305,7 +309,9 @@ export function WorldScreen() {
   effect(() => {
     const ready = chatReady("primary");
     if (ready && !wasModelReady && sceneReady()) {
-      sendToWorld({ type: "trigger_celebrate", speech: "模型接通啦！点下方「说一句」就能和我聊天啦～" });
+      queueMicrotask(() => {
+        sendToWorld({ type: "trigger_celebrate", speech: "模型接通啦！点下方「说一句」就能和我聊天啦～" });
+      });
     }
     wasModelReady = ready;
   });
@@ -405,13 +411,17 @@ export function WorldScreen() {
     if (covered() || webError() || introTriggered) return;
     introTriggered = true;
     if (!reduceMotion() && !useCabin()) {
-      sendToWorld({ type: "play_intro" });
+      queueMicrotask(() => {
+        sendToWorld({ type: "play_intro" });
+      });
       introChromeTimer = setTimeout(() => {
         introChromeTimer = undefined;
         introChromeReady.set(true);
       }, 1350);
     } else {
-      introChromeReady.set(true);
+      queueMicrotask(() => {
+        introChromeReady.set(true);
+      });
     }
   });
 
