@@ -607,11 +607,11 @@ def build_cabin_pavilion():
 
     # Rear plaster wall at ly = +1.10 (Three -Z / NW) so the glowing window & sofa open straight SE toward plaza!
     add_local_box("Cab_BackWall", 0.0, 1.10, 1.16, 2.72, 0.24, 2.32, "M_PlasterWall", bevel=0.03)
-    add_local_box("Cab_Wainscot", 0.0, 1.08, 0.42, 2.78, 0.28, 0.84, "M_WoodWarm", bevel=0.02)
+    add_local_box("Cab_Wainscot", 0.0, 1.08, 0.42, 2.78, 0.30, 0.84, "M_WoodWarm", bevel=0.02)
     add_local_box("Cab_WinFrame", 0.0, 0.96, 1.38, 1.12, 0.14, 0.94, "M_WoodDark", bevel=0.02)
-    add_local_box("Cab_WinGlow", 0.0, 0.94, 1.38, 0.92, 0.10, 0.74, "M_WindowGlow", bevel=0.005)
-    add_local_box("Cab_MullV", 0.0, 0.89, 1.38, 0.06, 0.08, 0.76, "M_WoodDark", bevel=0.005)
-    add_local_box("Cab_MullH", 0.0, 0.89, 1.38, 0.94, 0.08, 0.06, "M_WoodDark", bevel=0.005)
+    add_local_box("Cab_WinGlow", 0.0, 0.915, 1.38, 0.92, 0.09, 0.74, "M_WindowGlow", bevel=0.005)
+    add_local_box("Cab_MullV", 0.0, 0.872, 1.38, 0.06, 0.068, 0.76, "M_WoodDark", bevel=0.005)
+    add_local_box("Cab_MullH", 0.0, 0.878, 1.38, 0.94, 0.068, 0.06, "M_WoodDark", bevel=0.005)
     add_local_box("Cab_WinSill", 0.0, 0.85, 0.90, 1.24, 0.28, 0.09, "M_WoodWarm", bevel=0.015)
     add_local_box("Cab_FlowerBox", 0.0, 0.80, 0.98, 0.98, 0.20, 0.14, "M_RoofTile", bevel=0.015)
     for fx in (-0.30, 0.0, 0.30):
