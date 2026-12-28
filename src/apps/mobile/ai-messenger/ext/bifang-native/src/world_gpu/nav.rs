@@ -165,17 +165,17 @@ pub const AWAITING_SLOTS: &[(f32, f32, f32)] = &[
 ];
 
 pub const MEETING_SLOTS: &[(f32, f32, f32)] = &[
-    (-3.48, 3.58, -2.35),
-    (-5.32, 3.58, 2.35),
-    (-5.32, 5.42, 0.78),
-    (-3.48, 5.42, -0.78),
+    (-3.48, 3.58, -std::f32::consts::FRAC_PI_4),
+    (-5.32, 3.58, std::f32::consts::FRAC_PI_4),
+    (-5.32, 5.42, 3.0 * std::f32::consts::FRAC_PI_4),
+    (-3.48, 5.42, -3.0 * std::f32::consts::FRAC_PI_4),
 ];
 
 pub const CELEBRATING_SLOTS: &[(f32, f32, f32)] = &[
-    (-3.48, 3.58, -2.35),
-    (-5.32, 3.58, 2.35),
-    (-5.32, 5.42, 0.78),
-    (-3.48, 5.42, -0.78),
+    (-3.48, 3.58, -std::f32::consts::FRAC_PI_4),
+    (-5.32, 3.58, std::f32::consts::FRAC_PI_4),
+    (-5.32, 5.42, 3.0 * std::f32::consts::FRAC_PI_4),
+    (-3.48, 5.42, -3.0 * std::f32::consts::FRAC_PI_4),
 ];
 
 pub const FAILED_SLOTS: &[(f32, f32, f32)] = &[
@@ -246,6 +246,18 @@ pub fn sample_walk_y(x: f32, z: f32) -> f32 {
         return base + 0.22;
     }
     base
+}
+
+/// Extra vertical lift so NPCs seated on the Meeting Pavilion stools rest cleanly on the cushion.
+pub fn meeting_seat_lift(x: f32, z: f32) -> f32 {
+    let mut min_d = f32::MAX;
+    for &(sx, sz, _) in MEETING_SLOTS {
+        let d = (x - sx).hypot(z - sz);
+        if d < min_d {
+            min_d = d;
+        }
+    }
+    0.42 * (1.0 - smoothstep(0.18, 0.42, min_d))
 }
 
 pub fn is_on_pier(x: f32, z: f32) -> bool {
@@ -518,6 +530,13 @@ mod tests {
                     assert!(d >= obs.r + npc_r - 1e-3, "slot ({sx},{sz}) overlaps ({},{})", obs.x, obs.z);
                 }
             }
+        }
+        for &(sx, sz, yaw) in MEETING_SLOTS {
+            let tx = -4.4 - sx;
+            let tz = 4.5 - sz;
+            let dot = (yaw.sin() * tx + yaw.cos() * tz) / tx.hypot(tz);
+            assert!(dot > 0.99, "MEETING_SLOT ({sx},{sz}) yaw={yaw:.3} not facing table (dot={dot:.3})");
+            assert!(meeting_seat_lift(sx, sz) > 0.35, "MEETING_SLOT ({sx},{sz}) missing seat lift");
         }
     }
 }

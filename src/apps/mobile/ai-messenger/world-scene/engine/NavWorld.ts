@@ -244,12 +244,12 @@ export const AGENT_SLOTS: {
     { x: 2.35, z: 0.05, facingYaw: -0.4 },
     { x: -0.25, z: 1.95, facingYaw: 0.0 },
   ],
-  // Around the Meeting Pavilion round table
+  // Around the Meeting Pavilion round table (facing inward toward -4.4, 4.5)
   celebrating: [
-    { x: -3.48, z: 3.58, facingYaw: -2.35 },
-    { x: -5.32, z: 3.58, facingYaw: 2.35 },
-    { x: -5.32, z: 5.42, facingYaw: 0.78 },
-    { x: -3.48, z: 5.42, facingYaw: -0.78 },
+    { x: -3.48, z: 3.58, facingYaw: -Math.PI / 4 },
+    { x: -5.32, z: 3.58, facingYaw: Math.PI / 4 },
+    { x: -5.32, z: 5.42, facingYaw: (3 * Math.PI) / 4 },
+    { x: -3.48, z: 5.42, facingYaw: (-3 * Math.PI) / 4 },
   ],
   failed: [
     { x: -1.9, z: 1.4, facingYaw: 0.5 },

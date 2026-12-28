@@ -923,11 +923,11 @@ def build_interactive_landmarks():
     for i, (sx, sz) in enumerate([(0.92, -0.92), (-0.92, -0.92), (-0.92, 0.92), (0.92, 0.92)]):
         yaw_deg = math.degrees(math.atan2(sz, -sx))
         add_cyl(f"Mp_StoolLeg_{i}", mx + sx, deck_top + 0.17, mz + sz, 0.16, 0.20, 0.34, "M_WoodDark", segs=10, parent=mp, bevel=0.01)
-        add_cyl(f"Mp_StoolSeat_{i}", mx + sx, deck_top + 0.36, mz + sz, 0.28, 0.27, 0.08, "M_FabricAccent", segs=14, parent=mp, bevel=0.02)
-        # Low rounded backrest facing outward
-        bx_off = sx * 1.18
-        bz_off = sz * 1.18
-        add_box(f"Mp_StoolBack_{i}", mx + bx_off, deck_top + 0.52, mz + bz_off, 0.07, 0.26, 0.34, "M_WoodWarm", bevel=0.02, rot_y_deg=yaw_deg, parent=mp)
+        add_cyl(f"Mp_StoolSeat_{i}", mx + sx, deck_top + 0.36, mz + sz, 0.31, 0.29, 0.08, "M_FabricAccent", segs=14, parent=mp, bevel=0.02)
+        # Low rounded backrest positioned outside seated puffball clearance
+        bx_off = sx * 1.30
+        bz_off = sz * 1.30
+        add_box(f"Mp_StoolBack_{i}", mx + bx_off, deck_top + 0.54, mz + bz_off, 0.07, 0.28, 0.36, "M_WoodWarm", bevel=0.02, rot_y_deg=yaw_deg, parent=mp)
     join_children_preserve_empty(mp, "Landmark_MeetingPavilion")
 
     # 10. Pier Sky Sundial

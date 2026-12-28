@@ -177,11 +177,11 @@ def add_torus(name, parent, tx, ty, tz, major_r, minor_r, mat, major_segs=20, mi
     return obj
 
 
-def add_swept_tube(name, parent, pts_three, radii, mat, sides=12, rib_amp=0.0, smooth=True):
+def add_swept_tube(name, parent, pts_three, radii, mat, sides=14, rib_amp=0.0, smooth=True):
     bm = bmesh.new()
     pts = [to_bl(*p) for p in pts_three]
     n = len(pts)
-    rings = []
+    tangents = []
     for i, p in enumerate(pts):
         if i == 0:
             t = (pts[1] - p).normalized()
@@ -189,9 +189,22 @@ def add_swept_tube(name, parent, pts_three, radii, mat, sides=12, rib_amp=0.0, s
             t = (p - pts[-2]).normalized()
         else:
             t = (pts[i + 1] - pts[i - 1]).normalized()
-        ref = Vector((0, 0, 1)) if abs(t.z) < 0.92 else Vector((1, 0, 0))
-        b = t.cross(ref).normalized()
-        nm = b.cross(t).normalized()
+        tangents.append(t)
+
+    # Smooth parallel-transport frame along the curve so vertical bends never twist/pinch
+    t0 = tangents[0]
+    init_ref = Vector((0, 0, 1)) if abs(t0.z) < 0.85 else Vector((1, 0, 0))
+    prev_n = (init_ref - t0 * init_ref.dot(t0)).normalized()
+
+    rings = []
+    for i, (p, t) in enumerate(zip(pts, tangents)):
+        nm = prev_n - t * prev_n.dot(t)
+        if nm.length < 1e-5:
+            fallback = Vector((0, 0, 1)) if abs(t.z) < 0.85 else Vector((1, 0, 0))
+            nm = fallback - t * fallback.dot(t)
+        nm.normalize()
+        b = t.cross(nm).normalized()
+        prev_n = nm
         r = radii[i]
         if rib_amp > 0.0 and 0 < i < n - 1:
             r *= 1.0 + rib_amp * (1.0 if i % 2 == 0 else -0.55)
@@ -376,13 +389,30 @@ def build_plush_kits(m):
 
     p_starcat = add_empty("PlushAcc_Starcat")
     for s in (-1.0, 1.0):
-        add_tapered_cyl(f"CE_{s}", p_starcat, s * 0.145, 0.23, 0.04, 0.018, 0.082, 0.145, m["cat_blue"], segs=14, rot_deg=(-8.0, 0.0, -s * 18.0))
-        add_ellipsoid(f"CET_{s}", p_starcat, s * 0.168, 0.298, 0.032, 0.022, 0.024, 0.018, m["cat_blue"], segs=10, rings=8)
-        add_ellipsoid(f"CEI_{s}", p_starcat, s * 0.145, 0.222, 0.076, 0.044, 0.056, 0.014, m["cat_ear_in"], segs=10, rings=8, rot_deg=(-8.0, 0.0, -s * 18.0))
-    add_star4("SC1", p_starcat, 0.16, 0.15, 0.195, 0.062, 0.020, 0.020, m["star_cyan"], rot_deg=(12.0, -14.0, 12.0))
-    add_star4("SC2", p_starcat, 0.16, 0.15, 0.200, 0.042, 0.016, 0.022, m["star_pink"], rot_deg=(12.0, -14.0, 12.0))
-    add_star4("SC3", p_starcat, 0.228, 0.102, 0.183, 0.024, 0.008, 0.012, m["star_pink"], rot_deg=(8.0, -22.0, -18.0))
-    add_swept_tube("CatTail", p_starcat, [(0.20, -0.10, -0.09), (0.31, -0.08, -0.07), (0.37, 0.02, -0.03), (0.33, 0.12, -0.01), (0.28, 0.14, -0.03)], [0.042, 0.042, 0.040, 0.036, 0.028], m["cat_pink"], sides=12)
+        add_tapered_cyl(f"CE_{s}", p_starcat, s * 0.19, 0.31, 0.03, 0.024, 0.105, 0.20, m["cat_blue"], segs=14, rot_deg=(-8.0, 0.0, -s * 22.0))
+        add_ellipsoid(f"CET_{s}", p_starcat, s * 0.228, 0.402, 0.020, 0.028, 0.028, 0.024, m["cat_blue"], segs=10, rings=8)
+        add_ellipsoid(f"CEI_{s}", p_starcat, s * 0.19, 0.30, 0.088, 0.052, 0.068, 0.018, m["cat_ear_in"], segs=10, rings=8, rot_deg=(-8.0, 0.0, -s * 22.0))
+    add_star4("SC1", p_starcat, 0.20, 0.18, 0.255, 0.072, 0.024, 0.022, m["star_cyan"], rot_deg=(12.0, -14.0, 12.0))
+    add_star4("SC2", p_starcat, 0.20, 0.18, 0.262, 0.048, 0.018, 0.024, m["star_pink"], rot_deg=(12.0, -14.0, 12.0))
+    add_star4("SC3", p_starcat, 0.275, 0.125, 0.225, 0.032, 0.011, 0.014, m["star_pink"], rot_deg=(8.0, -22.0, -18.0))
+    add_swept_tube(
+        "CatTail",
+        p_starcat,
+        [
+            (0.22, -0.10, -0.10),
+            (0.31, -0.11, -0.09),
+            (0.39, -0.07, -0.07),
+            (0.44, 0.00, -0.05),
+            (0.45, 0.08, -0.04),
+            (0.42, 0.15, -0.03),
+            (0.37, 0.19, -0.03),
+            (0.32, 0.19, -0.04),
+        ],
+        [0.046, 0.048, 0.049, 0.048, 0.046, 0.044, 0.042, 0.038],
+        m["cat_pink"],
+        sides=14,
+    )
+    add_ellipsoid("CatTailTip", p_starcat, 0.32, 0.19, -0.04, 0.040, 0.040, 0.040, m["cat_pink"], segs=12, rings=8)
     join_group(p_starcat, "PlushAcc_Starcat")
 
 

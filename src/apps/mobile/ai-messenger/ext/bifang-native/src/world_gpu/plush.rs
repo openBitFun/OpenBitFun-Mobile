@@ -10,7 +10,7 @@ use super::atmosphere::{css_hex_to_linear, hex_to_linear};
 use super::glb::CharacterLibrary;
 use super::nav::{
     AWAITING_SLOTS, CELEBRATING_SLOTS, FAILED_SLOTS, MEETING_SLOTS, REST_SLOTS, WORK_SLOTS,
-    resolve_movement, sample_walk_y, steer_toward,
+    meeting_seat_lift, resolve_movement, sample_walk_y, steer_toward,
 };
 
 pub const FUR_MAX_INSTANCES: usize = 16_000;
@@ -1273,11 +1273,12 @@ impl BifangSim {
                 }
             };
             let (tx, tz) = resolve_movement(tx, tz, 0.0, 0.0, 0.36);
-            let target = Vec3::new(tx, sample_walk_y(tx, tz) + 0.31, tz);
+            let target_seat = meeting_seat_lift(tx, tz);
+            let target = Vec3::new(tx, sample_walk_y(tx, tz) + 0.31 + target_seat, tz);
             let start_pos = match self.agent_positions.get(&id).copied() {
                 Some(p) => {
                     let (rx, rz) = resolve_movement(p.x, p.z, 0.0, 0.0, 0.36);
-                    Vec3::new(rx, sample_walk_y(rx, rz) + 0.31, rz)
+                    Vec3::new(rx, sample_walk_y(rx, rz) + 0.31 + meeting_seat_lift(rx, rz), rz)
                 }
                 None => target,
             };
@@ -1479,12 +1480,13 @@ impl BifangSim {
                 a.yaw += df.sin().atan2(df.cos()) * (dt * 6.0).min(1.0);
             }
             let gy = sample_walk_y(a.pos.x, a.pos.z);
+            let seat_lift = meeting_seat_lift(a.pos.x, a.pos.z);
             let bounce = if a.activity == "celebrating" {
                 (now_sec * 7.2 + a.phase).sin().abs() * 0.22
             } else {
                 (now_sec * 2.4 + a.phase).sin() * 0.025
             };
-            a.pos.y = gy + 0.31 + bounce;
+            a.pos.y = gy + 0.31 + seat_lift + bounce;
             if a.hop_timer > 0.0 {
                 a.hop_timer = (a.hop_timer - dt).max(0.0);
             }
@@ -1644,6 +1646,7 @@ impl BifangSim {
             let a_gest = sample_gesture(a.hop_timer, 0.0);
             let a_expr = sample_expression(a_mood, a_gest.joy, 0.0, now_sec + a.phase, 0.0);
             let agy = sample_walk_y(a.pos.x, a.pos.z);
+            let seat_lift = meeting_seat_lift(a.pos.x, a.pos.z);
             let a_xf = Mat4::from_translation(a.pos + Vec3::new(0.0, a_gest.lift, 0.0))
                 * Mat4::from_rotation_y(a.yaw)
                 * Mat4::from_rotation_z((now_sec * 1.9 + a.phase).sin() * 0.035);
@@ -1677,10 +1680,11 @@ impl BifangSim {
                 cam_up,
                 chars,
             );
+            let ring_y = agy + if seat_lift > 0.1 { 0.415 } else { 0.03 };
             push_fx_quad(
                 fx_verts,
                 fx_idxs,
-                Vec3::new(a.pos.x, agy + 0.03, a.pos.z),
+                Vec3::new(a.pos.x, ring_y, a.pos.z),
                 Vec3::X,
                 Vec3::Z,
                 0.44,
@@ -1691,7 +1695,7 @@ impl BifangSim {
             push_fx_quad(
                 fx_verts,
                 fx_idxs,
-                Vec3::new(a.pos.x, agy + 0.045, a.pos.z),
+                Vec3::new(a.pos.x, ring_y + 0.012, a.pos.z),
                 Vec3::X,
                 Vec3::Z,
                 0.48,
