@@ -7,9 +7,10 @@ use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
 use super::atmosphere::{css_hex_to_linear, hex_to_linear};
+use super::glb::CharacterLibrary;
 use super::nav::{
-    AWAITING_SLOTS, CELEBRATING_SLOTS, FAILED_SLOTS, REST_SLOTS, WORK_SLOTS, resolve_movement,
-    sample_walk_y, steer_toward,
+    AWAITING_SLOTS, CELEBRATING_SLOTS, FAILED_SLOTS, MEETING_SLOTS, REST_SLOTS, WORK_SLOTS,
+    resolve_movement, sample_walk_y, steer_toward,
 };
 
 pub const FUR_MAX_INSTANCES: usize = 16_000;
@@ -532,6 +533,21 @@ impl BifangMood {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompanionSeries {
+    Plush,
+    Chibi,
+}
+
+impl CompanionSeries {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "chibi" => Self::Chibi,
+            _ => Self::Plush,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CharacterSkin {
     BifangMain,
     DeepSeek,
@@ -544,11 +560,22 @@ pub enum CharacterSkin {
 impl CharacterSkin {
     pub fn from_str(s: &str) -> Self {
         match s.to_ascii_lowercase().as_str() {
-            "deepseek" => Self::DeepSeek,
-            "gpt" | "openai" | "codex" => Self::Gpt,
-            "claude" => Self::Claude,
-            "gemini" => Self::Gemini,
+            "deepseek" | "whale" => Self::DeepSeek,
+            "gpt" | "openai" | "codex" | "dragon" => Self::Gpt,
+            "claude" | "scholar" => Self::Claude,
+            "gemini" | "starcat" => Self::Gemini,
+            "bifang" => Self::BifangMain,
             _ => Self::Generic,
+        }
+    }
+
+    pub fn from_avatar_str(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "whale" | "deepseek" => Self::DeepSeek,
+            "dragon" | "gpt" => Self::Gpt,
+            "scholar" | "claude" => Self::Claude,
+            "starcat" | "gemini" => Self::Gemini,
+            _ => Self::BifangMain,
         }
     }
 
@@ -678,6 +705,7 @@ pub fn build_actor_details(
     smooth: bool,
     cam_right: Vec3,
     cam_up: Vec3,
+    chars: Option<&CharacterLibrary>,
 ) {
     let eye_col = hex_to_linear(0xFFFFFF);
     let beak_col = hex_to_linear(0xFBFAF6);
@@ -817,7 +845,7 @@ pub fn build_actor_details(
     }
 
     // Companion signature skin accessories
-    build_skin_accessories(mb, body_xf, skin, now_sec);
+    build_skin_accessories(mb, body_xf, skin, now_sec, chars);
 }
 
 fn build_skin_accessories(
@@ -825,7 +853,31 @@ fn build_skin_accessories(
     body_xf: Mat4,
     skin: CharacterSkin,
     now_sec: f32,
+    chars: Option<&CharacterLibrary>,
 ) {
+    if let Some(lib) = chars {
+        let sway = (now_sec * 2.8).sin() * 0.03;
+        let acc_xf = body_xf * Mat4::from_rotation_y(sway);
+        match skin {
+            CharacterSkin::DeepSeek if !lib.plush_whale.verts.is_empty() => {
+                lib.plush_whale.append_transformed(acc_xf, mb);
+                return;
+            }
+            CharacterSkin::Gpt if !lib.plush_dragon.verts.is_empty() => {
+                lib.plush_dragon.append_transformed(acc_xf, mb);
+                return;
+            }
+            CharacterSkin::Claude if !lib.plush_scholar.verts.is_empty() => {
+                lib.plush_scholar.append_transformed(acc_xf, mb);
+                return;
+            }
+            CharacterSkin::Gemini if !lib.plush_starcat.verts.is_empty() => {
+                lib.plush_starcat.append_transformed(acc_xf, mb);
+                return;
+            }
+            _ => {}
+        }
+    }
     match skin {
         CharacterSkin::BifangMain => {}
         CharacterSkin::DeepSeek => {
@@ -1053,6 +1105,7 @@ pub struct AgentEntry {
     pub status_label: String,
     pub activity: String,
     pub skin: CharacterSkin,
+    pub series: CompanionSeries,
     pub is_subagent: bool,
     pub parent_id: Option<String>,
     pub pos: Vec3,
@@ -1076,6 +1129,8 @@ pub struct BifangSim {
     pub drowsiness: f32,
     pub mood: BifangMood,
     pub color: Vec3,
+    pub avatar: CharacterSkin,
+    pub series: CompanionSeries,
     pub smooth: bool,
     pub scale: f32,
     pub antenna_tilt: Vec3,
@@ -1105,6 +1160,8 @@ impl Default for BifangSim {
             drowsiness: 0.0,
             mood: BifangMood::Idle,
             color: bifang_color_hex("bifang"),
+            avatar: CharacterSkin::BifangMain,
+            series: CompanionSeries::Plush,
             smooth: false,
             scale: 1.25,
             antenna_tilt: Vec3::ZERO,
@@ -1141,6 +1198,7 @@ impl BifangSim {
         let mut work_idx = 0usize;
         let mut wait_idx = 0usize;
         let mut celeb_idx = 0usize;
+        let mut talk_idx = 0usize;
         let mut fail_idx = 0usize;
         let mut rest_idx = 0usize;
 
@@ -1176,6 +1234,11 @@ impl BifangSim {
                 .and_then(|v| v.as_str())
                 .unwrap_or(&name);
             let skin = CharacterSkin::from_str(ch_hint);
+            let series = item
+                .get("modelSeries")
+                .and_then(|v| v.as_str())
+                .map(CompanionSeries::from_str)
+                .unwrap_or(CompanionSeries::Plush);
 
             let (tx, tz, facing) = match activity.as_str() {
                 "working" => {
@@ -1186,6 +1249,11 @@ impl BifangSim {
                 "awaiting_approval" | "delegating" => {
                     let s = AWAITING_SLOTS[wait_idx % AWAITING_SLOTS.len()];
                     wait_idx += 1;
+                    s
+                }
+                "talking" => {
+                    let s = MEETING_SLOTS[talk_idx % MEETING_SLOTS.len()];
+                    talk_idx += 1;
                     s
                 }
                 "celebrating" => {
@@ -1220,6 +1288,7 @@ impl BifangSim {
                 status_label,
                 activity,
                 skin,
+                series,
                 is_subagent,
                 parent_id,
                 pos: start_pos,
@@ -1429,6 +1498,7 @@ impl BifangSim {
         close: bool,
         cam_right: Vec3,
         cam_up: Vec3,
+        chars: Option<&CharacterLibrary>,
         mb: &mut MeshBuilder,
         fx_verts: &mut Vec<FxVertex>,
         fx_idxs: &mut Vec<u32>,
@@ -1463,10 +1533,16 @@ impl BifangSim {
             (now_sec * 1.45).cos() * 0.075 - (self.vel_z * 0.14).clamp(-0.5, 0.5),
         );
 
+        let gy = sample_walk_y(self.pos.x, self.pos.z);
+        let (tint_top, tint_bottom) = if self.avatar == CharacterSkin::BifangMain {
+            (self.color, self.color)
+        } else {
+            self.avatar.ombre_colors()
+        };
         draw_list.push(ActorDrawItem {
             body_xf,
-            tint_top: self.color,
-            tint_bottom: self.color,
+            tint_top,
+            tint_bottom,
             sway,
             strands: if close { BIFANG_CLOSE_STRANDS } else { BIFANG_NORMAL_STRANDS },
             fur_width: if close { 0.0086 } else { 0.015 },
@@ -1483,14 +1559,14 @@ impl BifangSim {
             &expr,
             self.antenna_tilt,
             now_sec,
-            CharacterSkin::BifangMain,
+            self.avatar,
             self.smooth,
             cam_right,
             cam_up,
+            chars,
         );
 
         // Contact shadow beneath Bifang
-        let gy = sample_walk_y(self.pos.x, self.pos.z);
         let h_above = (self.pos.y - gy - self.scale * 0.31).max(0.0);
         let sr = 0.56 * self.scale * (0.86 - (h_above * 0.4).min(0.28));
         push_fx_quad(
@@ -1567,6 +1643,7 @@ impl BifangSim {
             };
             let a_gest = sample_gesture(a.hop_timer, 0.0);
             let a_expr = sample_expression(a_mood, a_gest.joy, 0.0, now_sec + a.phase, 0.0);
+            let agy = sample_walk_y(a.pos.x, a.pos.z);
             let a_xf = Mat4::from_translation(a.pos + Vec3::new(0.0, a_gest.lift, 0.0))
                 * Mat4::from_rotation_y(a.yaw)
                 * Mat4::from_rotation_z((now_sec * 1.9 + a.phase).sin() * 0.035);
@@ -1598,8 +1675,8 @@ impl BifangSim {
                 self.smooth,
                 cam_right,
                 cam_up,
+                chars,
             );
-            let agy = sample_walk_y(a.pos.x, a.pos.z);
             push_fx_quad(
                 fx_verts,
                 fx_idxs,

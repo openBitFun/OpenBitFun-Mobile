@@ -65,13 +65,19 @@ pub const LANDMARK_ANCHORS: &[LandmarkAnchor] = &[
     LandmarkAnchor { target: "workbench", x: 1.6, z: -1.6, hit_radius: 1.25, hit_height: 2.0 },
     LandmarkAnchor { target: "cartridge", x: 6.2, z: 2.2, hit_radius: 0.82, hit_height: 1.9 },
     LandmarkAnchor { target: "plant", x: 0.4, z: 5.2, hit_radius: 1.35, hit_height: 2.2 },
+    LandmarkAnchor { target: "meeting", x: -4.4, z: 4.5, hit_radius: 1.85, hit_height: 2.3 },
     LandmarkAnchor { target: "window", x: 0.0, z: 11.0, hit_radius: 0.75, hit_height: 1.6 },
 ];
 
 pub const OBSTACLES: &[ObstacleCircle] = &[
     ObstacleCircle { x: 1.6, z: -1.6, r: 1.05 },
     ObstacleCircle { x: 0.4, z: 5.2, r: 1.48 },
-    ObstacleCircle { x: -3.6, z: 4.8, r: 0.82 },
+    // Meeting Pavilion round table & 4 corner posts
+    ObstacleCircle { x: -4.4, z: 4.5, r: 0.90 },
+    ObstacleCircle { x: -3.08, z: 3.18, r: 0.18 },
+    ObstacleCircle { x: -5.72, z: 3.18, r: 0.18 },
+    ObstacleCircle { x: -5.72, z: 5.82, r: 0.18 },
+    ObstacleCircle { x: -3.08, z: 5.82, r: 0.18 },
     ObstacleCircle { x: -5.5, z: -5.1, r: 0.9 },
     ObstacleCircle { x: -6.3, z: -2.5, r: 0.72 },
     ObstacleCircle { x: -5.8, z: -5.2, r: 0.56 },
@@ -110,10 +116,6 @@ pub const OBSTACLES: &[ObstacleCircle] = &[
     ObstacleCircle { x: 9.8, z: -4.2, r: 1.05 },
     ObstacleCircle { x: 2.8, z: 9.2, r: 0.92 },
     ObstacleCircle { x: -3.3, z: -9.6, r: 1.12 },
-    // Campfire log stools
-    ObstacleCircle { x: -4.99, z: 5.31, r: 0.38 },
-    ObstacleCircle { x: -4.55, z: 3.67, r: 0.38 },
-    ObstacleCircle { x: -2.65, z: 3.67, r: 0.38 },
     // Island lampposts
     ObstacleCircle { x: -2.6, z: -1.2, r: 0.26 },
     ObstacleCircle { x: 2.6, z: -0.8, r: 0.26 },
@@ -130,7 +132,7 @@ pub const OBSTACLES: &[ObstacleCircle] = &[
     ObstacleCircle { x: 1.6, z: -6.4, r: 0.52 },
     ObstacleCircle { x: 7.6, z: -2.6, r: 0.48 },
     ObstacleCircle { x: 7.2, z: 0.8, r: 0.46 },
-    ObstacleCircle { x: -5.2, z: 6.2, r: 0.48 },
+    ObstacleCircle { x: -6.1, z: 7.2, r: 0.48 },
     ObstacleCircle { x: 2.8, z: 6.8, r: 0.52 },
     ObstacleCircle { x: -1.6, z: 7.6, r: 0.45 },
     // Wooden fence runs (posts + rail midpoints)
@@ -162,11 +164,18 @@ pub const AWAITING_SLOTS: &[(f32, f32, f32)] = &[
     (-0.25, 1.95, 0.0),
 ];
 
+pub const MEETING_SLOTS: &[(f32, f32, f32)] = &[
+    (-3.48, 3.58, -2.35),
+    (-5.32, 3.58, 2.35),
+    (-5.32, 5.42, 0.78),
+    (-3.48, 5.42, -0.78),
+];
+
 pub const CELEBRATING_SLOTS: &[(f32, f32, f32)] = &[
-    (-2.25, 4.45, -1.2),
-    (-3.65, 3.25, 0.6),
-    (-2.15, 5.85, -2.0),
-    (-5.35, 4.45, 1.5),
+    (-3.48, 3.58, -2.35),
+    (-5.32, 3.58, 2.35),
+    (-5.32, 5.42, 0.78),
+    (-3.48, 5.42, -0.78),
 ];
 
 pub const FAILED_SLOTS: &[(f32, f32, f32)] = &[
@@ -232,6 +241,9 @@ pub fn sample_walk_y(x: f32, z: f32) -> f32 {
     }
     if (x - 4.8).hypot(z + 3.6) <= 3.72 {
         return base.max(0.29);
+    }
+    if (x + 4.4).hypot(z - 4.5) <= 1.92 {
+        return base + 0.22;
     }
     base
 }
@@ -499,7 +511,7 @@ mod tests {
                 assert!(d >= min_d, "WORK_SLOT ({},{}) overlaps ({},{}) d={d:.3} < {min_d:.3}", s.x, s.z, obs.x, obs.z);
             }
         }
-        for group in [AWAITING_SLOTS, CELEBRATING_SLOTS, FAILED_SLOTS, REST_SLOTS] {
+        for group in [AWAITING_SLOTS, MEETING_SLOTS, CELEBRATING_SLOTS, FAILED_SLOTS, REST_SLOTS] {
             for &(sx, sz, _) in group {
                 for obs in OBSTACLES {
                     let d = (sx - obs.x).hypot(sz - obs.z);

@@ -131,15 +131,20 @@ export const LANDMARK_ANCHORS: readonly LandmarkAnchor[] = [
   { target: "workbench", x: 1.6, z: -1.6, yOffset: 0.95, hitRadius: 1.25, hitHeight: 2.0, interactRadius: 2.6, label: "指挥台" },
   { target: "cartridge", x: 6.2, z: 2.2, yOffset: 0.85, hitRadius: 0.82, hitHeight: 1.9, interactRadius: 2.3, label: "小应用机" },
   { target: "plant", x: 0.4, z: 5.2, yOffset: 0.9, hitRadius: 1.35, hitHeight: 2.2, interactRadius: 2.8, label: "目标花园" },
+  { target: "meeting", x: -4.4, z: 4.5, yOffset: 0.9, hitRadius: 1.85, hitHeight: 2.3, interactRadius: 3.1, label: "圆桌会议室" },
   { target: "window", x: 0.0, z: 11.0, yOffset: 0.75, hitRadius: 0.75, hitHeight: 1.6, interactRadius: 2.1, label: "天色日晷" },
 ];
 
 export const OBSTACLES: readonly ObstacleCircle[] = [
   // Central command pedestal
   { x: 1.6, z: -1.6, r: 1.05, name: "workbench" },
-  // Garden planter & campfire
+  // Garden planter & meeting pavilion
   { x: 0.4, z: 5.2, r: 1.48, name: "planter" },
-  { x: -3.6, z: 4.8, r: 0.82, name: "campfire" },
+  { x: -4.4, z: 4.5, r: 0.90, name: "meeting-table" },
+  { x: -3.08, z: 3.18, r: 0.18, name: "meeting-post-0" },
+  { x: -5.72, z: 3.18, r: 0.18, name: "meeting-post-1" },
+  { x: -5.72, z: 5.82, r: 0.18, name: "meeting-post-2" },
+  { x: -3.08, z: 5.82, r: 0.18, name: "meeting-post-3" },
   // Cabin props
   { x: -5.5, z: -5.1, r: 0.9, name: "cabin-back" },
   { x: -6.3, z: -2.5, r: 0.72, name: "corkboard" },
@@ -184,10 +189,6 @@ export const OBSTACLES: readonly ObstacleCircle[] = [
   { x: 9.8, z: -4.2, r: 1.05, name: "rock-5" },
   { x: 2.8, z: 9.2, r: 0.92, name: "rock-6" },
   { x: -3.3, z: -9.6, r: 1.12, name: "rock-7" },
-  // Campfire log stools
-  { x: -4.99, z: 5.31, r: 0.38, name: "stool-0" },
-  { x: -4.55, z: 3.67, r: 0.38, name: "stool-1" },
-  { x: -2.65, z: 3.67, r: 0.38, name: "stool-2" },
   // Island lampposts
   { x: -2.6, z: -1.2, r: 0.26, name: "lamp-0" },
   { x: 2.6, z: -0.8, r: 0.26, name: "lamp-1" },
@@ -204,7 +205,7 @@ export const OBSTACLES: readonly ObstacleCircle[] = [
   { x: 1.6, z: -6.4, r: 0.52 },
   { x: 7.6, z: -2.6, r: 0.48 },
   { x: 7.2, z: 0.8, r: 0.46 },
-  { x: -5.2, z: 6.2, r: 0.48 },
+  { x: -6.1, z: 7.2, r: 0.48 },
   { x: 2.8, z: 6.8, r: 0.52 },
   { x: -1.6, z: 7.6, r: 0.45 },
   // Wooden fence runs (posts + rail midpoints)
@@ -243,12 +244,12 @@ export const AGENT_SLOTS: {
     { x: 2.35, z: 0.05, facingYaw: -0.4 },
     { x: -0.25, z: 1.95, facingYaw: 0.0 },
   ],
-  // Around the garden campfire
+  // Around the Meeting Pavilion round table
   celebrating: [
-    { x: -2.25, z: 4.45, facingYaw: -1.2 },
-    { x: -3.65, z: 3.25, facingYaw: 0.6 },
-    { x: -2.15, z: 5.85, facingYaw: -2.0 },
-    { x: -5.35, z: 4.45, facingYaw: 1.5 },
+    { x: -3.48, z: 3.58, facingYaw: -2.35 },
+    { x: -5.32, z: 3.58, facingYaw: 2.35 },
+    { x: -5.32, z: 5.42, facingYaw: 0.78 },
+    { x: -3.48, z: 5.42, facingYaw: -0.78 },
   ],
   failed: [
     { x: -1.9, z: 1.4, facingYaw: 0.5 },

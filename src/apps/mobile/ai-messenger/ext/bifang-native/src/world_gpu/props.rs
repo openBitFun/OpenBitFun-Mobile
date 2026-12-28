@@ -40,6 +40,9 @@ pub struct WorldProps {
     pub cartridge: String,
     pub occupied_desks: [bool; 4],
     pub notes: Vec<(String, bool)>,
+    pub pending_proposals: u32,
+    pub unread_lobby: u32,
+    pub unread_dm: u32,
     pub ripples: Vec<Ripple>,
     meadow: Vec<MeadowItem>,
     fireflies: Vec<(f32, f32, f32, f32)>,
@@ -127,6 +130,9 @@ impl Default for WorldProps {
             cartridge: "board".to_string(),
             occupied_desks: [true, true, false, false],
             notes: vec![("amber".to_string(), false), ("teal".to_string(), false)],
+            pending_proposals: 0,
+            unread_lobby: 0,
+            unread_dm: 0,
             ripples: Vec::new(),
             meadow,
             fireflies,
@@ -460,29 +466,56 @@ impl WorldProps {
             0.5,
         );
 
-        // 3. Radio beacon orb (-6.8, y, 1.8)
-        let radio_col = match self.radio_state.as_str() {
-            "online" => hex_to_linear(0x22C55E),
-            "busy" => hex_to_linear(0x3B82F6),
-            "waiting" => hex_to_linear(0xF59E0B),
-            _ => hex_to_linear(0x94A3B8),
+        // 3. Radio beacon orb (-6.8, y, 1.8) + unread DM indicator
+        let radio_col = if self.unread_dm > 0 {
+            if (now_sec * 3.8).sin() > 0.0 {
+                hex_to_linear(0x22D3EE)
+            } else {
+                hex_to_linear(0xFB7185)
+            }
+        } else {
+            match self.radio_state.as_str() {
+                "online" => hex_to_linear(0x22C55E),
+                "busy" => hex_to_linear(0x3B82F6),
+                "waiting" => hex_to_linear(0xF59E0B),
+                _ => hex_to_linear(0x94A3B8),
+            }
         };
         let radio_top = Vec3::new(-6.8, sample_terrain_y(-6.8, 1.8) + 2.24, 1.8);
-        mb.add_sphere(Mat4::from_translation(radio_top), Vec3::splat(0.11), 8, 12, radio_col, 1.25, 0.2, 0.7);
+        mb.add_sphere(Mat4::from_translation(radio_top), Vec3::splat(0.11), 8, 12, radio_col, if self.unread_dm > 0 { 1.7 } else { 1.25 }, 0.2, 0.7);
         push_fx_quad(
             fx_add_verts,
             fx_add_idxs,
             radio_top,
             cam_right,
             cam_up,
-            0.30 + (now_sec * 3.0).sin().abs() * 0.12,
-            0.30 + (now_sec * 3.0).sin().abs() * 0.12,
-            [radio_col.x, radio_col.y, radio_col.z, 0.40],
+            0.30 + (now_sec * 3.0).sin().abs() * 0.12 + if self.unread_dm > 0 { 0.14 } else { 0.0 },
+            0.30 + (now_sec * 3.0).sin().abs() * 0.12 + if self.unread_dm > 0 { 0.14 } else { 0.0 },
+            [radio_col.x, radio_col.y, radio_col.z, if self.unread_dm > 0 { 0.65 } else { 0.40 }],
             0.0,
         );
+        if self.unread_dm > 0 {
+            for i in 0..3 {
+                let ph = (now_sec * 0.65 + i as f32 * 0.42).rem_euclid(1.25);
+                let a = now_sec * 1.9 + i as f32 * 2.09;
+                let mp = radio_top + Vec3::new(a.cos() * 0.18, 0.12 + ph * 0.78, a.sin() * 0.18);
+                push_fx_quad(
+                    fx_add_verts,
+                    fx_add_idxs,
+                    mp,
+                    cam_right,
+                    cam_up,
+                    0.068,
+                    0.052,
+                    [0.35, 0.90, 1.0, (1.0 - ph / 1.25) * 0.9],
+                    0.0,
+                );
+            }
+        }
 
-        // 4. Corkboard sticky notes (-6.3, y, -2.5)
-        let cb_base = Vec3::new(-6.22, sample_terrain_y(-6.3, -2.5) + 0.92, -2.42);
+        // 4. Corkboard sticky notes (-6.3, y, -2.5) + pending proposal alert orb
+        let cb_y = sample_terrain_y(-6.3, -2.5);
+        let cb_base = Vec3::new(-6.22, cb_y + 0.92, -2.42);
         for (i, (col_name, done)) in self.notes.iter().take(6).enumerate() {
             let nc = match col_name.as_str() {
                 "teal" => hex_to_linear(0x81E6D9),
@@ -498,48 +531,92 @@ impl WorldProps {
                 * Mat4::from_rotation_z(((i % 3) as f32 - 1.0) * 0.08);
             mb.add_box(xf, Vec3::new(0.11, 0.11, 0.012), if *done { nc * 0.65 } else { nc }, 0.05, 0.85, 0.0);
         }
+        if self.pending_proposals > 0 {
+            let alert_pos = Vec3::new(-6.3, cb_y + 1.78, -2.5);
+            let pulse = 0.88 + (now_sec * 4.2).sin().abs() * 0.25;
+            let alert_col = hex_to_linear(0xFB7185);
+            mb.add_sphere(Mat4::from_translation(alert_pos), Vec3::splat(0.11 * pulse), 8, 10, alert_col, 1.8, 0.2, 0.7);
+            push_fx_quad(
+                fx_add_verts,
+                fx_add_idxs,
+                alert_pos,
+                cam_right,
+                cam_up,
+                0.38 * pulse,
+                0.38 * pulse,
+                [alert_col.x, alert_col.y, alert_col.z, 0.58],
+                0.0,
+            );
+        }
 
-        // 5. Campfire flames & additive embers (-3.6, y, 4.8)
-        let cf_y = sample_terrain_y(-3.6, 4.8);
-        let cf_base = Vec3::new(-3.6, cf_y + 0.18, 4.8);
-        let f1 = 0.85 + (now_sec * 11.0).sin() * 0.16;
-        let f2 = 0.82 + (now_sec * 15.0 + 1.2).cos() * 0.18;
-        mb.add_cylinder(
-            Mat4::from_translation(cf_base + Vec3::new(0.0, 0.22 * f1, 0.0)),
-            0.02,
-            0.20,
-            0.46 * f1,
-            8,
-            hex_to_linear(0xFF7B24),
-            1.9,
-            0.4,
-            0.0,
+        // 5. Meeting Pavilion holographic agenda/chat projection (-4.4, y, 4.5)
+        let mp_y = sample_terrain_y(-4.4, 4.5);
+        let mp_base = Vec3::new(-4.4, mp_y + 1.24, 4.5);
+        let mp_active = self.unread_lobby > 0;
+        let mp_bob = (now_sec * (if mp_active { 2.8 } else { 1.7 })).sin() * 0.05;
+        let mp_col = if mp_active {
+            hex_to_linear(0xFBBF24)
+        } else {
+            hex_to_linear(0x38BDF8)
+        };
+        let mp_ring2 = if mp_active {
+            hex_to_linear(0xFB923C)
+        } else {
+            hex_to_linear(0xA78BFA)
+        };
+        mb.add_sphere(
+            Mat4::from_translation(mp_base + Vec3::new(0.0, mp_bob, 0.0)) * Mat4::from_rotation_y(now_sec * 0.85),
+            Vec3::new(0.13, 0.19, 0.13),
+            5,
+            6,
+            mp_col,
+            if mp_active { 1.85 } else { 1.25 },
+            0.15,
+            0.72,
         );
-        mb.add_cylinder(
-            Mat4::from_translation(cf_base + Vec3::new(0.04, 0.16 * f2, -0.02)),
-            0.01,
-            0.12,
-            0.32 * f2,
-            7,
-            hex_to_linear(0xFFE066),
-            2.2,
-            0.4,
-            0.0,
+        mb.add_torus(
+            Mat4::from_translation(mp_base + Vec3::new(0.0, mp_bob * 0.7, 0.0))
+                * Mat4::from_rotation_x(PI * 0.45)
+                * Mat4::from_rotation_z(now_sec * 0.9),
+            0.40,
+            0.015,
+            24,
+            6,
+            TAU,
+            mp_col,
+            if mp_active { 1.55 } else { 1.15 },
+            0.2,
+            0.5,
         );
-        for i in 0..8 {
-            let ph = (now_sec * (0.55 + (i % 3) as f32 * 0.15) + i as f32 * 0.85).rem_euclid(1.4);
-            let a = now_sec * 1.8 + i as f32 * 2.55;
-            let rad = 0.12 + (i % 4) as f32 * 0.06;
-            let ep = Vec3::new(-3.6 + a.cos() * rad, cf_y + 0.35 + ph * 0.95, 4.8 + a.sin() * rad);
+        mb.add_torus(
+            Mat4::from_translation(mp_base + Vec3::new(0.0, -0.04 + mp_bob * 0.4, 0.0))
+                * Mat4::from_rotation_x(PI * 0.28)
+                * Mat4::from_rotation_z(-now_sec * 0.65),
+            0.54,
+            0.012,
+            28,
+            5,
+            TAU,
+            mp_ring2,
+            if mp_active { 1.3 } else { 0.95 },
+            0.2,
+            0.5,
+        );
+        for i in 0..6 {
+            let speed = if mp_active { 0.75 } else { 0.42 };
+            let ph = (now_sec * speed + i as f32 * 0.28).rem_euclid(1.3);
+            let a = now_sec * 1.4 + i as f32 * (TAU / 6.0);
+            let rad = 0.24 + (i % 3) as f32 * 0.09;
+            let ep = Vec3::new(-4.4 + a.cos() * rad, mp_y + 0.95 + ph * 0.85, 4.5 + a.sin() * rad);
             push_fx_quad(
                 fx_add_verts,
                 fx_add_idxs,
                 ep,
                 cam_right,
                 cam_up,
-                0.048,
-                0.048,
-                [1.0, 0.65, 0.22, (1.0 - ph / 1.4) * 0.9],
+                0.044,
+                0.044,
+                [mp_col.x, mp_col.y, mp_col.z, (1.0 - ph / 1.3) * if mp_active { 0.85 } else { 0.52 }],
                 0.0,
             );
         }
@@ -573,11 +650,10 @@ impl WorldProps {
             );
         }
 
-        // 5c. 10 Soft additive light halos matching InteractiveProps.ts:294-305
+        // 5c. 11 Soft additive light halos (lamps, pier lanterns, meeting pavilion & workbench)
         let halo_a = (mood.halo_opacity * 0.65).clamp(0.05, 0.72);
         let warm_halo = hex_to_linear(0xFFD480);
-        let fire_halo = hex_to_linear(0xFF9A3C);
-        let halo_defs: [(f32, f32, f32, Vec3, f32); 10] = [
+        let halo_defs: [(f32, f32, f32, Vec3, f32); 11] = [
             (-2.36, sample_terrain_y(-2.6, -1.2) + 1.56, -1.2, warm_halo, 0.68),
             (2.84, sample_terrain_y(2.6, -0.8) + 1.56, -0.8, warm_halo, 0.68),
             (-2.56, sample_terrain_y(-2.8, 2.2) + 1.56, 2.2, warm_halo, 0.68),
@@ -586,7 +662,8 @@ impl WorldProps {
             (2.44, sample_terrain_y(2.2, 5.4) + 1.56, 5.4, warm_halo, 0.68),
             (-1.04, 0.65, 11.45, warm_halo, 0.56),
             (1.04, 0.65, 11.45, warm_halo, 0.56),
-            (-3.6, cf_y + 0.45, 4.8, fire_halo, 0.96),
+            (-4.4, mp_y + 1.94, 4.5, warm_halo, 0.78),
+            (-4.4, mp_y + 1.24, 4.5, mp_col, if mp_active { 1.05 } else { 0.80 }),
             (1.6, wb_y + 1.56, -1.6, holo_col, 0.90),
         ];
         for (hx, hy, hz, col, half_sz) in halo_defs {

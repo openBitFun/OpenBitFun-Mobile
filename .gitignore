@@ -177,3 +177,5 @@ AGENTS.override.md
 
 # Cached third-party CC0 source kits used only at Blender bake time.
 /scripts/blender/.cc0-cache/
+/scripts/blender/.cache/
+/scripts/blender/chibi-inputs/

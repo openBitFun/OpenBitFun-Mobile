@@ -26,6 +26,7 @@ import { WorldInteractSheet } from "../components/WorldInteractSheets";
 import { WorldSplashOverlay } from "../components/WorldSplashOverlay";
 import { pendingApprovals } from "../domain/attention";
 import {
+  activeCommunityMilestone,
   pendingCommunityProposals,
   recentPeerLobbyQuotes,
   totalCommunityUnread,
@@ -615,8 +616,39 @@ export function WorldScreen() {
           onPet={() => triggerPet()}
           onAgentInteract={openAgent}
           onInteract={target => {
-            if (target === "background") handleBackgroundTap();
-            else activeSheet.set(target);
+            if (target === "background") {
+              handleBackgroundTap();
+              return;
+            }
+            if (target === "meeting") {
+              hapticSelection();
+              openCommunity("lobby", "lobby");
+              return;
+            }
+            if (target === "corkboard" && communityStatus().connected) {
+              hapticSelection();
+              openCommunity("issues");
+              return;
+            }
+            if (target === "plant" && communityStatus().connected) {
+              const cSnap = communitySnapshot();
+              if (cSnap && activeCommunityMilestone(cSnap)) {
+                hapticSelection();
+                openCommunity("roadmap");
+                return;
+              }
+            }
+            if (target === "radio" && communityStatus().connected) {
+              const unreadDm = communityImIndex().find(
+                item => item.space.startsWith("dm:") && item.newest > item.read,
+              );
+              if (unreadDm) {
+                hapticSelection();
+                openCommunity("lobby", unreadDm.space);
+                return;
+              }
+            }
+            activeSheet.set(target);
           }}
         />
       ) : webError() ? (

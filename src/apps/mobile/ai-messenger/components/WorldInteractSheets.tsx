@@ -1,6 +1,7 @@
 import { platform, Scroll, signal, View, windowSize } from "nsh";
 import { Button, Sheet } from "nsh/base";
 import { BIFANG_COLORS } from "../assets";
+import { COMPANION_AVATARS } from "../domain/appearance.ts";
 import {
   computePlantStage,
   type RoomTheme,
@@ -14,13 +15,16 @@ import { activeCommunityMilestone } from "../domain/communityWorld.ts";
 import type { CommunityTabKey } from "./CommunitySheet";
 import {
   addGoal,
+  bifangAvatar,
   bifangColor,
   bifangFinish,
   changeRoomTheme,
   changeScenePreset,
   changeTimeOverride,
   communitySnapshot,
+  communityStatus,
   hapticSelection,
+  setBifangAvatar,
   setBifangColor,
   setBifangFinish,
   stepGoal,
@@ -58,6 +62,7 @@ function sheetTitle(target: Exclude<WorldInteractTarget, "bifang">): string {
     case "calendar": return "小岛日历";
     case "mirror": return "装扮与小岛风格";
     case "plant": return "长期目标花园";
+    case "meeting": return "圆桌会议室";
     case "window": return "窗外天色";
   }
 }
@@ -94,7 +99,40 @@ export function WorldInteractSheet(p: {
 
   function renderBody(target: Exclude<WorldInteractTarget, "bifang">) {
     if (target === "cartridge") return <CartridgeDeck close={closeSheet}/>;
-    if (target === "radio") return <DeviceRadio close={closeSheet}/>;
+    if (target === "radio") {
+      return <View class="gap-3">
+        {communityStatus().connected && p.onOpenCommunity ? (
+          <Button
+            onPress={() => {
+              hapticSelection();
+              closeSheet();
+              p.onOpenCommunity?.("lobby");
+            }}
+            class="rounded-2xl border border-border/70 bg-accent/60 px-3.5 py-3 flex-row items-center justify-between gap-2 active:opacity-75">
+            <View class="gap-0.5 flex-1 min-w-0">
+              <Copy size={13} bold lines={1}>社区传讯信箱 · 私聊与 @提及</Copy>
+              <Copy size={11} muted lines={1}>直达大厅与私聊会话</Copy>
+            </View>
+            <ControlIcon name="chevron" size={15} tone="link"/>
+          </Button>
+        ) : null}
+        <DeviceRadio close={closeSheet}/>
+      </View>;
+    }
+    if (target === "meeting") {
+      return <View class="gap-3">
+        <Copy size={13} muted>
+          圆桌会议室连接 OpenBitFun 社区大厅群聊、热议话题串与每日场务摘要。
+        </Copy>
+        <Action
+          title={communityStatus().connected ? "进入社区大厅" : "连接社区"}
+          onPress={() => {
+            closeSheet();
+            p.onOpenCommunity?.("lobby");
+          }}
+        />
+      </View>;
+    }
     if (target === "workbench") return <WorkTable close={closeSheet} open={p.onOpen} clock={p.clock}/>;
     if (target === "bookshelf") return <CabinShelf close={closeSheet}/>;
     if (target === "corkboard" || target === "calendar") {
@@ -120,9 +158,30 @@ export function WorldInteractSheet(p: {
     if (target === "mirror") {
       const isStarlight = () =>
         (world.scenePreset ?? "cozy-cabin") === "ai-office" || world.roomTheme === "midnight-studio";
+      const curAvatar = () => bifangAvatar();
       return <View class="gap-4">
         <View class="gap-2">
-          <Copy size={13} bold muted>毕方材质</Copy>
+          <Copy size={13} bold muted>毕方形象</Copy>
+          <View class="flex-row flex-wrap gap-2">
+            {COMPANION_AVATARS.map(opt => {
+              const active = () => curAvatar() === opt.id;
+              return <Button
+                testID={`mirror-avatar-${opt.id}`}
+                onPress={() => { hapticSelection(); setBifangAvatar(opt.id); }}
+                class={`min-h-12 flex-row items-center gap-2 rounded-2xl px-3 py-2 bg-card border active:opacity-70 ${active() ? "border-primary bg-accent/40" : "border-border"}`}
+                style={{ width: "48%" }}>
+                <View style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: opt.swatchHex }}/>
+                <View class="flex-1 min-w-0">
+                  <Copy size={12} bold={active()} lines={1}>{opt.name}</Copy>
+                  <Copy size={10} muted lines={1}>{opt.subtitle}</Copy>
+                </View>
+              </Button>;
+            })}
+          </View>
+        </View>
+
+        <View class="gap-2">
+          <Copy size={13} bold muted>团子材质</Copy>
           <View class="flex-row rounded-2xl bg-secondary p-1 gap-1">
             {(["plush", "smooth"] as const).map(item => {
               const active = () => bifangFinish() === item;
@@ -136,20 +195,22 @@ export function WorldInteractSheet(p: {
           </View>
         </View>
 
-        <View class="gap-2">
-          <Copy size={13} bold muted>毕方配色</Copy>
-          <View class="flex-row flex-wrap gap-2">
-            {BIFANG_COLORS.map(opt => {
-              const active = () => bifangColor() === opt.key;
-              return <Button onPress={() => { hapticSelection(); setBifangColor(opt.key); }}
-                class={`min-h-10 flex-row items-center gap-2 rounded-2xl px-3 py-2 bg-card border active:opacity-70 ${active() ? "border-primary" : "border-border"}`}
-                style={{ width: "31%" }}>
-                <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: opt.hex }}/>
-                <Copy size={12} bold={active()} lines={1} class="flex-1">{opt.name}</Copy>
-              </Button>;
-            })}
+        {curAvatar() === "bifang" ? (
+          <View class="gap-2">
+            <Copy size={13} bold muted>毕方配色</Copy>
+            <View class="flex-row flex-wrap gap-2">
+              {BIFANG_COLORS.map(opt => {
+                const active = () => bifangColor() === opt.key;
+                return <Button onPress={() => { hapticSelection(); setBifangColor(opt.key); }}
+                  class={`min-h-10 flex-row items-center gap-2 rounded-2xl px-3 py-2 bg-card border active:opacity-70 ${active() ? "border-primary" : "border-border"}`}
+                  style={{ width: "31%" }}>
+                  <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: opt.hex }}/>
+                  <Copy size={12} bold={active()} lines={1} class="flex-1">{opt.name}</Copy>
+                </Button>;
+              })}
+            </View>
           </View>
-        </View>
+        ) : null}
 
         <View class="gap-2">
           <Copy size={13} bold muted>小岛风格</Copy>

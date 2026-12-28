@@ -735,12 +735,14 @@ def build_studio_colonnade():
 # Interactive Landmarks
 # ---------------------------------------------------------------------------
 def build_interactive_landmarks():
-    # 1. Corkboard A-frame
+    # 1. Corkboard A-frame (Community Issue Board)
     croot = make_empty("Landmark_Corkboard")
     cx, cz = -6.3, -2.5
     cy = sample_terrain_y(cx, cz)
     add_box("Cork_Panel", cx, cy + 0.92, cz, 1.32, 0.92, 0.12, "M_WoodWarm", bevel=0.03, rot_y_deg=52, parent=croot)
     add_box("Cork_Frame", cx, cy + 0.92, cz, 1.46, 1.06, 0.08, "M_WoodDark", bevel=0.025, rot_y_deg=52, parent=croot)
+    add_box("Cork_TopCap", cx, cy + 1.50, cz, 1.58, 0.12, 0.22, "M_RoofTile", bevel=0.025, rot_y_deg=52, parent=croot)
+    add_cyl("Cork_BeaconPedestal", cx, cy + 1.60, cz, 0.08, 0.11, 0.10, "M_MetalTrim", segs=10, parent=croot, bevel=0.01)
     rad = math.radians(52)
     for lx in (-0.54, 0.54):
         add_box(f"Cork_Leg_{lx:.1f}", cx + lx * math.cos(rad), cy + 0.45, cz - lx * math.sin(rad), 0.10, 0.94, 0.14, "M_WoodDark", bevel=0.015, rot_y_deg=52, parent=croot)
@@ -868,19 +870,65 @@ def build_interactive_landmarks():
     rim.parent = gp
     join_children_preserve_empty(gp, "Landmark_GoalPlanter")
 
-    # 9. Garden Campfire & Log Stools
-    cf = make_empty("Landmark_Campfire")
-    fx, fz = -3.6, 4.8
-    fy = sample_terrain_y(fx, fz)
-    for i in range(9):
-        ang = (i / 9.0) * math.tau
-        add_ico(f"Cf_Stone_{i}", fx + math.cos(ang) * 0.58, fy + 0.12, fz + math.sin(ang) * 0.58, 0.21, 0.15, 0.18, "M_PathStone", subdiv=1, warp_seed=i * 1.7, parent=cf)
-    add_cyl("Cf_LogA", fx, fy + 0.14, fz, 0.08, 0.08, 0.72, "M_WoodDark", segs=8, rot_x_deg=78, rot_z_deg=25, parent=cf, bevel=0.01)
-    add_cyl("Cf_LogB", fx, fy + 0.14, fz, 0.08, 0.08, 0.72, "M_WoodDark", segs=8, rot_x_deg=78, rot_z_deg=-48, parent=cf, bevel=0.01)
-    for i, ang_deg in enumerate([160, 230, 310]):
-        a = math.radians(ang_deg)
-        add_cyl(f"Cf_Stool_{i}", fx + math.cos(a) * 1.48, fy + 0.22, fz + math.sin(a) * 1.48, 0.32, 0.34, 0.44, "M_WoodWarm", segs=12, parent=cf, bevel=0.03)
-    join_children_preserve_empty(cf, "Landmark_Campfire")
+    # 9. Semi-open Wooden Round-Table Meeting Pavilion (Community Lobby & Threads)
+    mp = make_empty("Landmark_MeetingPavilion")
+    mx, mz = -4.4, 4.5
+    my = sample_terrain_y(mx, mz)
+    deck_top = my + 0.22
+    add_cyl("Mp_Deck", mx, my + 0.11, mz, 1.82, 1.92, 0.22, "M_WoodWarm", segs=12, parent=mp, smooth=False, bevel=0.025)
+    add_cyl("Mp_DeckRim", mx, my + 0.04, mz, 1.94, 1.98, 0.10, "M_WoodDark", segs=12, parent=mp, smooth=False, bevel=0.015)
+
+    # 4 slender timber corner posts rotated 45° for clear sightlines toward the center table
+    post_r = 1.32
+    post_h = 2.26
+    post_top = deck_top + post_h
+    post_offsets = [(post_r, -post_r), (-post_r, -post_r), (-post_r, post_r), (post_r, post_r)]
+    for i, (ox, oz) in enumerate(post_offsets):
+        add_cyl(f"Mp_Post_{i}", mx + ox, deck_top + post_h * 0.5, mz + oz, 0.072, 0.088, post_h, "M_WoodDark", segs=8, parent=mp, bevel=0.01)
+        add_cyl(f"Mp_PostBase_{i}", mx + ox, deck_top + 0.06, mz + oz, 0.12, 0.14, 0.12, "M_PathStone", segs=8, parent=mp, bevel=0.015)
+        # Diagonal knee brace pointing slightly inward toward beam
+        add_box(f"Mp_Brace_{i}", mx + ox * 0.86, post_top - 0.18, mz + oz * 0.86, 0.42, 0.06, 0.07, "M_WoodDark", bevel=0.01, rot_y_deg=math.degrees(math.atan2(-oz, ox)), parent=mp)
+
+    # Upper perimeter beams forming a clean square frame
+    beam_span = post_r * 2.0 + 0.36
+    for i in range(4):
+        x0, z0 = post_offsets[i]
+        x1, z1 = post_offsets[(i + 1) % 4]
+        bx_m, bz_m = mx + 0.5 * (x0 + x1), mz + 0.5 * (z0 + z1)
+        ang = math.degrees(math.atan2(-(z1 - z0), x1 - x0))
+        add_box(f"Mp_Beam_{i}", bx_m, post_top + 0.05, bz_m, beam_span, 0.11, 0.11, "M_WoodDark", bevel=0.015, rot_y_deg=ang, parent=mp)
+
+    # Airy semi-open hexagonal terracotta shingle eaves + exposed rafters (open center skylight for top-down visibility)
+    add_torus("Mp_RoofEave", mx, post_top + 0.18, mz, 1.92, 0.16, "M_RoofTile", major_segs=12, minor_segs=6, parent=mp, smooth=False)
+    add_torus("Mp_RoofUpper", mx, post_top + 0.36, mz, 1.38, 0.12, "M_RoofTile", major_segs=12, minor_segs=6, parent=mp, smooth=False)
+    for i in range(6):
+        ra = (i / 6.0) * math.tau + math.pi / 6.0
+        rx_c, rz_c = mx + math.cos(ra) * 0.96, mz + math.sin(ra) * 0.96
+        add_box(f"Mp_Rafter_{i}", rx_c, post_top + 0.28, rz_c, 1.95, 0.065, 0.075, "M_WoodWarm", bevel=0.008, rot_y_deg=-math.degrees(ra), parent=mp)
+
+    # Warm pendant lantern suspended from cross-beam above the round table
+    add_cyl("Mp_LanternCord", mx, post_top - 0.14, mz, 0.016, 0.016, 0.56, "M_MetalTrim", segs=8, parent=mp, bevel=0.0)
+    add_cyl("Mp_LanternCap", mx, post_top - 0.42, mz, 0.08, 0.22, 0.09, "M_MetalTrim", segs=10, parent=mp, bevel=0.01)
+    add_sphere("Mp_LanternGlow", mx, post_top - 0.54, mz, 0.14, 0.15, 0.14, "M_LanternGlow", segs=12, rings=8, parent=mp)
+
+    # Central sculpted wooden Round Table with holographic agenda emitter puck
+    add_cyl("Mp_TableBase", mx, deck_top + 0.05, mz, 0.34, 0.42, 0.10, "M_WoodDark", segs=16, parent=mp, bevel=0.015)
+    add_cyl("Mp_TablePedestal", mx, deck_top + 0.30, mz, 0.14, 0.18, 0.48, "M_WoodDark", segs=12, parent=mp, bevel=0.01)
+    add_cyl("Mp_TableTop", mx, deck_top + 0.58, mz, 0.84, 0.84, 0.09, "M_WoodWarm", segs=24, parent=mp, bevel=0.025)
+    add_torus("Mp_TableRim", mx, deck_top + 0.58, mz, 0.84, 0.032, "M_WoodDark", major_segs=24, minor_segs=6, parent=mp, smooth=True)
+    add_cyl("Mp_HoloEmitter", mx, deck_top + 0.64, mz, 0.22, 0.28, 0.06, "M_MonitorFrame", segs=16, parent=mp, bevel=0.01)
+    add_torus("Mp_HoloRingBase", mx, deck_top + 0.67, mz, 0.26, 0.018, "M_HoloAccent", major_segs=20, minor_segs=6, parent=mp, smooth=True)
+
+    # 4 cozy round meeting chairs/stools around the table
+    for i, (sx, sz) in enumerate([(0.92, -0.92), (-0.92, -0.92), (-0.92, 0.92), (0.92, 0.92)]):
+        yaw_deg = math.degrees(math.atan2(sz, -sx))
+        add_cyl(f"Mp_StoolLeg_{i}", mx + sx, deck_top + 0.17, mz + sz, 0.16, 0.20, 0.34, "M_WoodDark", segs=10, parent=mp, bevel=0.01)
+        add_cyl(f"Mp_StoolSeat_{i}", mx + sx, deck_top + 0.36, mz + sz, 0.28, 0.27, 0.08, "M_FabricAccent", segs=14, parent=mp, bevel=0.02)
+        # Low rounded backrest facing outward
+        bx_off = sx * 1.18
+        bz_off = sz * 1.18
+        add_box(f"Mp_StoolBack_{i}", mx + bx_off, deck_top + 0.52, mz + bz_off, 0.07, 0.26, 0.34, "M_WoodWarm", bevel=0.02, rot_y_deg=yaw_deg, parent=mp)
+    join_children_preserve_empty(mp, "Landmark_MeetingPavilion")
 
     # 10. Pier Sky Sundial
     sd = make_empty("Landmark_Sundial")
@@ -969,7 +1017,7 @@ def build_nature_and_surroundings():
     bushes = [
         (-7.4, -3.5, 0.9), (-7.0, -4.6, 0.75), (-1.4, -6.2, 0.85),
         (1.6, -6.4, 0.9), (7.6, -2.6, 0.85), (7.2, 0.8, 0.78),
-        (-5.2, 6.2, 0.85), (2.8, 6.8, 0.9), (-1.6, 7.6, 0.78),
+        (-6.1, 7.2, 0.85), (2.8, 6.8, 0.9), (-1.6, 7.6, 0.78),
     ]
     for idx, (bx, bz, sc) in enumerate(bushes):
         by = sample_terrain_y(bx, bz)
@@ -995,9 +1043,9 @@ def build_nature_and_surroundings():
         add_box(f"Sign_Arm_{a_idx}", sp_x + ux * 0.28, sp_y + h_off, sp_z + uz * 0.28, 0.56, 0.13, 0.045, board_mat, bevel=0.0, rot_y_deg=ang_deg, parent=root)
         add_cyl(f"Sign_Tip_{a_idx}", sp_x + ux * 0.60, sp_y + h_off, sp_z + uz * 0.60, 0.01, 0.095, 0.14, board_mat, segs=4, rot_x_deg=0.0, rot_y_deg=ang_deg, rot_z_deg=90, parent=root, bevel=0.0)
 
-    # Stylized red-cap garden mushrooms near campfire & tree roots
+    # Stylized red-cap garden mushrooms near meeting pavilion & tree roots
     mush_clusters = [
-        (-4.9, 5.5, 1.0), (-2.3, 4.9, 0.88), (-5.8, 5.8, 0.92),
+        (-6.6, 5.1, 1.0), (-2.3, 4.9, 0.88), (-6.4, 6.6, 0.92),
         (-7.7, -2.2, 0.95), (7.6, -4.8, 0.88),
     ]
     for m_idx, (mx_c, mz_c, m_sc) in enumerate(mush_clusters):

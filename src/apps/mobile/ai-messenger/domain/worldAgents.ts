@@ -34,6 +34,8 @@ export interface WorldAgentNpc {
   avatar: "bifang" | "plush";
   /** Stable provider identity used by the native wgpu silhouette renderer. */
   character?: WorldAgentCharacter;
+  /** Optional 3D model series override ("plush" puffball skin vs "chibi" figurine). */
+  modelSeries?: "plush" | "chibi";
   room: WorldAgentRoom;
   position: { x: number; y: number };
   activity: WorldAgentActivity;

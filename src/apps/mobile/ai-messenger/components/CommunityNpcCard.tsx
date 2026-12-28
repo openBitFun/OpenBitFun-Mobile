@@ -1,8 +1,9 @@
 import { Image, platform, safeArea, View } from "nsh";
 import { Button } from "nsh/base";
-import { dmSpaceForUser, roleLabel, type CommunitySnapshot } from "../domain/communityWorld.ts";
+import { avatarIdForCharacter, COMPANION_AVATARS, type CompanionAvatarId } from "../domain/appearance.ts";
+import { dmSpaceForUser, roleLabel, skinForUser, type CommunitySnapshot } from "../domain/communityWorld.ts";
 import type { RoomId } from "../domain/world.ts";
-import { communityAvatarMap, hapticSelection } from "../store";
+import { communityAvatarMap, companionSkinFor, hapticSelection, setCompanionSkin } from "../store";
 import { ControlIcon, Copy } from "../ui";
 import type { CommunityTabKey } from "./CommunitySheet";
 
@@ -139,11 +140,13 @@ export function CommunityNpcCard(p: {
   const user = s.users.find(u => u.id === userId && !u.removed);
   if (!user) return null;
 
-  const peerRoom: RoomId = user.connected ? "studio" : "cabin";
+  const peerRoom: RoomId = user.connected ? "studio" : "garden";
   const avatarUri = user.avatarVersion ? communityAvatarMap()[user.avatarVersion] : undefined;
   const assignedIssue = s.issues.find(
     iss => iss.assigneeId === user.id && !["closed", "done", "released"].includes(iss.status.toLowerCase()),
   );
+  const override = companionSkinFor(id);
+  const curAvatar: CompanionAvatarId = override?.avatar ?? avatarIdForCharacter(skinForUser(user));
 
   return <View testID="community-npc-card" class={cardClass} style={cardStyle}>
     <View class="flex-row items-center justify-between gap-2">
@@ -177,7 +180,7 @@ export function CommunityNpcCard(p: {
 
     <View class="gap-1">
       <Copy size={12} muted>
-        {user.connected ? "个人助理在线 · 正在工作室协作" : user.online ? "在线 · 正在小屋广场" : "当前离线"}
+        {user.connected ? "个人助理在线 · 正在工作室协作" : user.online ? "在线 · 正在圆桌会议室" : "当前离线"}
       </Copy>
       {p.latestQuote ? (
         <View class="rounded-xl bg-secondary/70 px-2.5 py-1.5">
@@ -189,6 +192,20 @@ export function CommunityNpcCard(p: {
           {assignedIssue.number ? `负责中：#${assignedIssue.number} ${assignedIssue.title}` : `负责中：${assignedIssue.title}`}
         </Copy>
       ) : null}
+    </View>
+
+    <View class="gap-1.5 rounded-2xl bg-secondary/50 p-2">
+      <Copy size={10} bold muted>TA 的团子皮肤</Copy>
+      <View class="flex-row gap-1.5">
+        {COMPANION_AVATARS.filter(a => a.id !== "bifang").map(opt => {
+          const active = curAvatar === opt.id;
+          return <Button
+            onPress={() => setCompanionSkin(id, opt.id, "plush")}
+            class={`flex-1 min-h-7 rounded-xl border items-center justify-center active:opacity-70 ${active ? "border-primary bg-card" : "border-border/50 bg-card/50"}`}>
+            <Copy size={10} bold={active} muted={!active} lines={1}>{opt.name.slice(0, 2)}</Copy>
+          </Button>;
+        })}
+      </View>
     </View>
 
     <View class="flex-row gap-2">
@@ -218,7 +235,7 @@ export function CommunityNpcCard(p: {
             p.onGoToRoom(peerRoom, id);
           }}
           class="min-h-9 px-3 rounded-full border border-border/70 bg-card items-center justify-center active:opacity-75">
-          <Copy size={12} bold>{peerRoom === "studio" ? "去工作室" : "去小屋"}</Copy>
+          <Copy size={12} bold>{peerRoom === "studio" ? "去工作室" : "去会议室"}</Copy>
         </Button>
       ) : (
         <Button

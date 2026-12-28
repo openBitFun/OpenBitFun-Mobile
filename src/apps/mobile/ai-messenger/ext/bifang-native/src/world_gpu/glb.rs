@@ -4,7 +4,199 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use serde_json::Value;
 
+use super::plush::{ActorVertex, MeshBuilder};
+
 pub const WORLD_ISLAND_GLB: &[u8] = include_bytes!("../../../../world-scene/assets/world_island.glb");
+pub const WORLD_CHARACTERS_GLB: &[u8] = include_bytes!("../../../../world-scene/assets/world_characters.glb");
+
+pub struct CharacterMesh {
+    pub verts: Vec<ActorVertex>,
+    pub indices: Vec<u32>,
+}
+
+impl CharacterMesh {
+    pub fn append_transformed(&self, xf: Mat4, mb: &mut MeshBuilder) {
+        if self.verts.is_empty() || self.indices.is_empty() {
+            return;
+        }
+        let nm = Mat3::from_mat4(xf).inverse().transpose();
+        let base = mb.verts.len() as u32;
+        mb.verts.reserve(self.verts.len());
+        mb.indices.reserve(self.indices.len());
+        for v in &self.verts {
+            let wp = xf.transform_point3(Vec3::from_array(v.pos));
+            let wn = (nm * Vec3::from_array(v.normal)).normalize_or(Vec3::Y);
+            mb.verts.push(ActorVertex {
+                pos: wp.to_array(),
+                normal: wn.to_array(),
+                color: v.color,
+                mat: v.mat,
+            });
+        }
+        for &idx in &self.indices {
+            mb.indices.push(base + idx);
+        }
+    }
+}
+
+pub struct CharacterLibrary {
+    pub plush_whale: CharacterMesh,
+    pub plush_dragon: CharacterMesh,
+    pub plush_scholar: CharacterMesh,
+    pub plush_starcat: CharacterMesh,
+}
+
+impl CharacterMesh {
+    fn empty() -> Self {
+        Self { verts: Vec::new(), indices: Vec::new() }
+    }
+}
+
+fn split_glb_chunks(bytes: &[u8]) -> Result<(Value, &'_[u8]), String> {
+    if bytes.len() < 20 {
+        return Err("GLB too short".into());
+    }
+    if read_u32_le(bytes, 0) != Some(0x4654_6C67) {
+        return Err("invalid GLB magic".into());
+    }
+    let version = read_u32_le(bytes, 4).unwrap_or(0);
+    if version != 2 {
+        return Err(format!("unsupported GLB version {version}"));
+    }
+    let total_len = read_u32_le(bytes, 8).unwrap_or(0) as usize;
+    let mut off = 12usize;
+    let mut json_slice: Option<&[u8]> = None;
+    let mut bin_slice: Option<&[u8]> = None;
+    while off + 8 <= total_len.min(bytes.len()) {
+        let chunk_len = read_u32_le(bytes, off).unwrap_or(0) as usize;
+        let chunk_type = read_u32_le(bytes, off + 4).unwrap_or(0);
+        let start = off + 8;
+        let end = start + chunk_len;
+        if end > bytes.len() {
+            return Err("truncated GLB chunk".into());
+        }
+        match chunk_type {
+            0x4E4F_534A => json_slice = Some(&bytes[start..end]),
+            0x004E_4942 => bin_slice = Some(&bytes[start..end]),
+            _ => {}
+        }
+        off = end;
+    }
+    let json_bytes = json_slice.ok_or_else(|| "missing GLB JSON chunk".to_string())?;
+    let bin = bin_slice.ok_or_else(|| "missing GLB BIN chunk".to_string())?;
+    let gltf: Value = serde_json::from_slice(json_bytes).map_err(|e| format!("GLB JSON parse: {e}"))?;
+    Ok((gltf, bin))
+}
+
+pub fn parse_character_library() -> Result<CharacterLibrary, String> {
+    let (gltf, bin) = split_glb_chunks(WORLD_CHARACTERS_GLB)?;
+    let nodes = gltf["nodes"].as_array().ok_or_else(|| "characters missing nodes".to_string())?;
+    let meshes = gltf["meshes"].as_array().ok_or_else(|| "characters missing meshes".to_string())?;
+    let materials = gltf.get("materials").and_then(Value::as_array);
+
+    let mut lib = CharacterLibrary {
+        plush_whale: CharacterMesh::empty(),
+        plush_dragon: CharacterMesh::empty(),
+        plush_scholar: CharacterMesh::empty(),
+        plush_starcat: CharacterMesh::empty(),
+    };
+
+    for node in nodes {
+        let name = node.get("name").and_then(Value::as_str).unwrap_or("");
+        let Some(mesh_idx) = node.get("mesh").and_then(Value::as_u64).map(|i| i as usize) else {
+            continue;
+        };
+        let Some(prims) = meshes.get(mesh_idx).and_then(|m| m.get("primitives")).and_then(Value::as_array) else {
+            continue;
+        };
+        let world = node_local_matrix(node);
+        let nm = Mat3::from_mat4(world).inverse().transpose();
+
+        let target = if name.starts_with("PlushAcc_Whale") {
+            &mut lib.plush_whale
+        } else if name.starts_with("PlushAcc_Dragon") {
+            &mut lib.plush_dragon
+        } else if name.starts_with("PlushAcc_Scholar") {
+            &mut lib.plush_scholar
+        } else if name.starts_with("PlushAcc_Starcat") {
+            &mut lib.plush_starcat
+        } else {
+            continue;
+        };
+
+        for prim in prims {
+            let attrs = &prim["attributes"];
+            let Some(pos_idx) = attrs.get("POSITION").and_then(Value::as_u64) else {
+                continue;
+            };
+            let pos_view = AccessorView::from_index(&gltf, bin, pos_idx as usize)?;
+            let norm_view = attrs
+                .get("NORMAL")
+                .and_then(Value::as_u64)
+                .and_then(|i| AccessorView::from_index(&gltf, bin, i as usize).ok());
+            let mut base_color = [0.85f32, 0.85, 0.85];
+            let mut rough = 0.55f32;
+            let mut metal = 0.0f32;
+            let mut emissive = 0.0f32;
+            if let (Some(mats), Some(mi)) = (materials, prim.get("material").and_then(Value::as_u64)) {
+                if let Some(mat) = mats.get(mi as usize) {
+                    if let Some(pbr) = mat.get("pbrMetallicRoughness") {
+                        if let Some(bc) = pbr.get("baseColorFactor").and_then(Value::as_array) {
+                            if bc.len() >= 3 {
+                                base_color = [
+                                    bc[0].as_f64().unwrap_or(0.85) as f32,
+                                    bc[1].as_f64().unwrap_or(0.85) as f32,
+                                    bc[2].as_f64().unwrap_or(0.85) as f32,
+                                ];
+                            }
+                        }
+                        if let Some(r) = pbr.get("roughnessFactor").and_then(Value::as_f64) {
+                            rough = r as f32;
+                        }
+                        if let Some(mt) = pbr.get("metallicFactor").and_then(Value::as_f64) {
+                            metal = mt as f32;
+                        }
+                    }
+                    if let Some(em) = mat.get("emissiveFactor").and_then(Value::as_array) {
+                        if em.len() >= 3 {
+                            let peak = (em[0].as_f64().unwrap_or(0.0) as f32)
+                                .max(em[1].as_f64().unwrap_or(0.0) as f32)
+                                .max(em[2].as_f64().unwrap_or(0.0) as f32);
+                            if peak > 0.01 {
+                                emissive = peak.min(1.0);
+                            }
+                        }
+                    }
+                }
+            }
+            let base = target.verts.len() as u32;
+            for i in 0..pos_view.count {
+                let p = world.transform_point3(pos_view.vec3(i));
+                let n = norm_view
+                    .as_ref()
+                    .map(|nv| (nm * nv.vec3(i)).normalize_or(Vec3::Y))
+                    .unwrap_or(Vec3::Y);
+                target.verts.push(ActorVertex {
+                    pos: p.to_array(),
+                    normal: n.to_array(),
+                    color: [base_color[0], base_color[1], base_color[2], emissive],
+                    mat: [rough, metal, 0.16, 0.0],
+                });
+            }
+            if let Some(idx_acc) = prim.get("indices").and_then(Value::as_u64) {
+                let iv = AccessorView::from_index(&gltf, bin, idx_acc as usize)?;
+                for i in 0..iv.count {
+                    target.indices.push(base + iv.index(i));
+                }
+            } else {
+                for i in 0..pos_view.count as u32 {
+                    target.indices.push(base + i);
+                }
+            }
+        }
+    }
+    Ok(lib)
+}
 
 pub const MATERIAL_COUNT: usize = 20;
 
@@ -485,5 +677,20 @@ mod tests {
             .opaque_vertices
             .iter()
             .all(|v| v.pos.iter().all(|c| c.is_finite()) && v.normal.iter().all(|c| c.is_finite())));
+    }
+
+    #[test]
+    fn parses_embedded_world_characters_glb() {
+        let lib = parse_character_library().expect("world_characters.glb should parse");
+        for (name, mesh) in [
+            ("plush_whale", &lib.plush_whale),
+            ("plush_dragon", &lib.plush_dragon),
+            ("plush_scholar", &lib.plush_scholar),
+            ("plush_starcat", &lib.plush_starcat),
+        ] {
+            assert!(mesh.verts.len() > 100, "{name} too few verts: {}", mesh.verts.len());
+            assert!(!mesh.indices.is_empty() && mesh.indices.len() % 3 == 0, "{name} bad indices");
+            assert!(mesh.verts.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+        }
     }
 }

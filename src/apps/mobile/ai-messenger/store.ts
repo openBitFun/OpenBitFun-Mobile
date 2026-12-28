@@ -40,7 +40,15 @@ import { createCleanState, reduce, withoutChatRecords, type Action } from "./dom
 import { composePromptWithAttachments, type StagedAttachment } from "./domain/attachments";
 import { listMiniAppCatalog, type MiniAppOrientationMode, type MiniAppRecord, type MiniAppSummary } from "./domain/miniapp.ts";
 import type { AttachmentRef, State } from "./domain/types.ts";
-import { defaultWardrobe, type BifangColor, type BifangFinish, type BifangForm } from "./domain/appearance";
+import {
+  defaultWardrobe,
+  type BifangColor,
+  type BifangFinish,
+  type BifangForm,
+  type CompanionAvatarId,
+  type CompanionModelSeries,
+  type CompanionSkinOverride,
+} from "./domain/appearance";
 import { chatReadingArchive, liveArchive, type ChatReadingPosition } from "./domain/personal-storage";
 import {
   addWorldGoal,
@@ -395,6 +403,10 @@ const wardrobe = signal(defaultWardrobe);
 export const bifangColor = () => wardrobe().color;
 export const bifangFinish = () => wardrobe().finish;
 export const bifangForm = (): BifangForm => wardrobe().form ?? "mascot";
+export const bifangAvatar = (): CompanionAvatarId => wardrobe().avatar ?? "bifang";
+export const bifangSeries = (): CompanionModelSeries => "plush";
+export const companionSkins = (): Record<string, CompanionSkinOverride> => wardrobe().companionSkins ?? {};
+export const companionSkinFor = (agentId: string): CompanionSkinOverride | undefined => wardrobe().companionSkins?.[agentId];
 export const wardrobeBounce = signal<number>(0);
 
 export const worldState = signal<WorldState>(createDefaultWorldState());
@@ -1329,6 +1341,35 @@ export function setBifangForm(form: BifangForm) {
   if (isAvailable) Haptics.selection();
 }
 
+export function setBifangAvatar(avatar: CompanionAvatarId) {
+  if (!archiveReady() || bifangAvatar() === avatar) return;
+  wardrobe.set({ ...wardrobe(), avatar });
+  void archive.save(appState(), wardrobe());
+  wardrobeBounce.set(wardrobeBounce() + 1);
+  if (isAvailable) Haptics.impact("light");
+}
+
+export function setBifangSeries(series: CompanionModelSeries) {
+  if (!archiveReady() || bifangSeries() === series) return;
+  const nextAvatar = series === "chibi" && bifangAvatar() === "bifang" ? "whale" : bifangAvatar();
+  wardrobe.set({ ...wardrobe(), series, avatar: nextAvatar });
+  void archive.save(appState(), wardrobe());
+  wardrobeBounce.set(wardrobeBounce() + 1);
+  if (isAvailable) Haptics.selection();
+}
+
+export function setCompanionSkin(agentId: string, avatar: CompanionAvatarId, series: CompanionModelSeries) {
+  if (!archiveReady() || !agentId) return;
+  const nextMap: Record<string, CompanionSkinOverride> = {
+    ...(wardrobe().companionSkins ?? {}),
+    [agentId]: { avatar, series },
+  };
+  wardrobe.set({ ...wardrobe(), companionSkins: nextMap });
+  void archive.save(appState(), wardrobe());
+  wardrobeBounce.set(wardrobeBounce() + 1);
+  if (isAvailable) Haptics.selection();
+}
+
 export function hopBifangToCard(cardId: string) {
   focusedCardId.set(cardId);
   hopPulse.set(hopPulse() + 1);
@@ -2234,5 +2275,8 @@ export function currentWorldSnapshot(now = Date.now(), cartridge?: WorldSnapshot
     world: worldState(),
     now,
   });
-  return mergeCommunityIntoWorldSnapshot(base, communitySnapshot(), now);
+  return mergeCommunityIntoWorldSnapshot(base, communitySnapshot(), now, {
+    imIndex: communityImIndex(),
+    companionSkins: companionSkins(),
+  });
 }

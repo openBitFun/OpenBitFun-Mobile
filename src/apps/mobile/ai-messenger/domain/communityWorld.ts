@@ -1,3 +1,4 @@
+import { characterKeyForAvatar, type CompanionSkinOverride } from "./appearance.ts";
 import type { RadioLight } from "./cabinStations.ts";
 import type { WorldNote, WorldSnapshot } from "./world.ts";
 import { selectActiveWorldRoster, type WorldAgentCharacter, type WorldAgentNpc } from "./worldAgents.ts";
@@ -646,7 +647,7 @@ function hashKey(key: string): number {
   return h;
 }
 
-function skinForUser(user: CommunityUser): WorldAgentCharacter {
+export function skinForUser(user: CommunityUser): WorldAgentCharacter {
   return COMMUNITY_SKINS[hashKey(user.id || user.name) % COMMUNITY_SKINS.length]!;
 }
 
@@ -734,12 +735,12 @@ export function projectCommunityAgents(snapshot: CommunitySnapshot, now = Date.n
       role: `社区${roleLabel(u.role)}`,
       avatar: "plush",
       character: skinForUser(u),
-      room: working ? "studio" : "cabin",
-      position: working ? { x: 0.48, y: 0.60 } : { x: 0.36 + i * 0.08, y: 0.66 },
+      room: working ? "studio" : "garden",
+      position: working ? { x: 0.48, y: 0.60 } : { x: 0.28 + i * 0.06, y: 0.68 },
       activity: working ? "working" : "talking",
       availability: working ? "busy" : "available",
       statusLabel: working ? "已连个人助理" : `${roleLabel(u.role)} · 在线`,
-      focus: working ? "个人助理在线" : "社区大厅",
+      focus: working ? "研发工坊" : "圆桌会议室",
       speech: null,
       progress: null,
       targetAgentId: null,
@@ -803,17 +804,54 @@ export function mergeCommunityIntoWorldSnapshot(
   base: WorldSnapshot,
   community: CommunitySnapshot | null,
   now = Date.now(),
+  options?: {
+    imIndex?: readonly CommunityImIndexItem[];
+    companionSkins?: Record<string, CompanionSkinOverride>;
+  },
 ): WorldSnapshot {
-  if (!community) return base;
+  const applySkin = (agent: WorldAgentNpc): WorldAgentNpc => {
+    const override = options?.companionSkins?.[agent.id];
+    if (!override) return agent;
+    const ch = characterKeyForAvatar(override.avatar);
+    return {
+      ...agent,
+      character: ch ?? agent.character,
+      modelSeries: override.series,
+    };
+  };
+
+  if (!community) {
+    return options?.companionSkins
+      ? { ...base, agents: base.agents.map(applySkin) }
+      : base;
+  }
+
   const extraAgents = projectCommunityAgents(community, now);
-  const mergedAgents = selectActiveWorldRoster([...base.agents, ...extraAgents]).visible;
+  const mergedAgents = selectActiveWorldRoster([...base.agents, ...extraAgents])
+    .visible.map(applySkin);
   const communityNotes = projectCommunityNotes(community);
   const notes = base.environment.notes.length >= 4
     ? base.environment.notes
     : [...base.environment.notes, ...communityNotes].slice(0, 8);
   const milestoneStage = projectCommunityPlantStage(community);
+  const activeMs = activeCommunityMilestone(community);
+  const activeMilestoneProgress = activeMs && activeMs.issueCount > 0
+    ? Math.max(0, Math.min(1, activeMs.closedCount / activeMs.issueCount))
+    : null;
   const communityRadio = projectCommunityRadio(community);
   const needsApproval = community.jobs.some(j => j.state === "approval" || j.permission);
+  const imIndex = options?.imIndex ?? [];
+  const unreadLobbyCount = imIndex
+    .filter(item => item.space === "lobby")
+    .reduce((sum, item) => sum + Math.max(0, item.newest - item.read), 0);
+  const unreadDmCount = imIndex
+    .filter(item => item.space.startsWith("dm:"))
+    .reduce((sum, item) => sum + Math.max(0, item.newest - item.read), 0);
+  const openIssuesCount = community.issues.filter(
+    i => !["closed", "done", "released"].includes(i.status.toLowerCase()),
+  ).length;
+  const pendingProposalsCount = pendingCommunityProposals(community).length;
+  const onlineCount = community.users.filter(u => u.online && !u.removed).length;
 
   return {
     ...base,
@@ -826,6 +864,15 @@ export function mergeCommunityIntoWorldSnapshot(
           statusLabel: "社区助理等你授权",
         }
       : base.bifang,
+    community: {
+      connected: true,
+      onlineCount,
+      openIssuesCount,
+      pendingProposalsCount,
+      unreadLobbyCount,
+      unreadDmCount,
+      activeMilestoneProgress,
+    },
     workstation: communityRadio
       ? {
           ...base.workstation,

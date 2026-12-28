@@ -264,6 +264,21 @@ export function WorldHubSheet(p: {
         <View class="gap-2.5">
           <Copy size={13} bold muted>空间与能力</Copy>
           <View class="flex-row flex-wrap gap-2">
+            <Button
+              testID="hub-meeting"
+              onPress={() => {
+                hapticSelection();
+                p.onClose();
+                p.onOpenInteract("meeting");
+              }}
+              class={tileClass}>
+              <View class="flex-row items-center justify-between">
+                <ControlIcon name="chat" size={16} tone="link"/>
+                <ControlIcon name="chevron" size={13} tone="muted"/>
+              </View>
+              <Copy size={14} bold>圆桌会议室</Copy>
+              <Copy size={11} muted lines={1}>社区大厅 · 话题串</Copy>
+            </Button>
             <Button testID="hub-miniapps" onPress={() => pushRoute({ name: "miniapp_list" })} class={tileClass}>
               <View class="flex-row items-center justify-between">
                 <ControlIcon name="apps" size={16} tone="link"/>

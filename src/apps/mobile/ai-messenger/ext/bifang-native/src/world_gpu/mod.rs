@@ -24,12 +24,15 @@ use atmosphere::{
     grass_tuft_color, hex_to_linear,
 };
 use camera::{CameraMode, CameraRig};
-use glb::{IslandVertex, MATERIAL_COUNT, ParsedIsland, parse_world_island};
+use glb::{
+    CharacterLibrary, IslandVertex, MATERIAL_COUNT, ParsedIsland, parse_character_library,
+    parse_world_island,
+};
 use nav::{PickHit, RoomZone, pick_world};
 use plush::{
-    ActorDrawItem, ActorVertex, BifangMood, BifangSim, FUR_MAX_INSTANCES, FurInstance,
-    FurRibbonVertex, FxVertex, MeshBuilder, bifang_color_hex, build_fur_instances,
-    build_fur_ribbon, build_puffball_core,
+    ActorDrawItem, ActorVertex, BifangMood, BifangSim, CharacterSkin, CompanionSeries,
+    FUR_MAX_INSTANCES, FurInstance, FurRibbonVertex, FxVertex, MeshBuilder, bifang_color_hex,
+    build_fur_instances, build_fur_ribbon, build_puffball_core,
 };
 use props::WorldProps;
 use textures::{ScreenAtlas, build_stylized_texture_arrays, SCREEN_H, SCREEN_W};
@@ -1064,6 +1067,7 @@ fn build_resources(
 
 pub struct IslandWorld {
     island: Option<ParsedIsland>,
+    characters: Option<CharacterLibrary>,
     gpu: Option<GpuResources>,
     camera: CameraRig,
     bifang: BifangSim,
@@ -1105,6 +1109,7 @@ impl Default for IslandWorld {
         let m = MoodState::for_setting(ScenePreset::WarmCove, TimeOfDay::Afternoon);
         Self {
             island: parse_world_island().ok(),
+            characters: parse_character_library().ok(),
             gpu: None,
             camera: CameraRig::default(),
             bifang: BifangSim::default(),
@@ -1279,6 +1284,26 @@ impl GpuRenderer for IslandWorld {
                         if let Some(m) = b.get("mood").and_then(JsonValue::as_str) {
                             self.bifang.mood = BifangMood::from_str(m);
                         }
+                        if let Some(av) = b.get("avatar").and_then(JsonValue::as_str) {
+                            self.bifang.avatar = CharacterSkin::from_avatar_str(av);
+                        }
+                        if let Some(ser) = b.get("series").and_then(JsonValue::as_str) {
+                            self.bifang.series = CompanionSeries::from_str(ser);
+                        }
+                    }
+                    if let Some(comm) = s.get("community") {
+                        self.props.pending_proposals = comm
+                            .get("pendingProposalsCount")
+                            .and_then(JsonValue::as_u64)
+                            .unwrap_or(0) as u32;
+                        self.props.unread_lobby = comm
+                            .get("unreadLobbyCount")
+                            .and_then(JsonValue::as_u64)
+                            .unwrap_or(0) as u32;
+                        self.props.unread_dm = comm
+                            .get("unreadDmCount")
+                            .and_then(JsonValue::as_u64)
+                            .unwrap_or(0) as u32;
                     }
                     if let Some(w) = s.get("workstation") {
                         if let Some(r) = w.get("radio").and_then(JsonValue::as_str) {
@@ -1516,6 +1541,7 @@ impl GpuRenderer for IslandWorld {
             self.camera.mode == CameraMode::Closeup,
             cam_right,
             cam_up,
+            self.characters.as_ref(),
             &mut self.mb,
             &mut self.fx_verts,
             &mut self.fx_idxs,

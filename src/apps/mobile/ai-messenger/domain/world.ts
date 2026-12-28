@@ -1,4 +1,11 @@
-import type { BifangColor, BifangFinish, BifangForm, Wardrobe } from "./appearance.ts";
+import type {
+  BifangColor,
+  BifangFinish,
+  BifangForm,
+  CompanionAvatarId,
+  CompanionModelSeries,
+  Wardrobe,
+} from "./appearance.ts";
 import { cabinRadio, type Cartridge, type RadioLight } from "./cabinStations.ts";
 import { cabinWork, shelfArtifacts } from "./cabinWork.ts";
 import type { State } from "./types.ts";
@@ -29,6 +36,7 @@ export type WorldInteractTarget =
   | "calendar"
   | "mirror"
   | "plant"
+  | "meeting"
   | "window";
 export type BifangWorldActivity =
   | "greeting"
@@ -75,10 +83,21 @@ export interface WorldSnapshot {
     color: BifangColor;
     finish: BifangFinish;
     form?: BifangForm;
+    avatar?: CompanionAvatarId;
+    series?: CompanionModelSeries;
     mood: BifangMood;
     activity: BifangWorldActivity;
     modelReady: boolean;
     statusLabel: string;
+  };
+  community?: {
+    connected: boolean;
+    onlineCount: number;
+    openIssuesCount: number;
+    pendingProposalsCount: number;
+    unreadLobbyCount: number;
+    unreadDmCount: number;
+    activeMilestoneProgress: number | null;
   };
   workstation: {
     modelReady: boolean;
@@ -354,6 +373,8 @@ export function projectWorldSnapshot(input: {
       color: wardrobe.color,
       finish: wardrobe.finish,
       form: wardrobe.form ?? "mascot",
+      avatar: wardrobe.avatar ?? "bifang",
+      series: "plush",
       mood,
       activity,
       modelReady,
