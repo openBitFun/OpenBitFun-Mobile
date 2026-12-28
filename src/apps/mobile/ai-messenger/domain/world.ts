@@ -20,12 +20,43 @@ import {
 
 export type BifangMood = "idle" | "running" | "awaiting" | "done" | "sleeping";
 export type RoomId = "cabin" | "studio" | "garden";
+export type WorldSpace = "cabin" | "island";
 export type StageDetent = "compact" | "split" | "expanded";
 export type WorldDialogueMode = "ambient" | "veil" | "clean";
 export type RoomTheme = "warm-wood" | "nordic-mist" | "midnight-studio";
 export type ScenePreset = "cozy-cabin" | "ai-office";
 export type TimeOfDay = "morning" | "afternoon" | "evening" | "night";
 export type TimeOverride = "auto" | TimeOfDay;
+export type GuestbookStamp = "flower" | "tea" | "star" | "paw";
+
+export interface GuestbookEntry {
+  id: string;
+  authorName: string;
+  stamp: GuestbookStamp;
+  message: string;
+  createdAt: number;
+  reply?: string;
+  repliedAt?: number;
+  read: boolean;
+}
+
+export interface MailboxNote {
+  id: string;
+  fromName: string;
+  body: string;
+  kind: "note" | "relay" | "greeting";
+  createdAt: number;
+  read: boolean;
+}
+
+export interface VisitingCabinHost {
+  userId: string;
+  name: string;
+  houseNumber: string;
+  online: boolean;
+  avatar?: CompanionAvatarId;
+}
+
 export type WorldInteractTarget =
   | "radio"
   | "cartridge"
@@ -37,7 +68,11 @@ export type WorldInteractTarget =
   | "mirror"
   | "plant"
   | "meeting"
-  | "window";
+  | "window"
+  | "door"
+  | "doorplate"
+  | "mailbox"
+  | "guestbook";
 export type BifangWorldActivity =
   | "greeting"
   | "idle"
@@ -74,6 +109,9 @@ export interface WorldState {
   notes: WorldNote[];
   goals: WorldGoal[];
   petCount: number;
+  houseMotto?: string;
+  guestbook?: GuestbookEntry[];
+  mailboxNotes?: MailboxNote[];
 }
 
 export interface WorldSnapshot {
@@ -171,6 +209,107 @@ export function localDateKey(now = Date.now()): string {
   return `${year}-${month}-${day}`;
 }
 
+export function deriveHouseNumber(seed?: string): string {
+  const clean = (seed ?? "").trim();
+  if (!clean) return "NO.007";
+  let hash = 0;
+  for (let i = 0; i < clean.length; i++) {
+    hash = (hash * 31 + clean.charCodeAt(i)) % 999;
+  }
+  const num = (Math.abs(hash) % 998) + 1;
+  return `NO.${String(num).padStart(3, "0")}`;
+}
+
+export function defaultGuestbookEntries(now = Date.now()): GuestbookEntry[] {
+  return [
+    {
+      id: "gb-welcome-1",
+      authorName: "毕方管家",
+      stamp: "flower",
+      message: "欢迎入住海景小屋！朋友来串门时可以在这本留言本上打卡签名～",
+      createdAt: now,
+      read: false,
+    },
+  ];
+}
+
+export function addGuestbookEntry(
+  world: WorldState,
+  authorName: string,
+  stamp: GuestbookStamp,
+  message: string,
+  now = Date.now(),
+): WorldState {
+  const clean = message.trim();
+  if (!clean) return world;
+  const entry: GuestbookEntry = {
+    id: `gb-${now}-${(world.guestbook?.length ?? 0) + 1}`,
+    authorName: authorName.trim() || "岛民朋友",
+    stamp,
+    message: clean.slice(0, 140),
+    createdAt: now,
+    read: false,
+  };
+  const prev = world.guestbook ?? defaultGuestbookEntries(now);
+  return { ...world, guestbook: [entry, ...prev].slice(0, 40) };
+}
+
+export function replyGuestbookEntry(
+  world: WorldState,
+  entryId: string,
+  reply: string,
+  now = Date.now(),
+): WorldState {
+  const clean = reply.trim();
+  if (!clean) return world;
+  const prev = world.guestbook ?? [];
+  return {
+    ...world,
+    guestbook: prev.map(item =>
+      item.id === entryId
+        ? { ...item, reply: clean.slice(0, 140), repliedAt: now, read: true }
+        : item,
+    ),
+  };
+}
+
+export function markGuestbookRead(world: WorldState): WorldState {
+  const prev = world.guestbook ?? [];
+  if (prev.every(item => item.read)) return world;
+  return { ...world, guestbook: prev.map(item => (item.read ? item : { ...item, read: true })) };
+}
+
+export function addMailboxNote(
+  world: WorldState,
+  fromName: string,
+  body: string,
+  kind: MailboxNote["kind"] = "note",
+  now = Date.now(),
+): WorldState {
+  const clean = body.trim();
+  if (!clean) return world;
+  const note: MailboxNote = {
+    id: `mail-${now}-${(world.mailboxNotes?.length ?? 0) + 1}`,
+    fromName: fromName.trim() || "我自己",
+    body: clean.slice(0, 220),
+    kind,
+    createdAt: now,
+    read: false,
+  };
+  const prev = world.mailboxNotes ?? [];
+  return { ...world, mailboxNotes: [note, ...prev].slice(0, 40) };
+}
+
+export function markMailboxRead(world: WorldState): WorldState {
+  const prev = world.mailboxNotes ?? [];
+  if (prev.every(item => item.read)) return world;
+  return { ...world, mailboxNotes: prev.map(item => (item.read ? item : { ...item, read: true })) };
+}
+
+export function setHouseMotto(world: WorldState, motto: string): WorldState {
+  return { ...world, houseMotto: motto.trim().slice(0, 60) };
+}
+
 export function createDefaultWorldState(now = Date.now()): WorldState {
   return {
     version: 1,
@@ -191,6 +330,9 @@ export function createDefaultWorldState(now = Date.now()): WorldState {
       },
     ],
     petCount: 0,
+    houseMotto: "吹着海风发发呆，有事敲门找我呀",
+    guestbook: defaultGuestbookEntries(now),
+    mailboxNotes: [],
   };
 }
 
@@ -486,6 +628,52 @@ function readWorldState(raw: string): WorldState {
     obj.activeRoom && VALID_ROOMS.has(obj.activeRoom) ? obj.activeRoom : "cabin";
   const scenePreset: ScenePreset =
     obj.scenePreset && VALID_SCENE_PRESETS.has(obj.scenePreset) ? obj.scenePreset : "cozy-cabin";
+  const VALID_STAMPS = new Set<GuestbookStamp>(["flower", "tea", "star", "paw"]);
+  const VALID_MAIL_KINDS = new Set<MailboxNote["kind"]>(["note", "relay", "greeting"]);
+  const guestbook: GuestbookEntry[] = Array.isArray(obj.guestbook)
+    ? obj.guestbook
+        .filter((item): item is GuestbookEntry =>
+          !!item &&
+          typeof item === "object" &&
+          typeof item.id === "string" &&
+          typeof item.authorName === "string" &&
+          typeof item.message === "string" &&
+          VALID_STAMPS.has(item.stamp) &&
+          typeof item.createdAt === "number",
+        )
+        .map(item => ({
+          id: item.id,
+          authorName: item.authorName,
+          stamp: item.stamp,
+          message: item.message,
+          createdAt: item.createdAt,
+          ...(typeof item.reply === "string" ? { reply: item.reply } : {}),
+          ...(typeof item.repliedAt === "number" ? { repliedAt: item.repliedAt } : {}),
+          read: item.read === true,
+        }))
+    : defaultGuestbookEntries();
+  const mailboxNotes: MailboxNote[] = Array.isArray(obj.mailboxNotes)
+    ? obj.mailboxNotes
+        .filter((item): item is MailboxNote =>
+          !!item &&
+          typeof item === "object" &&
+          typeof item.id === "string" &&
+          typeof item.fromName === "string" &&
+          typeof item.body === "string" &&
+          VALID_MAIL_KINDS.has(item.kind) &&
+          typeof item.createdAt === "number",
+        )
+        .map(item => ({
+          id: item.id,
+          fromName: item.fromName,
+          body: item.body,
+          kind: item.kind,
+          createdAt: item.createdAt,
+          read: item.read === true,
+        }))
+    : [];
+  const houseMotto =
+    typeof obj.houseMotto === "string" ? obj.houseMotto.slice(0, 60) : "吹着海风发发呆，有事敲门找我呀";
   return {
     version: 1,
     activeRoom,
@@ -497,6 +685,9 @@ function readWorldState(raw: string): WorldState {
     notes,
     goals,
     petCount: obj.petCount,
+    houseMotto,
+    guestbook,
+    mailboxNotes,
   };
 }
 

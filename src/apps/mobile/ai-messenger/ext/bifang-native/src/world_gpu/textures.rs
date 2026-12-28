@@ -1108,6 +1108,61 @@ impl ScreenAtlas {
         }
     }
 
+    /// Draws brass-framed Cabin Houseplate plaque (`NO.XXX`) into `(256, 128, 256, 128)`.
+    pub fn draw_doorplate(&mut self, number: &str) {
+        let ox = 256;
+        let oy = 128;
+        let w = 256;
+        let h = 128;
+        // Deep warm espresso walnut plaque interior + crisp brass double border
+        self.rect(ox, oy, w, h, [0x3B, 0x26, 0x18, 255]);
+        self.rect(ox + 6, oy + 6, w - 12, h - 12, [0xD4, 0xA8, 0x5D, 255]);
+        self.rect(ox + 12, oy + 12, w - 24, h - 24, [0x4A, 0x30, 0x1E, 255]);
+        // Subtle corner brass rivets
+        for (rx, ry) in [(22, 22), (w - 22, 22), (22, h - 22), (w - 22, h - 22)] {
+            self.disc(ox + rx, oy + ry, 5, [0xF3, 0xD2, 0x8A, 255]);
+        }
+
+        let clean: String = number
+            .trim()
+            .to_ascii_uppercase()
+            .chars()
+            .filter(|c| c.is_ascii_digit() || matches!(c, 'N' | 'O' | '.' | '-'))
+            .take(8)
+            .collect();
+        let text = if clean.is_empty() { "NO.001" } else { clean.as_str() };
+        let scale = 6;
+        let gap = 5;
+        let total_w = text.len() as i32 * (5 * scale) + (text.len() as i32 - 1).max(0) * gap;
+        let start_x = ox + (w - total_w) / 2;
+        let start_y = oy + (h - 7 * scale) / 2;
+        let ink = [0xFF, 0xF1, 0xD0, 255];
+
+        const GLYPH_N: [u8; 7] = [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001];
+        const GLYPH_O: [u8; 7] = [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110];
+        const GLYPH_DOT: [u8; 7] = [0, 0, 0, 0, 0, 0b00100, 0b00100];
+        const GLYPH_DASH: [u8; 7] = [0, 0, 0, 0b11111, 0, 0, 0];
+
+        for (ci, ch) in text.chars().enumerate() {
+            let bmp = match ch {
+                '0'..='9' => DIGITS_5X7[(ch as u8 - b'0') as usize],
+                'N' => GLYPH_N,
+                'O' => GLYPH_O,
+                '.' => GLYPH_DOT,
+                '-' => GLYPH_DASH,
+                _ => [0; 7],
+            };
+            let cx = start_x + ci as i32 * (5 * scale + gap);
+            for (row, bits) in bmp.iter().enumerate() {
+                for col in 0..5 {
+                    if (bits >> (4 - col)) & 1 == 1 {
+                        self.rect(cx + col * scale, start_y + row as i32 * scale, scale, scale, ink);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn upload(&self, queue: &gpu::Queue, tex: &gpu::Texture) {
         queue.write_texture(
             gpu::TexelCopyTextureInfo {
@@ -1164,11 +1219,15 @@ mod tests {
         atlas.draw_monitor(2, true, 1.5);
         atlas.draw_calendar(12);
         atlas.draw_cartridge("star");
+        atlas.draw_doorplate("NO.007");
         // Verify calendar terracotta header row at (10, 132)
         let ci = ((132 * SCREEN_W + 10) * 4) as usize;
         assert_eq!(&atlas.pixels[ci..ci + 3], &[0xD9, 0x77, 0x57]);
         // Verify arcade star center yellow at (192, 192)
         let si = ((192 * SCREEN_W + 192) * 4) as usize;
         assert_eq!(&atlas.pixels[si..si + 3], &[0xFD, 0xE0, 0x47]);
+        // Verify brass border inside doorplate tile at (264, 136)
+        let di = ((136 * SCREEN_W + 264) * 4) as usize;
+        assert_eq!(&atlas.pixels[di..di + 3], &[0xD4, 0xA8, 0x5D]);
     }
 }

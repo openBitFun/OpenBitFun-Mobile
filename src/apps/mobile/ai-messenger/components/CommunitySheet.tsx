@@ -33,7 +33,9 @@ import {
   type CommunityChatMessage,
 } from "../domain/communityWorld.ts";
 import { CommunityChatRow } from "./CommunityChatRow";
-import type { RoomId } from "../domain/world.ts";
+import { deriveHouseNumber, type RoomId, type VisitingCabinHost } from "../domain/world.ts";
+import { avatarIdForCharacter } from "../domain/appearance.ts";
+import { skinForUser } from "../domain/communityWorld.ts";
 import { closeInAppAuthSession, inAppAuthSession } from "../screens/accountSignIn";
 import {
   cancelCommunitySignIn,
@@ -118,6 +120,7 @@ function digestKindLabel(kind: string): string {
 
 export function CommunitySheet(p: {
   open: boolean;
+  embedded?: boolean;
   initialTab?: CommunityTabKey;
   tab?: CommunityTabKey;
   chatSpace?: string;
@@ -127,6 +130,7 @@ export function CommunitySheet(p: {
   onConnected?: (speech: string) => void;
   onMessageSent?: (speech: string) => void;
   onLocateAgent?: (agentId: string, room: RoomId) => void;
+  onVisitCabin?: (host: VisitingCabinHost) => void;
 }) {
   const urlDraft = signal(communityStatus().baseUrl || DEFAULT_COMMUNITY_URL);
   const localTab = signal<CommunityTabKey>(p.initialTab ?? "members");
@@ -606,22 +610,12 @@ export function CommunitySheet(p: {
     />;
   }
 
-  return <Sheet
-    open={p.open}
-    side="bottom"
-    closeOnSwipe
-    closeOnBackdropPress
-    accessibilityLabel="OpenBitFun 社区"
-    onOpenChange={e => { if (!e.open) handleClose(); }}
-    popupClass={`rounded-t-[30px] border-t border-border/60 ${isIOS ? "bg-background/90" : "bg-background"}`}
-    popupStyle={{ maxHeight: maxHeight(), backdropFilter: "blur(24px)" }}
-    backdropClass="bg-foreground/20">
-    {p.open ? <View testID="community-sheet" class="pt-3 pb-[env(safe-area-inset-bottom)]" style={{ position: "relative" }}>
-      <View class="items-center pb-2">
+  const innerContent = () => (p.open || p.embedded) ? <View testID="community-sheet" class={p.embedded ? "flex-1 pb-[env(safe-area-inset-bottom)]" : "pt-3 pb-[env(safe-area-inset-bottom)]"} style={{ position: "relative" }}>
+      {!p.embedded ? <View class="items-center pb-2">
         <View class="h-1 w-10 rounded-full bg-border"/>
-      </View>
+      </View> : null}
 
-      <View class="flex-row items-center justify-between px-5 pb-3 border-b border-border/50 gap-2">
+      {!p.embedded ? <View class="flex-row items-center justify-between px-5 pb-3 border-b border-border/50 gap-2">
         <View class="gap-0.5 flex-1 min-w-0">
           <Copy bold size={18} lines={1}>OpenBitFun 社区</Copy>
           <Copy size={12} muted lines={1}>{headerSubtitle()}</Copy>
@@ -642,7 +636,7 @@ export function CommunitySheet(p: {
             <ControlIcon name="close" size={16} tone="muted"/>
           </Button>
         </View>
-      </View>
+      </View> : null}
 
       {isConnected() ? (
         <View class="gap-0">
@@ -1084,6 +1078,23 @@ export function CommunitySheet(p: {
                               <Copy size={10} bold>助理</Copy>
                             </View>
                           ) : null}
+                          {!isSelf && p.onVisitCabin ? (
+                            <Button
+                              accessibilityLabel={`去${u.name}的小屋串门`}
+                              onPress={() => {
+                                hapticSelection();
+                                p.onVisitCabin?.({
+                                  userId: u.id,
+                                  name: u.name,
+                                  houseNumber: deriveHouseNumber(u.id),
+                                  online: u.online,
+                                  avatar: avatarIdForCharacter(skinForUser(u)),
+                                });
+                              }}
+                              class="rounded-full bg-accent border border-primary/40 px-2.5 py-1 active:opacity-70">
+                              <Copy size={10} bold class="text-obf-link">串门</Copy>
+                            </Button>
+                          ) : null}
                           {!isSelf ? (
                             <Button
                               accessibilityLabel={`给${u.name}发私信`}
@@ -1497,6 +1508,20 @@ export function CommunitySheet(p: {
           </View>
         </View>
       ) : null}
-    </View> : null}
+    </View> : null;
+
+  if (p.embedded) return innerContent();
+
+  return <Sheet
+    open={p.open}
+    side="bottom"
+    closeOnSwipe
+    closeOnBackdropPress
+    accessibilityLabel="OpenBitFun 社区"
+    onOpenChange={e => { if (!e.open) handleClose(); }}
+    popupClass={`rounded-t-[30px] border-t border-border/60 ${isIOS ? "bg-background/90" : "bg-background"}`}
+    popupStyle={{ maxHeight: maxHeight(), backdropFilter: "blur(24px)" }}
+    backdropClass="bg-foreground/20">
+    {innerContent()}
   </Sheet>;
 }

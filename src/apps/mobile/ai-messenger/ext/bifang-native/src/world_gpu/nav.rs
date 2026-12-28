@@ -8,6 +8,48 @@ pub const PIER_HALF_WIDTH: f32 = 0.92;
 pub const PIER_Z_START: f32 = 7.4;
 pub const PIER_Z_END: f32 = 11.35;
 
+pub const CABIN_WALK_MIN_X: f32 = -2.35;
+pub const CABIN_WALK_MAX_X: f32 = 2.38;
+pub const CABIN_WALK_MIN_Z: f32 = -2.05;
+pub const CABIN_WALK_MAX_Z: f32 = 2.25;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneSpace {
+    Cabin,
+    Island,
+}
+
+impl SceneSpace {
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "island" => Self::Island,
+            _ => Self::Cabin,
+        }
+    }
+}
+
+pub const CABIN_LANDMARKS: &[LandmarkAnchor] = &[
+    LandmarkAnchor { target: "door", x: 2.98, z: 0.95, hit_radius: 0.92, hit_height: 2.25 },
+    LandmarkAnchor { target: "doorplate", x: 2.36, z: -2.55, hit_radius: 0.58, hit_height: 2.02 },
+    LandmarkAnchor { target: "mailbox", x: 3.55, z: 1.85, hit_radius: 0.65, hit_height: 1.45 },
+    LandmarkAnchor { target: "guestbook", x: 0.05, z: -0.45, hit_radius: 0.68, hit_height: 0.92 },
+    LandmarkAnchor { target: "workbench", x: 2.18, z: -1.72, hit_radius: 0.96, hit_height: 1.45 },
+    LandmarkAnchor { target: "bookshelf", x: -2.55, z: -1.65, hit_radius: 0.78, hit_height: 1.85 },
+    LandmarkAnchor { target: "mirror", x: -2.45, z: 1.15, hit_radius: 0.66, hit_height: 1.72 },
+    LandmarkAnchor { target: "plant", x: 0.98, z: -2.26, hit_radius: 0.52, hit_height: 1.25 },
+    LandmarkAnchor { target: "window", x: 0.0, z: -2.75, hit_radius: 1.45, hit_height: 2.65 },
+];
+
+pub const CABIN_OBSTACLES: &[ObstacleCircle] = &[
+    ObstacleCircle { x: -0.35, z: -1.78, r: 0.95 },
+    ObstacleCircle { x: -1.75, z: -2.05, r: 0.34 },
+    ObstacleCircle { x: 0.05, z: -0.45, r: 0.62 },
+    ObstacleCircle { x: -2.55, z: -1.65, r: 0.62 },
+    ObstacleCircle { x: -2.45, z: 1.15, r: 0.46 },
+    ObstacleCircle { x: 2.18, z: -1.72, r: 0.88 },
+    ObstacleCircle { x: 0.98, z: -2.26, r: 0.40 },
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomZone {
     Cabin,
@@ -348,6 +390,7 @@ pub fn steer_toward(from_x: f32, from_z: f32, to_x: f32, to_z: f32, radius: f32)
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PickHit {
+    Player,
     Bifang,
     Agent(String),
     Landmark(&'static str),
@@ -371,11 +414,122 @@ fn ray_sphere(origin: Vec3, dir: Vec3, center: Vec3, radius: f32) -> Option<f32>
     }
 }
 
+pub fn sample_walk_y_in(space: SceneSpace, x: f32, z: f32) -> f32 {
+    match space {
+        SceneSpace::Cabin => 0.0,
+        SceneSpace::Island => sample_walk_y(x, z),
+    }
+}
+
+pub fn resolve_movement_in(space: SceneSpace, x: f32, z: f32, dx: f32, dz: f32, radius: f32) -> (f32, f32) {
+    match space {
+        SceneSpace::Island => resolve_movement(x, z, dx, dz, radius),
+        SceneSpace::Cabin => {
+            let mut nx = x + dx;
+            let mut nz = z + dz;
+            for _ in 0..4 {
+                for obs in CABIN_OBSTACLES {
+                    let ox = nx - obs.x;
+                    let oz = nz - obs.z;
+                    let dist = ox.hypot(oz);
+                    let min_d = obs.r + radius;
+                    if dist < min_d {
+                        if dist > 1e-5 {
+                            let push = min_d - dist;
+                            nx += (ox / dist) * push;
+                            nz += (oz / dist) * push;
+                        } else {
+                            nx += min_d;
+                        }
+                    }
+                }
+                nx = nx.clamp(CABIN_WALK_MIN_X, CABIN_WALK_MAX_X);
+                nz = nz.clamp(CABIN_WALK_MIN_Z, CABIN_WALK_MAX_Z);
+            }
+            (nx, nz)
+        }
+    }
+}
+
+pub fn steer_toward_in(
+    space: SceneSpace,
+    from_x: f32,
+    from_z: f32,
+    to_x: f32,
+    to_z: f32,
+    radius: f32,
+) -> (f32, f32, f32) {
+    match space {
+        SceneSpace::Island => steer_toward(from_x, from_z, to_x, to_z, radius),
+        SceneSpace::Cabin => {
+            let vx = to_x - from_x;
+            let vz = to_z - from_z;
+            let dist = vx.hypot(vz);
+            if dist < 1e-4 {
+                return (0.0, 0.0, 0.0);
+            }
+            let mut dir_x = vx / dist;
+            let mut dir_z = vz / dist;
+            for obs in CABIN_OBSTACLES {
+                let ox = obs.x - from_x;
+                let oz = obs.z - from_z;
+                let proj = ox * dir_x + oz * dir_z;
+                let avoid_range = obs.r + radius + 0.85;
+                if proj <= 0.0 || proj > avoid_range {
+                    continue;
+                }
+                let perp_x = ox - dir_x * proj;
+                let perp_z = oz - dir_z * proj;
+                let perp_d = perp_x.hypot(perp_z);
+                let clear_d = obs.r + radius + 0.14;
+                if perp_d < clear_d {
+                    let sign = if dir_x * oz - dir_z * ox >= 0.0 {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    let weight = (1.0 - perp_d / clear_d) * (1.0 - proj / avoid_range) * 1.25;
+                    dir_x += -dir_z * sign * weight;
+                    dir_z += dir_x * sign * weight;
+                }
+            }
+            let len = dir_x.hypot(dir_z).max(1e-6);
+            (dir_x / len, dir_z / len, dist)
+        }
+    }
+}
+
 pub fn pick_world(
     norm_x: f32,
     norm_y: f32,
     inv_vp: Mat4,
     cam_pos: Vec3,
+    bifang_pos: Vec3,
+    agents: &[(String, Vec3)],
+) -> PickHit {
+    pick_world_in(SceneSpace::Island, norm_x, norm_y, inv_vp, cam_pos, bifang_pos, agents)
+}
+
+pub fn pick_world_in(
+    space: SceneSpace,
+    norm_x: f32,
+    norm_y: f32,
+    inv_vp: Mat4,
+    cam_pos: Vec3,
+    bifang_pos: Vec3,
+    agents: &[(String, Vec3)],
+) -> PickHit {
+    pick_world_with_player(space, norm_x, norm_y, inv_vp, cam_pos, None, bifang_pos, agents)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn pick_world_with_player(
+    space: SceneSpace,
+    norm_x: f32,
+    norm_y: f32,
+    inv_vp: Mat4,
+    cam_pos: Vec3,
+    player_pos: Option<Vec3>,
     bifang_pos: Vec3,
     agents: &[(String, Vec3)],
 ) -> PickHit {
@@ -394,26 +548,52 @@ pub fn pick_world(
     let mut best_t = f32::INFINITY;
     let mut best_hit = PickHit::Background;
 
-    if let Some(t) = ray_sphere(cam_pos, dir, bifang_pos + Vec3::new(0.0, 0.12, 0.0), 0.56) {
+    if let Some(pp) = player_pos {
+        if let Some(t) = ray_sphere(cam_pos, dir, pp + Vec3::new(0.0, 0.54, 0.0), 0.46) {
+            if t < best_t {
+                best_t = t;
+                best_hit = PickHit::Player;
+            }
+        }
+    }
+
+    if let Some(t) = ray_sphere(cam_pos, dir, bifang_pos + Vec3::new(0.0, 0.12, 0.0), 0.50) {
         if t < best_t {
             best_t = t;
             best_hit = PickHit::Bifang;
         }
     }
 
-    for (id, pos) in agents {
-        if let Some(t) = ray_sphere(cam_pos, dir, *pos + Vec3::new(0.0, 0.15, 0.0), 0.48) {
-            if t < best_t {
-                best_t = t;
-                best_hit = PickHit::Agent(id.clone());
+    if space == SceneSpace::Island {
+        for (id, pos) in agents {
+            if let Some(t) = ray_sphere(cam_pos, dir, *pos + Vec3::new(0.0, 0.15, 0.0), 0.48) {
+                if t < best_t {
+                    best_t = t;
+                    best_hit = PickHit::Agent(id.clone());
+                }
             }
         }
     }
 
-    for anchor in LANDMARK_ANCHORS {
-        let base_y = sample_terrain_y(anchor.x, anchor.z);
-        let center = Vec3::new(anchor.x, base_y + anchor.hit_height * 0.48, anchor.z);
-        let rad = anchor.hit_radius.max(anchor.hit_height * 0.42);
+    let anchors = match space {
+        SceneSpace::Cabin => CABIN_LANDMARKS,
+        SceneSpace::Island => LANDMARK_ANCHORS,
+    };
+    for anchor in anchors {
+        let base_y = sample_walk_y_in(space, anchor.x, anchor.z);
+        let center_y = if space == SceneSpace::Cabin && anchor.target == "doorplate" {
+            2.02
+        } else if space == SceneSpace::Cabin && anchor.target == "window" {
+            1.58
+        } else {
+            base_y + anchor.hit_height * 0.48
+        };
+        let center = Vec3::new(anchor.x, center_y, anchor.z);
+        let rad = if space == SceneSpace::Cabin {
+            anchor.hit_radius
+        } else {
+            anchor.hit_radius.max(anchor.hit_height * 0.42)
+        };
         if let Some(t) = ray_sphere(cam_pos, dir, center, rad) {
             if t < best_t {
                 best_t = t;
@@ -426,6 +606,24 @@ pub fn pick_world(
         return best_hit;
     }
 
+    if space == SceneSpace::Cabin {
+        if dir.y < -0.02 {
+            let t = -cam_pos.y / dir.y;
+            if t > 0.2 && t < 36.0 {
+                let hit = cam_pos + dir * t;
+                if hit.x >= CABIN_WALK_MIN_X - 0.55
+                    && hit.x <= CABIN_WALK_MAX_X + 0.55
+                    && hit.z >= CABIN_WALK_MIN_Z - 0.55
+                    && hit.z <= CABIN_WALK_MAX_Z + 0.55
+                {
+                    let (cx, cz) = resolve_movement_in(SceneSpace::Cabin, hit.x, hit.z, 0.0, 0.0, 0.40);
+                    return PickHit::Ground(cx, cz);
+                }
+            }
+        }
+        return PickHit::Background;
+    }
+
     // Ray-march against walkable island height field
     if dir.y < -0.02 {
         let mut t = 1.0f32;
@@ -433,7 +631,6 @@ pub fn pick_world(
             let p = cam_pos + dir * t;
             let ground = sample_walk_y(p.x, p.z);
             if p.y <= ground {
-                // Binary refine
                 let mut lo = (t - 0.6).max(0.5);
                 let mut hi = t;
                 for _ in 0..5 {
@@ -462,6 +659,27 @@ pub fn pick_world(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cabin_spawn_and_landmarks_are_valid() {
+        let bifang_r = 0.42;
+        for (px, pz) in [(0.25_f32, 0.98_f32), (-0.78_f32, 0.58_f32)] {
+            for obs in CABIN_OBSTACLES {
+                let d = (px - obs.x).hypot(pz - obs.z);
+                assert!(
+                    d >= obs.r + bifang_r - 1e-3,
+                    "Cabin spawn ({px},{pz}) overlaps obs ({},{}) d={d:.3}",
+                    obs.x,
+                    obs.z
+                );
+            }
+        }
+        let (rx, rz) = resolve_movement_in(SceneSpace::Cabin, 5.0, -5.0, 0.0, 0.0, bifang_r);
+        assert!(rx <= CABIN_WALK_MAX_X && rz >= CABIN_WALK_MIN_Z);
+        for a in CABIN_LANDMARKS {
+            assert!(a.x.is_finite() && a.z.is_finite() && a.hit_radius > 0.0);
+        }
+    }
 
     #[test]
     fn terrain_and_walk_bounds_are_valid() {

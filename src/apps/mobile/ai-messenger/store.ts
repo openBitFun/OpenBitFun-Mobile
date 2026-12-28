@@ -1,5 +1,6 @@
 import {
   DEFAULT_COMMUNITY_URL,
+  dmSpaceForUser,
   mergeCommunityChatMessages,
   mergeCommunityIntoWorldSnapshot,
   type CommunityChatMessage,
@@ -8,6 +9,12 @@ import {
   type CommunityStatus,
   type CommunityUser,
 } from "./domain/communityWorld.ts";
+import {
+  encodeAssistantRelay,
+  encodeWorldGuestbook,
+  encodeWorldMail,
+  parseWorldProtocolMessage,
+} from "./domain/worldProtocol.ts";
 import {
   cancelCommunityLogin,
   createCommunityIssue,
@@ -33,7 +40,7 @@ import {
 } from "./runtime/communityBridge";
 import { hostSession } from "./runtime/host";
 import { needsDecision } from "./domain/recovery";
-import { computed, platform, signal, Storage } from "nsh";
+import { computed, lifecycle, Notifications, platform, signal, Storage } from "nsh";
 import { Haptics, isAvailable } from "nsh/mobile";
 import { actionable } from "./domain/attention";
 import { createCleanState, reduce, withoutChatRecords, type Action } from "./domain/model.ts";
@@ -41,6 +48,7 @@ import { composePromptWithAttachments, type StagedAttachment } from "./domain/at
 import { listMiniAppCatalog, type MiniAppOrientationMode, type MiniAppRecord, type MiniAppSummary } from "./domain/miniapp.ts";
 import type { AttachmentRef, State } from "./domain/types.ts";
 import {
+  defaultPlayerCharacter,
   defaultWardrobe,
   type BifangColor,
   type BifangFinish,
@@ -48,9 +56,13 @@ import {
   type CompanionAvatarId,
   type CompanionModelSeries,
   type CompanionSkinOverride,
+  type PlayerAvatarId,
+  type PlayerCharacter,
 } from "./domain/appearance";
 import { chatReadingArchive, liveArchive, type ChatReadingPosition } from "./domain/personal-storage";
 import {
+  addGuestbookEntry,
+  addMailboxNote,
   addWorldGoal,
   addWorldNote,
   boardNotes,
@@ -58,23 +70,33 @@ import {
   advanceWorldGoal,
   createDefaultWorldState,
   deleteWorldNote,
+  deriveHouseNumber,
+  markGuestbookRead,
+  markMailboxRead,
   projectWorldSnapshot,
   recordWorldPet,
   recordWorldVisit,
+  replyGuestbookEntry,
   setActiveRoom,
+  setHouseMotto,
   setRoomTheme,
   setScenePreset,
   setTimeOverride,
   shouldPlayWakeUp,
   toggleWorldNote,
   worldArchive,
+  type GuestbookEntry,
+  type GuestbookStamp,
+  type MailboxNote,
   type RoomId,
   type RoomTheme,
   type ScenePreset,
   type TimeOverride,
+  type VisitingCabinHost,
   type WorldDialogueMode,
   type WorldNote,
   type WorldSnapshot,
+  type WorldSpace,
   type WorldState,
 } from "./domain/world.ts";
 import {
@@ -405,6 +427,9 @@ export const bifangFinish = () => wardrobe().finish;
 export const bifangForm = (): BifangForm => wardrobe().form ?? "mascot";
 export const bifangAvatar = (): CompanionAvatarId => wardrobe().avatar ?? "bifang";
 export const bifangSeries = (): CompanionModelSeries => "plush";
+export const playerAvatar = (): PlayerAvatarId => wardrobe().playerAvatar ?? "female-b";
+export const playerCharacter = (): PlayerCharacter => wardrobe().playerCharacter ?? defaultPlayerCharacter;
+export const avatarCreated = (): boolean => wardrobe().avatarCreated === true;
 export const companionSkins = (): Record<string, CompanionSkinOverride> => wardrobe().companionSkins ?? {};
 export const companionSkinFor = (agentId: string): CompanionSkinOverride | undefined => wardrobe().companionSkins?.[agentId];
 export const wardrobeBounce = signal<number>(0);
@@ -1349,6 +1374,32 @@ export function setBifangAvatar(avatar: CompanionAvatarId) {
   if (isAvailable) Haptics.impact("light");
 }
 
+export function setPlayerAvatar(playerAvatarId: PlayerAvatarId) {
+  if (!archiveReady() || playerAvatar() === playerAvatarId) return;
+  wardrobe.set({ ...wardrobe(), playerAvatar: playerAvatarId });
+  void archive.save(appState(), wardrobe());
+  if (isAvailable) Haptics.selection();
+}
+
+export function setPlayerCharacter(patch: Partial<PlayerCharacter>) {
+  if (!archiveReady()) return;
+  const next: PlayerCharacter = { ...playerCharacter(), ...patch };
+  wardrobe.set({ ...wardrobe(), playerCharacter: next });
+  void archive.save(appState(), wardrobe());
+  if (isAvailable) Haptics.selection();
+}
+
+export function completeAvatarCreation() {
+  if (!archiveReady()) return;
+  wardrobe.set({
+    ...wardrobe(),
+    playerCharacter: playerCharacter(),
+    avatarCreated: true,
+  });
+  void archive.save(appState(), wardrobe());
+  if (isAvailable) Haptics.impact("medium");
+}
+
 export function setBifangSeries(series: CompanionModelSeries) {
   if (!archiveReady() || bifangSeries() === series) return;
   const nextAvatar = series === "chibi" && bifangAvatar() === "bifang" ? "whale" : bifangAvatar();
@@ -1724,6 +1775,189 @@ export function changeTimeOverride(override: TimeOverride) {
   hapticSelection();
 }
 
+export const worldSpace = signal<WorldSpace>("cabin");
+
+export function setWorldSpace(space: WorldSpace) {
+  if (worldSpace() === space) return;
+  worldSpace.set(space);
+  hapticSelection();
+}
+
+export function currentHousePlate() {
+  const snap = communitySnapshot();
+  const auth = authState();
+  const seed = snap?.currentUserId || auth.userId || "default-cabin";
+  const ownerName = snap?.currentUserName || "我";
+  return {
+    number: deriveHouseNumber(seed),
+    ownerName,
+    motto: worldState().houseMotto || "吹着海风发发呆，有事敲门找我呀",
+  };
+}
+
+export function unreadMailboxCount(): number {
+  const localUnread = (worldState().mailboxNotes ?? []).filter(n => !n.read).length;
+  const dmUnread = communityImIndex().filter(i => i.space.startsWith("dm:") && i.newest > i.read).length;
+  return localUnread + dmUnread;
+}
+
+export function unreadGuestbookCount(): number {
+  return (worldState().guestbook ?? []).filter(g => !g.read).length;
+}
+
+export function updateHouseMotto(motto: string) {
+  updateWorldState(current => setHouseMotto(current, motto));
+  hapticSuccess();
+}
+
+export function postGuestbookEntry(authorName: string, stamp: GuestbookStamp, message: string) {
+  updateWorldState(current => addGuestbookEntry(current, authorName, stamp, message, Date.now()));
+  hapticSuccess();
+}
+
+export function replyToGuestbookEntry(entryId: string, reply: string) {
+  updateWorldState(current => replyGuestbookEntry(current, entryId, reply, Date.now()));
+  hapticSuccess();
+}
+
+export function markAllGuestbookRead() {
+  updateWorldState(current => markGuestbookRead(current));
+  hapticSelection();
+}
+
+export function addLocalMailboxNote(fromName: string, body: string, kind: MailboxNote["kind"] = "note") {
+  updateWorldState(current => addMailboxNote(current, fromName, body, kind, Date.now()));
+  hapticSuccess();
+}
+
+export function markAllMailboxRead() {
+  updateWorldState(current => markMailboxRead(current));
+  hapticSelection();
+}
+
+export type PhoneTabKey = "assistant" | "im" | "inbox" | "community";
+
+export interface PhoneAlert {
+  id: string;
+  kind: "mention" | "dm" | "mail" | "guestbook" | "relay" | "relay_approval";
+  title: string;
+  body: string;
+  space?: string;
+  tab: PhoneTabKey;
+  createdAt: number;
+  read: boolean;
+}
+
+export const activePhoneBanner = signal<PhoneAlert | null>(null);
+export const phoneInboxAlerts = signal<PhoneAlert[]>([]);
+export const pendingPhoneRoute = signal<{ tab: PhoneTabKey; space?: string } | null>(null);
+
+let bannerTimer: ReturnType<typeof setTimeout> | undefined;
+const seenProtocolMessageIds = new Set<string>();
+
+export function dismissPhoneBanner() {
+  if (bannerTimer) {
+    clearTimeout(bannerTimer);
+    bannerTimer = undefined;
+  }
+  activePhoneBanner.set(null);
+}
+
+export function markAllPhoneAlertsRead() {
+  phoneInboxAlerts.set(phoneInboxAlerts().map(a => (a.read ? a : { ...a, read: true })));
+  try {
+    void Notifications.setBadge(totalPhoneBadgeCount());
+  } catch {
+    // Ignore on headless/unsupported hosts
+  }
+}
+
+export function pushPhoneAlert(input: Omit<PhoneAlert, "read"> & { notifySystem?: boolean }) {
+  const alert: PhoneAlert = { ...input, read: false };
+  phoneInboxAlerts.set([alert, ...phoneInboxAlerts()].slice(0, 40));
+  if (lifecycle() === "active") {
+    activePhoneBanner.set(alert);
+    if (bannerTimer) clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(() => {
+      activePhoneBanner.set(null);
+      bannerTimer = undefined;
+    }, 5500);
+    if (isAvailable) Haptics.impact("light");
+  } else if (input.notifySystem !== false && platform.os !== "web") {
+    try {
+      void Notifications.show({ id: alert.id, title: alert.title, body: alert.body });
+    } catch {
+      // Ignore if notification permission unavailable
+    }
+  }
+  try {
+    void Notifications.setBadge(totalPhoneBadgeCount());
+  } catch {
+    // Ignore on headless/unsupported hosts
+  }
+}
+
+export function totalPhoneBadgeCount(): number {
+  const dmUnread = communityImIndex().filter(i => i.space.startsWith("dm:") && i.newest > i.read).length;
+  const lobbyUnread = communityImIndex().filter(i => i.space === "lobby" && i.newest > i.read).length;
+  const mailUnread = (worldState().mailboxNotes ?? []).filter(n => !n.read).length;
+  const alertUnread = phoneInboxAlerts().filter(a => !a.read).length;
+  const approvalCount = appState().approvals.filter(a => a.status === "pending").length;
+  return dmUnread + lobbyUnread + mailUnread + alertUnread + approvalCount;
+}
+
+export async function sendWorldRelay(
+  peerUserId: string,
+  body: string,
+  needsApproval = false,
+): Promise<boolean> {
+  const encoded = encodeAssistantRelay(body, needsApproval);
+  return await sendCommunityChat(dmSpaceForUser(peerUserId), encoded.text, { ex: encoded.ex });
+}
+
+export async function sendWorldMailboxLetter(peerUserId: string, body: string): Promise<boolean> {
+  const encoded = encodeWorldMail(body);
+  return await sendCommunityChat(dmSpaceForUser(peerUserId), encoded.text, { ex: encoded.ex });
+}
+
+export const visitingHost = signal<VisitingCabinHost | null>(null);
+export const friendGuestbooks = signal<Record<string, GuestbookEntry[]>>({});
+
+export function enterFriendCabin(host: VisitingCabinHost) {
+  visitingHost.set(host);
+  setWorldSpace("cabin");
+  hapticSelection();
+}
+
+export function leaveFriendCabin() {
+  visitingHost.set(null);
+  hapticSelection();
+}
+
+export async function sendFriendGuestbookEntry(
+  host: VisitingCabinHost,
+  stamp: GuestbookStamp,
+  body: string,
+): Promise<boolean> {
+  const clean = body.trim();
+  if (!clean) return false;
+  const entry: GuestbookEntry = {
+    id: `fgb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    authorName: currentHousePlate().ownerName,
+    stamp,
+    message: clean,
+    createdAt: Date.now(),
+    read: true,
+  };
+  const existing = friendGuestbooks()[host.userId] ?? [];
+  friendGuestbooks.set({ ...friendGuestbooks(), [host.userId]: [entry, ...existing] });
+  if (communityStatus().connected) {
+    const encoded = encodeWorldGuestbook(stamp, clean);
+    await sendCommunityChat(dmSpaceForUser(host.userId), encoded.text, { ex: encoded.ex }).catch(() => false);
+  }
+  return true;
+}
+
 export function petBifangInWorld() {
   updateWorldState(current => recordWorldPet(current));
   hopPulse.set(hopPulse() + 1);
@@ -1878,6 +2112,78 @@ export async function refreshCommunityChat(
       }
     } else if (after !== undefined) {
       if (res.messages.length > 0) {
+        const myId = communityStatus().currentUserId ?? "";
+        const myName = communityStatus().currentUserName ?? "";
+        const users = communitySnapshot()?.users ?? [];
+        for (const msg of res.messages) {
+          if (!msg.id || seenProtocolMessageIds.has(msg.id)) continue;
+          seenProtocolMessageIds.add(msg.id);
+          if (msg.senderId === myId) continue;
+          const ev = parseWorldProtocolMessage({
+            text: msg.text,
+            ex: msg.ex,
+            space,
+            currentUserName: myName,
+            currentUserId: myId,
+          });
+          if (!ev) continue;
+          const msgTs = Number.isFinite(Date.parse(msg.time)) ? Date.parse(msg.time) : Date.now();
+          const sender = users.find(u => u.id === msg.senderId)?.name || "社区伙伴";
+          if (ev.kind === "mail") {
+            addLocalMailboxNote(sender, ev.body, "note");
+            pushPhoneAlert({
+              id: `mail-${msg.id}`,
+              kind: "mail",
+              title: `${sender} 投递了信箱纸条`,
+              body: ev.body,
+              space,
+              tab: "inbox",
+              createdAt: msgTs,
+            });
+          } else if (ev.kind === "guestbook") {
+            postGuestbookEntry(sender, ev.stamp ?? "flower", ev.body);
+            pushPhoneAlert({
+              id: `gb-${msg.id}`,
+              kind: "guestbook",
+              title: `${sender} 在留言本签了名`,
+              body: ev.body,
+              space,
+              tab: "inbox",
+              createdAt: msgTs,
+            });
+          } else if (ev.kind === "relay" || ev.kind === "relay_approval") {
+            addLocalMailboxNote(`${sender} 的助理`, ev.body, "relay");
+            pushPhoneAlert({
+              id: `relay-${msg.id}`,
+              kind: ev.kind,
+              title: ev.kind === "relay_approval" ? `${sender} 发起助理请示` : `${sender} 托助理转告`,
+              body: ev.body,
+              space,
+              tab: "inbox",
+              createdAt: msgTs,
+            });
+          } else if (ev.kind === "mention") {
+            pushPhoneAlert({
+              id: `mention-${msg.id}`,
+              kind: "mention",
+              title: `${sender} @了你`,
+              body: ev.body,
+              space,
+              tab: "im",
+              createdAt: msgTs,
+            });
+          } else if (ev.kind === "dm") {
+            pushPhoneAlert({
+              id: `dm-${msg.id}`,
+              kind: "dm",
+              title: `${sender} 发来私信`,
+              body: ev.body,
+              space,
+              tab: "im",
+              createdAt: msgTs,
+            });
+          }
+        }
         const merged = mergeCommunityChatMessages(prevList, res.messages);
         if (!sameChatList(prevList, merged)) {
           communityMessagesBySpace.set({

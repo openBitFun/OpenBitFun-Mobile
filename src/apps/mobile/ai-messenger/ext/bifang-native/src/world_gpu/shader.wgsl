@@ -481,16 +481,33 @@ struct ActorOut {
     let env_spec = eval_studio_ibl(refl, rough);
     var lit = kd_ibl * s.color.rgb * (hemi * 0.50 + env_diff * 0.42);
     lit += env_spec * f_ibl * mix(1.05, 0.30, rough);
-    lit += eval_pbr_direct(n, v, sun_dir, s.color.rgb, rough, metallic) * frame.sun_color.rgb * sh * 1.35;
 
-    // Optional porcelain / lacquer clearcoat sheen
-    if clearcoat > 0.01 {
-        let f_cc = 0.04 + 0.96 * pow(clamp(1.0 - ndv, 0.0, 1.0), 5.0);
-        lit += eval_studio_ibl(refl, 0.12) * f_cc * clearcoat * 0.95;
+    if flags < -0.5 {
+        // Soft wrapped anime toon-PBR shading for porcelain skin, pastel fabrics, and silky hair
+        let wrap_ndl = smoothstep(-0.35, 0.85, dot(n, sun_dir));
+        let shadow_lift = mix(0.68, 1.12, wrap_ndl * mix(0.76, 1.0, sh));
+        lit = s.color.rgb * (hemi * 0.44 + env_diff * 0.34 + frame.sun_color.rgb * shadow_lift * 0.52);
+        // Soft warm peach rim glow around anime silhouette
+        let anime_rim = pow(1.0 - ndv, 2.5);
+        lit += vec3f(1.0, 0.84, 0.80) * anime_rim * 0.20;
+        // Silky Angel Ring (天使光环) hair highlight band across upper crown
+        if flags < -1.5 {
+            let half_v = normalize(sun_dir + v);
+            let halo_band = pow(clamp(1.0 - abs(dot(n, half_v) - 0.84) * 5.2, 0.0, 1.0), 2.4)
+                * smoothstep(0.08, 0.55, n.y);
+            lit += mix(s.color.rgb, vec3f(1.0, 0.96, 0.92), 0.65) * halo_band * 0.42;
+        }
+    } else {
+        lit += eval_pbr_direct(n, v, sun_dir, s.color.rgb, rough, metallic) * frame.sun_color.rgb * sh * 1.35;
+        // Optional porcelain / lacquer clearcoat sheen
+        if clearcoat > 0.01 {
+            let f_cc = 0.04 + 0.96 * pow(clamp(1.0 - ndv, 0.0, 1.0), 5.0);
+            lit += eval_studio_ibl(refl, 0.12) * f_cc * clearcoat * 0.95;
+        }
+        let rim = pow(1.0 - ndv, 2.6);
+        lit += frame.rim_color.rgb * rim * 0.14;
     }
 
-    let rim = pow(1.0 - ndv, 2.6);
-    lit += frame.rim_color.rgb * rim * 0.14;
     lit += s.color.rgb * s.color.a;
     lit = apply_fog(lit, s.world);
     return vec4f(linear_to_srgb(lit), 1.0);

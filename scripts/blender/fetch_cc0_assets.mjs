@@ -42,12 +42,21 @@ const ASSETS = {
     "door-double-closed.glb",
     "stairs-handrail.glb",
   ],
+  "mini-characters": [
+    "Textures/colormap.png",
+    "character-female-a.glb",
+    "character-female-b.glb",
+    "character-female-e.glb",
+    "character-male-a.glb",
+    "character-male-c.glb",
+    "character-male-f.glb",
+  ],
 };
 
 async function fetchOne(pack, file, attempt = 1) {
   const dir = path.join(cacheRoot, pack);
-  fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, file);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
   if (fs.existsSync(dest) && fs.statSync(dest).size > 200) {
     return { pack, file, status: "cached", bytes: fs.statSync(dest).size };
   }

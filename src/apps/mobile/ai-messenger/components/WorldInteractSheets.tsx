@@ -1,7 +1,12 @@
 import { platform, Scroll, signal, View, windowSize } from "nsh";
 import { Button, Sheet } from "nsh/base";
 import { BIFANG_COLORS } from "../assets";
-import { COMPANION_AVATARS } from "../domain/appearance.ts";
+import {
+  COMPANION_AVATARS,
+  HAIR_STYLES,
+  OUTFIT_PALETTES,
+  OUTFIT_STYLES,
+} from "../domain/appearance.ts";
 import {
   computePlantStage,
   type RoomTheme,
@@ -11,6 +16,7 @@ import {
 } from "../domain/world.ts";
 import { CartridgeDeck, DeviceRadio } from "./CabinStations";
 import { CabinShelf, TodoBoard, WorkTable } from "./CabinObjects";
+import { DoorplateSheetBody, GuestbookSheetBody, MailboxSheetBody } from "./CabinRitualSheets";
 import { activeCommunityMilestone } from "../domain/communityWorld.ts";
 import type { CommunityTabKey } from "./CommunitySheet";
 import {
@@ -24,6 +30,7 @@ import {
   communitySnapshot,
   communityStatus,
   hapticSelection,
+  playerCharacter,
   setBifangAvatar,
   setBifangColor,
   setBifangFinish,
@@ -64,6 +71,10 @@ function sheetTitle(target: Exclude<WorldInteractTarget, "bifang">): string {
     case "plant": return "长期目标花园";
     case "meeting": return "圆桌会议室";
     case "window": return "窗外天色";
+    case "door": return "出门去公共小岛";
+    case "doorplate": return "小屋门牌";
+    case "mailbox": return "门廊信箱";
+    case "guestbook": return "串门留言本";
   }
 }
 
@@ -72,7 +83,9 @@ export function WorldInteractSheet(p: {
   onClose: () => void;
   clock: number;
   onOpen: (target: Exclude<WorldInteractTarget, "bifang">) => void;
-  onOpenCommunity?: (tab?: CommunityTabKey) => void;
+  onOpenCommunity?: (tab?: CommunityTabKey, chatSpace?: string) => void;
+  onOpenCreator?: () => void;
+  onGoOutside?: () => void;
   onCelebrate: (speech: string) => void;
 }) {
   const goalDraft = signal("");
@@ -98,6 +111,34 @@ export function WorldInteractSheet(p: {
   }
 
   function renderBody(target: Exclude<WorldInteractTarget, "bifang">) {
+    if (target === "doorplate") {
+      return <DoorplateSheetBody
+        onClose={closeSheet}
+        onGoOutside={() => p.onGoOutside?.()}
+        onOpenTarget={next => p.onOpen(next)}
+      />;
+    }
+    if (target === "mailbox") {
+      return <MailboxSheetBody
+        onClose={closeSheet}
+        onOpenCommunity={p.onOpenCommunity}
+      />;
+    }
+    if (target === "guestbook") {
+      return <GuestbookSheetBody/>;
+    }
+    if (target === "door") {
+      return <View class="gap-3">
+        <Copy size={13} muted>推开海景小屋的木门，前往公共小岛和其他伙伴一起溜达吧。</Copy>
+        <Action
+          title="出门去公共小岛"
+          onPress={() => {
+            closeSheet();
+            p.onGoOutside?.();
+          }}
+        />
+      </View>;
+    }
     if (target === "cartridge") return <CartridgeDeck close={closeSheet}/>;
     if (target === "radio") {
       return <View class="gap-3">
@@ -160,6 +201,33 @@ export function WorldInteractSheet(p: {
         (world.scenePreset ?? "cozy-cabin") === "ai-office" || world.roomTheme === "midnight-studio";
       const curAvatar = () => bifangAvatar();
       return <View class="gap-4">
+        <View class="gap-2">
+          <Copy size={13} bold muted>主角造型</Copy>
+          <Button
+            testID="mirror-open-creator"
+            onPress={() => {
+              hapticSelection();
+              closeSheet();
+              p.onOpenCreator?.();
+            }}
+            class="rounded-2xl border border-primary/50 bg-accent/55 px-3.5 py-3 flex-row items-center justify-between gap-3 active:opacity-75">
+            <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+              <View class="flex-row items-center">
+                <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: playerCharacter().skinColor, borderWidth: 1.5, borderColor: "#FFFFFF" }}/>
+                <View style={{ width: 22, height: 22, borderRadius: 11, marginLeft: -8, backgroundColor: playerCharacter().hairColor, borderWidth: 1.5, borderColor: "#FFFFFF" }}/>
+                <View style={{ width: 22, height: 22, borderRadius: 11, marginLeft: -8, backgroundColor: (OUTFIT_PALETTES.find(pl => pl.id === playerCharacter().outfitPaletteId) ?? OUTFIT_PALETTES[0]).topHex, borderWidth: 1.5, borderColor: "#FFFFFF" }}/>
+              </View>
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Copy size={14} bold lines={1}>进入 3D 换装间</Copy>
+                <Copy size={11} muted lines={1}>
+                  {`${HAIR_STYLES.find(h => h.id === playerCharacter().hairStyle)?.name ?? "波波头"} · ${OUTFIT_STYLES.find(o => o.id === playerCharacter().outfitStyle)?.name ?? "针织开衫"}`}
+                </Copy>
+              </View>
+            </View>
+            <ControlIcon name="chevron" size={16} tone="link"/>
+          </Button>
+        </View>
+
         <View class="gap-2">
           <Copy size={13} bold muted>毕方形象</Copy>
           <View class="flex-row flex-wrap gap-2">

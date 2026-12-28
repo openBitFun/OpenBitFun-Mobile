@@ -7,7 +7,340 @@ use serde_json::Value;
 use super::plush::{ActorVertex, MeshBuilder};
 
 pub const WORLD_ISLAND_GLB: &[u8] = include_bytes!("../../../../world-scene/assets/world_island.glb");
+pub const WORLD_CABIN_GLB: &[u8] = include_bytes!("../../../../world-scene/assets/world_cabin.glb");
 pub const WORLD_CHARACTERS_GLB: &[u8] = include_bytes!("../../../../world-scene/assets/world_characters.glb");
+pub const WORLD_PLAYER_AVATARS_GLB: &[u8] = include_bytes!("../../../../world-scene/assets/world_player_avatars.glb");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorSlot {
+    Skin,
+    SkinWarm,
+    Hair,
+    HairTie,
+    Top,
+    Bottom,
+    Accent,
+    White,
+    Shoe,
+    Brass,
+    EyeSclera,
+    EyeDark,
+    EyeIris,
+    IrisLight,
+    EyeWhite,
+    Mouth,
+    AccPrimary,
+    AccTrim,
+}
+
+impl ColorSlot {
+    pub fn from_material_name(name: &str) -> Self {
+        match name {
+            "Mat_Skin" => Self::Skin,
+            "Mat_SkinWarm" => Self::SkinWarm,
+            "Mat_Hair" => Self::Hair,
+            "Mat_HairTie" => Self::HairTie,
+            "Mat_Top" => Self::Top,
+            "Mat_Bottom" => Self::Bottom,
+            "Mat_Accent" => Self::Accent,
+            "Mat_White" => Self::White,
+            "Mat_Shoe" => Self::Shoe,
+            "Mat_Brass" => Self::Brass,
+            "Mat_EyeSclera" => Self::EyeSclera,
+            "Mat_EyeDark" => Self::EyeDark,
+            "Mat_EyeIris" => Self::EyeIris,
+            "Mat_IrisLight" => Self::IrisLight,
+            "Mat_EyeWhite" => Self::EyeWhite,
+            "Mat_Mouth" => Self::Mouth,
+            "Mat_AccPrimary" => Self::AccPrimary,
+            "Mat_AccTrim" => Self::AccTrim,
+            _ => Self::White,
+        }
+    }
+}
+
+/// Resolved linear RGB + PBR material tuple per semantic slot:
+/// `(linear_rgb, emissive, roughness, metallic, clearcoat)`.
+#[derive(Clone, Copy, Debug)]
+pub struct AvatarPalette {
+    pub skin: Vec3,
+    pub skin_warm: Vec3,
+    pub hair: Vec3,
+    pub hair_tie: Vec3,
+    pub top: Vec3,
+    pub bottom: Vec3,
+    pub accent: Vec3,
+    pub white: Vec3,
+    pub shoe: Vec3,
+    pub brass: Vec3,
+    pub eye_sclera: Vec3,
+    pub eye_dark: Vec3,
+    pub eye_iris: Vec3,
+    pub iris_light: Vec3,
+    pub eye_white: Vec3,
+    pub mouth: Vec3,
+    pub acc_primary: Vec3,
+    pub acc_trim: Vec3,
+}
+
+impl AvatarPalette {
+    pub fn resolve(&self, slot: ColorSlot) -> (Vec3, f32, f32, f32, f32) {
+        match slot {
+            ColorSlot::Skin => (self.skin, 0.055, 0.68, 0.0, 0.06),
+            ColorSlot::SkinWarm => (self.skin_warm, 0.040, 0.72, 0.0, 0.05),
+            ColorSlot::Hair => (self.hair, 0.0, 0.44, 0.0, 0.22),
+            ColorSlot::HairTie => (self.hair_tie, 0.0, 0.52, 0.0, 0.14),
+            ColorSlot::Top => (self.top, 0.0, 0.78, 0.0, 0.03),
+            ColorSlot::Bottom => (self.bottom, 0.0, 0.80, 0.0, 0.02),
+            ColorSlot::Accent => (self.accent, 0.0, 0.62, 0.0, 0.08),
+            ColorSlot::White => (self.white, 0.02, 0.74, 0.0, 0.04),
+            ColorSlot::Shoe => (self.shoe, 0.0, 0.52, 0.0, 0.18),
+            ColorSlot::Brass => (self.brass, 0.0, 0.28, 0.80, 0.28),
+            ColorSlot::EyeSclera => (self.eye_sclera, 0.12, 0.20, 0.0, 0.35),
+            ColorSlot::EyeDark => (self.eye_dark, 0.0, 0.14, 0.0, 0.64),
+            ColorSlot::EyeIris => (self.eye_iris, 0.10, 0.14, 0.0, 0.62),
+            ColorSlot::IrisLight => (self.iris_light, 0.22, 0.14, 0.0, 0.65),
+            ColorSlot::EyeWhite => (self.eye_white, 0.34, 0.10, 0.0, 0.42),
+            ColorSlot::Mouth => (self.mouth, 0.0, 0.56, 0.0, 0.10),
+            ColorSlot::AccPrimary => (self.acc_primary, 0.0, 0.74, 0.0, 0.04),
+            ColorSlot::AccTrim => (self.acc_trim, 0.0, 0.60, 0.0, 0.10),
+        }
+    }
+}
+
+pub struct ModularVertex {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    pub ao: f32,
+    pub slot: ColorSlot,
+}
+
+pub struct ModularPart {
+    pub pivot: Vec3,
+    pub verts: Vec<ModularVertex>,
+    pub indices: Vec<u32>,
+}
+
+impl ModularPart {
+    pub fn empty() -> Self {
+        Self { pivot: Vec3::ZERO, verts: Vec::new(), indices: Vec::new() }
+    }
+
+    pub fn append_tinted(&self, xf: Mat4, palette: &AvatarPalette, mb: &mut MeshBuilder) {
+        if self.verts.is_empty() || self.indices.is_empty() {
+            return;
+        }
+        let nm = Mat3::from_mat4(xf).inverse().transpose();
+        let base = mb.verts.len() as u32;
+        mb.verts.reserve(self.verts.len());
+        mb.indices.reserve(self.indices.len());
+        for v in &self.verts {
+            let wp = xf.transform_point3(Vec3::from_array(v.pos));
+            let wn = (nm * Vec3::from_array(v.normal)).normalize_or(Vec3::Y);
+            let (col, em, rough, metal, coat) = palette.resolve(v.slot);
+            let flags = match v.slot {
+                ColorSlot::Hair => -2.0,
+                ColorSlot::Skin
+                | ColorSlot::SkinWarm
+                | ColorSlot::Top
+                | ColorSlot::Bottom
+                | ColorSlot::Accent
+                | ColorSlot::White
+                | ColorSlot::AccPrimary
+                | ColorSlot::AccTrim
+                | ColorSlot::HairTie => -1.0,
+                _ => 0.0,
+            };
+            let c = col * v.ao;
+            mb.verts.push(ActorVertex {
+                pos: wp.to_array(),
+                normal: wn.to_array(),
+                color: [c.x, c.y, c.z, em],
+                mat: [rough, metal, coat, flags],
+            });
+        }
+        for &idx in &self.indices {
+            mb.indices.push(base + idx);
+        }
+    }
+}
+
+pub struct OutfitParts {
+    pub torso: ModularPart,
+    pub arm_l: ModularPart,
+    pub arm_r: ModularPart,
+    pub leg_l: ModularPart,
+    pub leg_r: ModularPart,
+}
+
+impl OutfitParts {
+    fn empty() -> Self {
+        Self {
+            torso: ModularPart::empty(),
+            arm_l: ModularPart::empty(),
+            arm_r: ModularPart::empty(),
+            leg_l: ModularPart::empty(),
+            leg_r: ModularPart::empty(),
+        }
+    }
+}
+
+/// Modular Animal-Crossing / Petit-Planet style chibi avatar library.
+/// Faces order: `[Classic, Sparkle, Gentle, Sleepy, Button]`
+/// Hairs order: `[Bob, Fluffy, Buns, Ponytail, Parted, Long, Twintails, Wolf]`
+/// Outfits order: `[Cardigan, Hoodie, Overalls, Sailor, Vest, Dress, Jacket]`
+/// Accessories order: `[Glasses, Beret, Sunhat, Hairpin, Catears, Headphones]`
+pub struct PlayerAvatarLibrary {
+    pub head_base: ModularPart,
+    pub faces: [ModularPart; 5],
+    pub hairs: [ModularPart; 8],
+    pub outfits: [OutfitParts; 7],
+    pub accessories: [ModularPart; 6],
+}
+
+pub fn parse_player_avatars() -> Result<PlayerAvatarLibrary, String> {
+    let (gltf, bin) = split_glb_chunks(WORLD_PLAYER_AVATARS_GLB)?;
+    let nodes = gltf["nodes"].as_array().ok_or_else(|| "avatars missing nodes".to_string())?;
+    let meshes = gltf["meshes"].as_array().ok_or_else(|| "avatars missing meshes".to_string())?;
+
+    let mut mat_slots: Vec<ColorSlot> = Vec::new();
+    if let Some(mats) = gltf.get("materials").and_then(Value::as_array) {
+        for m in mats {
+            let name = m.get("name").and_then(Value::as_str).unwrap_or("");
+            mat_slots.push(ColorSlot::from_material_name(name));
+        }
+    }
+
+    let mut lib = PlayerAvatarLibrary {
+        head_base: ModularPart::empty(),
+        faces: std::array::from_fn(|_| ModularPart::empty()),
+        hairs: std::array::from_fn(|_| ModularPart::empty()),
+        outfits: std::array::from_fn(|_| OutfitParts::empty()),
+        accessories: std::array::from_fn(|_| ModularPart::empty()),
+    };
+
+    for node in nodes {
+        let name = node.get("name").and_then(Value::as_str).unwrap_or("");
+        let part: &mut ModularPart = match name {
+            "Part_Head_Base" => &mut lib.head_base,
+            "Part_Face_Classic" => &mut lib.faces[0],
+            "Part_Face_Sparkle" => &mut lib.faces[1],
+            "Part_Face_Gentle" => &mut lib.faces[2],
+            "Part_Face_Sleepy" => &mut lib.faces[3],
+            "Part_Face_Button" => &mut lib.faces[4],
+            "Part_Hair_Bob" => &mut lib.hairs[0],
+            "Part_Hair_Fluffy" => &mut lib.hairs[1],
+            "Part_Hair_Buns" => &mut lib.hairs[2],
+            "Part_Hair_Ponytail" => &mut lib.hairs[3],
+            "Part_Hair_Parted" => &mut lib.hairs[4],
+            "Part_Hair_Long" => &mut lib.hairs[5],
+            "Part_Hair_Twintails" => &mut lib.hairs[6],
+            "Part_Hair_Wolf" => &mut lib.hairs[7],
+            "Part_Acc_Glasses" => &mut lib.accessories[0],
+            "Part_Acc_Beret" => &mut lib.accessories[1],
+            "Part_Acc_Sunhat" => &mut lib.accessories[2],
+            "Part_Acc_Hairpin" => &mut lib.accessories[3],
+            "Part_Acc_Catears" => &mut lib.accessories[4],
+            "Part_Acc_Headphones" => &mut lib.accessories[5],
+            other => {
+                let Some(rest) = other.strip_prefix("Outfit_") else {
+                    continue;
+                };
+                let Some((outfit_name, limb)) = rest.split_once('_') else {
+                    continue;
+                };
+                let oi = match outfit_name {
+                    "Cardigan" => 0,
+                    "Hoodie" => 1,
+                    "Overalls" => 2,
+                    "Sailor" => 3,
+                    "Vest" => 4,
+                    "Dress" => 5,
+                    "Jacket" => 6,
+                    _ => continue,
+                };
+                match limb {
+                    "Torso" => &mut lib.outfits[oi].torso,
+                    "ArmL" => &mut lib.outfits[oi].arm_l,
+                    "ArmR" => &mut lib.outfits[oi].arm_r,
+                    "LegL" => &mut lib.outfits[oi].leg_l,
+                    "LegR" => &mut lib.outfits[oi].leg_r,
+                    _ => continue,
+                }
+            }
+        };
+
+        let Some(mesh_idx) = node.get("mesh").and_then(Value::as_u64).map(|i| i as usize) else {
+            continue;
+        };
+        let Some(prims) = meshes.get(mesh_idx).and_then(|m| m.get("primitives")).and_then(Value::as_array) else {
+            continue;
+        };
+
+        if let Some(tr) = node.get("translation").and_then(Value::as_array) {
+            if tr.len() == 3 {
+                part.pivot = Vec3::new(
+                    tr[0].as_f64().unwrap_or(0.0) as f32,
+                    tr[1].as_f64().unwrap_or(0.0) as f32,
+                    tr[2].as_f64().unwrap_or(0.0) as f32,
+                );
+            }
+        }
+        for prim in prims {
+            let slot = prim
+                .get("material")
+                .and_then(Value::as_u64)
+                .and_then(|i| mat_slots.get(i as usize).copied())
+                .unwrap_or(ColorSlot::White);
+            let attrs = &prim["attributes"];
+            let Some(pos_idx) = attrs.get("POSITION").and_then(Value::as_u64) else {
+                continue;
+            };
+            let pos_view = AccessorView::from_index(&gltf, bin, pos_idx as usize)?;
+            let norm_view = attrs
+                .get("NORMAL")
+                .and_then(Value::as_u64)
+                .and_then(|i| AccessorView::from_index(&gltf, bin, i as usize).ok());
+            let col_view = attrs
+                .get("COLOR_0")
+                .and_then(Value::as_u64)
+                .and_then(|i| AccessorView::from_index(&gltf, bin, i as usize).ok());
+            let base = part.verts.len() as u32;
+            for i in 0..pos_view.count {
+                let p = pos_view.vec3(i);
+                let n = norm_view
+                    .as_ref()
+                    .map(|nv| nv.vec3(i).normalize_or(Vec3::Y))
+                    .unwrap_or(Vec3::Y);
+                let ao = col_view
+                    .as_ref()
+                    .map(|cv| {
+                        let c = cv.color3(i);
+                        (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]).clamp(0.74, 1.0)
+                    })
+                    .unwrap_or(1.0);
+                part.verts.push(ModularVertex {
+                    pos: p.to_array(),
+                    normal: n.to_array(),
+                    ao,
+                    slot,
+                });
+            }
+            if let Some(idx_acc) = prim.get("indices").and_then(Value::as_u64) {
+                let iv = AccessorView::from_index(&gltf, bin, idx_acc as usize)?;
+                for i in 0..iv.count {
+                    part.indices.push(base + iv.index(i));
+                }
+            } else {
+                for i in 0..pos_view.count as u32 {
+                    part.indices.push(base + i);
+                }
+            }
+        }
+    }
+
+    Ok(lib)
+}
 
 pub struct CharacterMesh {
     pub verts: Vec<ActorVertex>,
@@ -410,7 +743,15 @@ impl<'a> AccessorView<'a> {
 }
 
 pub fn parse_world_island() -> Result<ParsedIsland, String> {
-    parse_glb(WORLD_ISLAND_GLB)
+    parse_scene_glb(WORLD_ISLAND_GLB)
+}
+
+pub fn parse_world_cabin() -> Result<ParsedIsland, String> {
+    parse_scene_glb(WORLD_CABIN_GLB)
+}
+
+pub fn parse_scene_glb(bytes: &[u8]) -> Result<ParsedIsland, String> {
+    parse_glb(bytes)
 }
 
 pub fn parse_glb(bytes: &[u8]) -> Result<ParsedIsland, String> {
@@ -677,6 +1018,55 @@ mod tests {
             .opaque_vertices
             .iter()
             .all(|v| v.pos.iter().all(|c| c.is_finite()) && v.normal.iter().all(|c| c.is_finite())));
+    }
+
+    #[test]
+    fn parses_embedded_world_cabin_glb() {
+        let cabin = parse_world_cabin().expect("world_cabin.glb should parse");
+        assert!(
+            cabin.opaque_vertices.len() > 1_500,
+            "expected >1500 opaque verts, got {}",
+            cabin.opaque_vertices.len()
+        );
+        assert!(!cabin.opaque_indices.is_empty());
+        assert!(!cabin.shadow_indices.is_empty());
+        assert!(cabin
+            .opaque_vertices
+            .iter()
+            .all(|v| v.pos.iter().all(|c| c.is_finite()) && v.normal.iter().all(|c| c.is_finite())));
+    }
+
+    #[test]
+    fn parses_embedded_player_avatars_glb() {
+        let lib = parse_player_avatars().expect("world_player_avatars.glb should parse");
+        assert!(!lib.head_base.verts.is_empty() && !lib.head_base.indices.is_empty());
+        for (i, face) in lib.faces.iter().enumerate() {
+            assert!(!face.verts.is_empty() && !face.indices.is_empty(), "face[{i}] empty");
+            assert!(face.verts.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+        }
+        let avg_face_z: f32 =
+            lib.faces[0].verts.iter().map(|v| v.pos[2]).sum::<f32>() / lib.faces[0].verts.len() as f32;
+        assert!(avg_face_z > 0.1, "Part_Face_Classic must face +Z forward, got {avg_face_z}");
+        for (i, hair) in lib.hairs.iter().enumerate() {
+            assert!(!hair.verts.is_empty() && !hair.indices.is_empty(), "hair[{i}] empty");
+            assert!(hair.verts.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+        }
+        for (oi, outfit) in lib.outfits.iter().enumerate() {
+            for (pname, part) in [
+                ("torso", &outfit.torso),
+                ("arm_l", &outfit.arm_l),
+                ("arm_r", &outfit.arm_r),
+                ("leg_l", &outfit.leg_l),
+                ("leg_r", &outfit.leg_r),
+            ] {
+                assert!(!part.verts.is_empty() && !part.indices.is_empty(), "outfit[{oi}].{pname} empty");
+                assert!(part.verts.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+            }
+        }
+        for (i, acc) in lib.accessories.iter().enumerate() {
+            assert!(!acc.verts.is_empty() && !acc.indices.is_empty(), "acc[{i}] empty");
+            assert!(acc.verts.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+        }
     }
 
     #[test]

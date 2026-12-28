@@ -43,6 +43,8 @@ pub struct WorldProps {
     pub pending_proposals: u32,
     pub unread_lobby: u32,
     pub unread_dm: u32,
+    pub mailbox_alert: bool,
+    pub guestbook_alert: bool,
     pub ripples: Vec<Ripple>,
     meadow: Vec<MeadowItem>,
     fireflies: Vec<(f32, f32, f32, f32)>,
@@ -133,6 +135,8 @@ impl Default for WorldProps {
             pending_proposals: 0,
             unread_lobby: 0,
             unread_dm: 0,
+            mailbox_alert: false,
+            guestbook_alert: false,
             ripples: Vec::new(),
             meadow,
             fireflies,
@@ -179,17 +183,21 @@ fn push_screen_quad(
 }
 
 impl WorldProps {
-    pub fn spawn_ripple(&mut self, x: f32, z: f32, color: Vec3) {
-        let y = sample_walk_y(x, z);
+    pub fn spawn_ripple_at(&mut self, x: f32, y: f32, z: f32, color: Vec3) {
         if self.ripples.len() >= 6 {
             self.ripples.remove(0);
         }
         self.ripples.push(Ripple {
-            pos: Vec3::new(x, y + 0.045, z),
+            pos: Vec3::new(x, y + 0.032, z),
             age: 0.0,
             max_age: 0.78,
             color,
         });
+    }
+
+    pub fn spawn_ripple(&mut self, x: f32, z: f32, color: Vec3) {
+        let y = sample_walk_y(x, z);
+        self.spawn_ripple_at(x, y + 0.013, z, color);
     }
 
     pub fn update(&mut self, dt: f32) {
@@ -197,6 +205,272 @@ impl WorldProps {
             r.age += dt;
             r.age < r.max_age
         });
+    }
+
+    /// Emits UV-mapped quads for the Personal Cabin workbench monitor & brass doorplate plaque.
+    pub fn build_cabin_screen_quads(&self, out: &mut Vec<FxVertex>, idxs: &mut Vec<u32>, is_dark: bool) {
+        let wb_x = 2.18_f32;
+        let wb_z = -1.72_f32;
+        let wb_rad = (-26.0_f32).to_radians();
+        let mon_cx = wb_x - 0.14 * wb_rad.sin() + wb_rad.sin() * 0.032;
+        let mon_cz = wb_z - 0.14 * wb_rad.cos() + wb_rad.cos() * 0.032;
+        push_screen_quad(
+            out,
+            idxs,
+            Vec3::new(mon_cx, 1.09, mon_cz),
+            wb_rad,
+            0.78,
+            0.40,
+            0.0,
+            0.0,
+            0.25,
+            96.0 / 256.0,
+            if is_dark { 1.15 } else { 0.96 },
+        );
+
+        // Houseplate plaque facing +Z on the upper back-right wall (offset forward from brass bezel z=-2.553)
+        push_screen_quad(
+            out,
+            idxs,
+            Vec3::new(2.36, 2.02, -2.542),
+            0.0,
+            0.60,
+            0.25,
+            0.50,
+            0.50,
+            1.0,
+            1.0,
+            if is_dark { 1.08 } else { 0.98 },
+        );
+    }
+
+    /// Dynamic props & atmospheric lighting for the cutaway seaside Personal Cabin.
+    pub fn build_cabin_dynamic_geometry(
+        &self,
+        now_sec: f32,
+        mood: &MoodState,
+        cam_right: Vec3,
+        cam_up: Vec3,
+        mb: &mut MeshBuilder,
+        fx_verts: &mut Vec<FxVertex>,
+        fx_idxs: &mut Vec<u32>,
+        fx_add_verts: &mut Vec<FxVertex>,
+        fx_add_idxs: &mut Vec<u32>,
+    ) {
+        // 1. Animated Porch Mailbox red flag + unread glowing envelope orb
+        let mail_up = self.mailbox_alert || self.unread_dm > 0;
+        let flag_pivot = Vec3::new(3.71, 1.10, 1.85);
+        let flag_rot = if mail_up {
+            (now_sec * 3.8).sin() * 0.09
+        } else {
+            -1.42
+        };
+        let flag_xf = Mat4::from_translation(flag_pivot) * Mat4::from_rotation_x(flag_rot);
+        let flag_red = hex_to_linear(0xEF4444);
+        mb.add_box(
+            flag_xf * Mat4::from_translation(Vec3::new(0.0, 0.14, 0.0)),
+            Vec3::new(0.015, 0.14, 0.018),
+            flag_red,
+            if mail_up { 0.28 } else { 0.04 },
+            0.42,
+            0.35,
+        );
+        mb.add_box(
+            flag_xf * Mat4::from_translation(Vec3::new(0.0, 0.26, 0.05)),
+            Vec3::new(0.016, 0.055, 0.068),
+            flag_red,
+            if mail_up { 0.35 } else { 0.05 },
+            0.38,
+            0.40,
+        );
+        if mail_up {
+            let orb_y = 1.54 + (now_sec * 2.8).sin() * 0.07;
+            let gold = hex_to_linear(0xFBBF24);
+            mb.add_sphere(
+                Mat4::from_translation(Vec3::new(3.55, orb_y, 1.85)),
+                Vec3::splat(0.075),
+                8,
+                12,
+                gold,
+                0.85,
+                0.20,
+                0.65,
+            );
+            push_fx_quad(
+                fx_add_verts,
+                fx_add_idxs,
+                Vec3::new(3.55, orb_y, 1.85),
+                cam_right,
+                cam_up,
+                0.34,
+                0.34,
+                [gold.x, gold.y, gold.z, 0.55 + (now_sec * 3.4).sin() * 0.18],
+                0.0,
+            );
+        }
+
+        // 2. Subtle floating sparkle above coffee-table Guestbook when unread entries exist
+        if self.guestbook_alert {
+            let gy = 0.62 + (now_sec * 2.4).sin() * 0.05;
+            let rose = hex_to_linear(0xFB7185);
+            mb.add_sphere(
+                Mat4::from_translation(Vec3::new(-0.04, gy, -0.45)),
+                Vec3::splat(0.05),
+                8,
+                10,
+                rose,
+                0.85,
+                0.20,
+                0.65,
+            );
+            push_fx_quad(
+                fx_add_verts,
+                fx_add_idxs,
+                Vec3::new(-0.04, gy, -0.45),
+                cam_right,
+                cam_up,
+                0.26,
+                0.26,
+                [rose.x, rose.y, rose.z, 0.48],
+                0.0,
+            );
+        }
+
+        // 3. Dynamic Indoor Goal Plant inside terracotta pot at (0.98, 0.41, -2.26)
+        let pot_top = Vec3::new(0.98, 0.41, -2.26);
+        let stage = self.plant_stage;
+        let trunk_col = hex_to_linear(0x855D3F);
+        let leaf_a = hex_to_linear(0x4CAF67);
+        let leaf_b = hex_to_linear(0x7EC472);
+        let bloom_col = hex_to_linear(0xFFB3C1);
+        let sway = (now_sec * 1.4).sin() * 0.03;
+        let h_stem = match stage {
+            0 => 0.18,
+            1 => 0.34,
+            2 => 0.52,
+            _ => 0.66,
+        };
+        mb.add_cylinder(
+            Mat4::from_translation(pot_top + Vec3::new(sway * 0.3, h_stem * 0.5, 0.0))
+                * Mat4::from_rotation_z(-sway),
+            0.022,
+            0.036,
+            h_stem,
+            8,
+            trunk_col,
+            0.0,
+            0.85,
+            0.0,
+        );
+        let crown_r = match stage {
+            0 => 0.10,
+            1 => 0.18,
+            2 => 0.25,
+            _ => 0.31,
+        };
+        mb.add_sphere(
+            Mat4::from_translation(pot_top + Vec3::new(sway, h_stem + crown_r * 0.45, 0.0)),
+            Vec3::new(crown_r, crown_r * 0.78, crown_r),
+            8,
+            10,
+            leaf_a,
+            0.04,
+            0.78,
+            0.05,
+        );
+        if stage >= 1 {
+            mb.add_sphere(
+                Mat4::from_translation(pot_top + Vec3::new(sway - 0.12, h_stem + 0.08, 0.08)),
+                Vec3::splat(crown_r * 0.62),
+                7,
+                9,
+                leaf_b,
+                0.04,
+                0.78,
+                0.05,
+            );
+            mb.add_sphere(
+                Mat4::from_translation(pot_top + Vec3::new(sway + 0.13, h_stem + 0.04, -0.06)),
+                Vec3::splat(crown_r * 0.58),
+                7,
+                9,
+                leaf_b,
+                0.04,
+                0.78,
+                0.05,
+            );
+        }
+        if stage >= 3 {
+            for (bx, by, bz) in [(0.14, 0.18, 0.12), (-0.15, 0.22, 0.06), (0.04, 0.29, -0.10)] {
+                mb.add_sphere(
+                    Mat4::from_translation(pot_top + Vec3::new(sway + bx, h_stem + by, bz)),
+                    Vec3::splat(0.055),
+                    6,
+                    8,
+                    bloom_col,
+                    0.22,
+                    0.55,
+                    0.20,
+                );
+            }
+        }
+
+        // 4. Warm interior lamp glow halos (floor lamp, wall sconce, desk lamp)
+        let halo_a = (mood.halo_opacity * 0.85).clamp(0.18, 0.62);
+        let warm = hex_to_linear(0xFFD584);
+        for (pos, sz) in [
+            (Vec3::new(-1.75, 1.56, -2.05), 0.72),
+            (Vec3::new(-2.72, 1.98, 1.88), 0.52),
+            (Vec3::new(1.78, 1.14, -1.60), 0.44),
+        ] {
+            push_fx_quad(
+                fx_add_verts,
+                fx_add_idxs,
+                pos,
+                cam_right,
+                cam_up,
+                sz,
+                sz,
+                [warm.x, warm.y, warm.z, halo_a],
+                0.0,
+            );
+        }
+
+        // 5. Gentle sunlit dust motes drifting across the seaside window
+        let mote_a = mood.mote_opacity.max(0.22) * 0.75;
+        for i in 0..14 {
+            let fx = -1.6 + ((i as f32 * 0.67) % 3.2);
+            let fz = -2.2 + ((i as f32 * 0.89) % 3.6);
+            let fy = 0.75 + ((i as f32 * 0.41) % 1.85) + (now_sec * 0.65 + i as f32).sin() * 0.14;
+            push_fx_quad(
+                fx_verts,
+                fx_idxs,
+                Vec3::new(fx, fy, fz),
+                cam_right,
+                cam_up,
+                0.065,
+                0.065,
+                [1.0, 0.96, 0.86, mote_a],
+                0.0,
+            );
+        }
+
+        // 6. Tap-to-move floor ripples
+        for r in &self.ripples {
+            let p = (r.age / r.max_age).clamp(0.0, 1.0);
+            let rad = 0.18 + p * 0.68;
+            push_fx_quad(
+                fx_verts,
+                fx_idxs,
+                r.pos,
+                Vec3::X,
+                Vec3::Z,
+                rad,
+                rad,
+                [r.color.x, r.color.y, r.color.z, (1.0 - p) * 0.9],
+                1.0,
+            );
+        }
     }
 
     /// Emits UV-mapped quads for the 4 Studio monitors, Cabin Calendar, and Arcade cartridge screen.

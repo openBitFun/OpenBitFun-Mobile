@@ -9,8 +9,9 @@ use std::f32::consts::{PI, TAU};
 use super::atmosphere::{css_hex_to_linear, hex_to_linear};
 use super::glb::CharacterLibrary;
 use super::nav::{
-    AWAITING_SLOTS, CELEBRATING_SLOTS, FAILED_SLOTS, MEETING_SLOTS, REST_SLOTS, WORK_SLOTS,
-    meeting_seat_lift, resolve_movement, sample_walk_y, steer_toward,
+    AWAITING_SLOTS, CELEBRATING_SLOTS, FAILED_SLOTS, MEETING_SLOTS, REST_SLOTS, SceneSpace,
+    WORK_SLOTS, meeting_seat_lift, resolve_movement, resolve_movement_in, sample_walk_y,
+    sample_walk_y_in, steer_toward, steer_toward_in,
 };
 
 pub const FUR_MAX_INSTANCES: usize = 16_000;
@@ -20,6 +21,38 @@ pub const COMPANION_STRANDS: u32 = 5_600;
 
 pub const PET_DURATION: f32 = 1.18;
 pub const CELEBRATE_DURATION: f32 = 2.1;
+pub const FEED_DURATION: f32 = 1.35;
+pub const PLAY_DURATION: f32 = 1.45;
+pub const WAVE_DURATION: f32 = 1.2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PetActionKind {
+    Pet,
+    Feed,
+    Play,
+    Wave,
+}
+
+impl PetActionKind {
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "feed" => Self::Feed,
+            "play" => Self::Play,
+            "wave" => Self::Wave,
+            _ => Self::Pet,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PetParticle {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub age: f32,
+    pub max_age: f32,
+    pub color: Vec3,
+    pub size: f32,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -1118,6 +1151,7 @@ pub struct AgentEntry {
 }
 
 pub struct BifangSim {
+    pub scene_space: SceneSpace,
     pub pos: Vec3,
     pub vel_x: f32,
     pub vel_z: f32,
@@ -1125,6 +1159,9 @@ pub struct BifangSim {
     pub move_target: Option<(f32, f32)>,
     pub hop_timer: f32,
     pub celebrate_timer: f32,
+    pub feed_timer: f32,
+    pub play_timer: f32,
+    pub wave_timer: f32,
     pub blink_timer: f32,
     pub drowsiness: f32,
     pub mood: BifangMood,
@@ -1137,6 +1174,7 @@ pub struct BifangSim {
     prev_vel_x: f32,
     prev_vel_z: f32,
     pub dust: Vec<(Vec3, Vec3, f32)>,
+    pub particles: Vec<PetParticle>,
     dust_timer: f32,
     stuck_timer: f32,
     pub agents: Vec<AgentEntry>,
@@ -1145,17 +1183,18 @@ pub struct BifangSim {
 
 impl Default for BifangSim {
     fn default() -> Self {
-        let x = -0.6_f32;
-        let z = 1.8_f32;
-        let y = sample_walk_y(x, z) + 0.56;
         Self {
-            pos: Vec3::new(x, y, z),
+            scene_space: SceneSpace::Cabin,
+            pos: Vec3::new(-0.78, 0.34, 0.58),
             vel_x: 0.0,
             vel_z: 0.0,
-            yaw: 0.2,
+            yaw: 0.45,
             move_target: None,
             hop_timer: 0.0,
             celebrate_timer: 0.0,
+            feed_timer: 0.0,
+            play_timer: 0.0,
+            wave_timer: 0.0,
             blink_timer: 2.6,
             drowsiness: 0.0,
             mood: BifangMood::Idle,
@@ -1163,11 +1202,12 @@ impl Default for BifangSim {
             avatar: CharacterSkin::BifangMain,
             series: CompanionSeries::Plush,
             smooth: false,
-            scale: 1.25,
+            scale: 0.96,
             antenna_tilt: Vec3::ZERO,
             prev_vel_x: 0.0,
             prev_vel_z: 0.0,
             dust: Vec::new(),
+            particles: Vec::new(),
             dust_timer: 0.0,
             stuck_timer: 0.0,
             agents: Vec::new(),
@@ -1177,9 +1217,108 @@ impl Default for BifangSim {
 }
 
 impl BifangSim {
-    pub fn trigger_pet(&mut self) {
-        self.hop_timer = PET_DURATION;
+    pub fn reset_for_space(&mut self, space: SceneSpace) {
+        self.scene_space = space;
+        self.move_target = None;
+        self.vel_x = 0.0;
+        self.vel_z = 0.0;
+        self.prev_vel_x = 0.0;
+        self.prev_vel_z = 0.0;
+        self.stuck_timer = 0.0;
+        self.dust.clear();
+        self.particles.clear();
+        match space {
+            SceneSpace::Cabin => {
+                self.pos = Vec3::new(-0.78, 0.34, 0.58);
+                self.yaw = 0.45;
+            }
+            SceneSpace::Island => {
+                let (x, z) = (-1.45_f32, 1.35_f32);
+                self.pos = Vec3::new(x, sample_walk_y(x, z) + 0.34, z);
+                self.yaw = 0.25;
+            }
+        }
+    }
+
+    pub fn spawn_burst(&mut self, count: usize, colors: &[Vec3], speed: f32, size: f32) {
+        for i in 0..count {
+            if self.particles.len() >= 40 {
+                self.particles.remove(0);
+            }
+            let a = (i as f32 / count.max(1) as f32) * TAU + (i as f32 * 0.37);
+            let vy = 0.85 + (i % 4) as f32 * 0.28;
+            let vr = (0.35 + (i % 3) as f32 * 0.22) * speed;
+            self.particles.push(PetParticle {
+                pos: self.pos + Vec3::new(a.cos() * 0.22, 0.32 + (i % 3) as f32 * 0.08, a.sin() * 0.22),
+                vel: Vec3::new(a.cos() * vr, vy, a.sin() * vr),
+                age: 0.0,
+                max_age: 0.92 + (i % 3) as f32 * 0.16,
+                color: colors[i % colors.len()],
+                size,
+            });
+        }
+    }
+
+    pub fn trigger_action(&mut self, kind: PetActionKind) {
         self.drowsiness = 0.0;
+        match kind {
+            PetActionKind::Pet => {
+                self.hop_timer = PET_DURATION;
+                self.spawn_burst(
+                    10,
+                    &[hex_to_linear(0xFB7185), hex_to_linear(0xFDA4AF), hex_to_linear(0xFFE4E6)],
+                    0.85,
+                    0.11,
+                );
+            }
+            PetActionKind::Feed => {
+                self.feed_timer = FEED_DURATION;
+                self.hop_timer = 0.72;
+                self.spawn_burst(
+                    9,
+                    &[hex_to_linear(0xFBBF24), hex_to_linear(0xFDE68A), hex_to_linear(0xFB923C)],
+                    0.78,
+                    0.10,
+                );
+            }
+            PetActionKind::Play => {
+                self.play_timer = PLAY_DURATION;
+                self.hop_timer = 0.95;
+                self.spawn_burst(
+                    12,
+                    &[
+                        hex_to_linear(0x38BDF8),
+                        hex_to_linear(0x34D399),
+                        hex_to_linear(0xFBBF24),
+                        hex_to_linear(0xC084FC),
+                    ],
+                    1.05,
+                    0.11,
+                );
+            }
+            PetActionKind::Wave => {
+                self.wave_timer = WAVE_DURATION;
+                self.hop_timer = 0.85;
+                self.spawn_burst(
+                    8,
+                    &[hex_to_linear(0xFDE047), hex_to_linear(0x7DD3FC)],
+                    0.82,
+                    0.10,
+                );
+                if self.scene_space == SceneSpace::Island {
+                    let bp = self.pos;
+                    for a in &mut self.agents {
+                        if (a.pos.x - bp.x).hypot(a.pos.z - bp.z) <= 3.6 {
+                            a.hop_timer = PET_DURATION;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn trigger_pet(&mut self) {
+        self.trigger_action(PetActionKind::Pet);
     }
 
     pub fn trigger_celebrate(&mut self) {
@@ -1188,7 +1327,7 @@ impl BifangSim {
     }
 
     pub fn walk_to(&mut self, x: f32, z: f32) {
-        let (tx, tz) = resolve_movement(x, z, 0.0, 0.0, 0.46);
+        let (tx, tz) = resolve_movement_in(self.scene_space, x, z, 0.0, 0.0, 0.44);
         self.move_target = Some((tx, tz));
         self.stuck_timer = 0.0;
     }
@@ -1304,6 +1443,62 @@ impl BifangSim {
         self.agents = next;
     }
 
+    /// Drives Bifang as a loyal sidekick (half-step companion outdoors) & cozy housekeeper (desk watcher / rug buddy indoors).
+    pub fn update_sidekick(
+        &mut self,
+        dt: f32,
+        now_sec: f32,
+        close: bool,
+        cam_pos: Vec3,
+        player_pos: Vec3,
+        player_yaw: f32,
+    ) {
+        let interacting = self.hop_timer > 0.0 || self.feed_timer > 0.0 || self.play_timer > 0.0 || self.wave_timer > 0.0;
+        match self.scene_space {
+            SceneSpace::Cabin => {
+                if interacting {
+                    let gx = player_pos.x - 0.82;
+                    let gz = player_pos.z - 0.12;
+                    let d = (gx - self.pos.x).hypot(gz - self.pos.z);
+                    if d > 0.55 {
+                        self.walk_to(gx, gz);
+                    }
+                } else if matches!(self.mood, BifangMood::Running | BifangMood::Awaiting) {
+                    let d = (1.32 - self.pos.x).hypot(-1.05 - self.pos.z);
+                    if d > 0.35 {
+                        self.walk_to(1.32, -1.05);
+                    }
+                } else {
+                    let home = (-0.82_f32, 0.52_f32);
+                    let d = (home.0 - self.pos.x).hypot(home.1 - self.pos.z);
+                    if d > 0.45 && self.move_target.is_none() {
+                        self.walk_to(home.0, home.1);
+                    }
+                }
+            }
+            SceneSpace::Island => {
+                let right = Vec3::new(player_yaw.cos(), 0.0, -player_yaw.sin());
+                let back = Vec3::new(-player_yaw.sin(), 0.0, -player_yaw.cos());
+                let desired = player_pos + back * 0.88 - right * 0.72;
+                let dist = (desired.x - self.pos.x).hypot(desired.z - self.pos.z);
+                if dist > 1.35 {
+                    self.walk_to(desired.x, desired.z);
+                } else if dist < 0.72 {
+                    self.move_target = None;
+                }
+            }
+        }
+        self.update(dt, now_sec, close, cam_pos);
+        // When idle in cabin or near player, gently face the player/camera
+        if self.vel_x.hypot(self.vel_z) < 0.06 && !close {
+            let look_x = if self.scene_space == SceneSpace::Cabin { cam_pos.x } else { player_pos.x };
+            let look_z = if self.scene_space == SceneSpace::Cabin { cam_pos.z } else { player_pos.z };
+            let to_p = (look_x - self.pos.x).atan2(look_z - self.pos.z);
+            let diff = to_p - self.yaw;
+            self.yaw += diff.sin().atan2(diff.cos()) * (dt * 4.5).min(1.0);
+        }
+    }
+
     pub fn update(&mut self, dt: f32, now_sec: f32, close: bool, cam_pos: Vec3) {
         if self.hop_timer > 0.0 {
             self.hop_timer = (self.hop_timer - dt).max(0.0);
@@ -1311,19 +1506,34 @@ impl BifangSim {
         if self.celebrate_timer > 0.0 {
             self.celebrate_timer = (self.celebrate_timer - dt).max(0.0);
         }
+        if self.feed_timer > 0.0 {
+            self.feed_timer = (self.feed_timer - dt).max(0.0);
+        }
+        if self.play_timer > 0.0 {
+            self.play_timer = (self.play_timer - dt).max(0.0);
+        }
+        if self.wave_timer > 0.0 {
+            self.wave_timer = (self.wave_timer - dt).max(0.0);
+        }
+        self.particles.retain_mut(|p| {
+            p.age += dt;
+            p.pos += p.vel * dt;
+            p.vel.y -= 0.65 * dt;
+            p.age < p.max_age
+        });
         self.blink_timer -= dt;
         if self.blink_timer < -0.15 {
             self.blink_timer = 2.4 + ((now_sec * 13.7).sin().abs()) * 2.6;
         }
 
-        let max_speed = 3.85_f32;
+        let max_speed = if self.scene_space == SceneSpace::Cabin { 2.85_f32 } else { 3.85_f32 };
         let (desired_vx, desired_vz) = if let Some((tx, tz)) = self.move_target {
-            let (dx, dz, dist) = steer_toward(self.pos.x, self.pos.z, tx, tz, 0.44);
-            if dist < 0.22 {
+            let (dx, dz, dist) = steer_toward_in(self.scene_space, self.pos.x, self.pos.z, tx, tz, 0.42);
+            if dist < 0.20 {
                 self.move_target = None;
                 (0.0, 0.0)
             } else {
-                let s = (dist * 2.6).clamp(1.2, max_speed);
+                let s = (dist * 2.6).clamp(1.0, max_speed);
                 (dx * s, dz * s)
             }
         } else {
@@ -1339,12 +1549,13 @@ impl BifangSim {
         if speed > 0.02 {
             let prev_x = self.pos.x;
             let prev_z = self.pos.z;
-            let (nx, nz) = resolve_movement(
+            let (nx, nz) = resolve_movement_in(
+                self.scene_space,
                 self.pos.x,
                 self.pos.z,
                 self.vel_x * dt,
                 self.vel_z * dt,
-                0.44,
+                0.42,
             );
             self.pos.x = nx;
             self.pos.z = nz;
@@ -1372,30 +1583,32 @@ impl BifangSim {
             self.yaw += diff.sin().atan2(diff.cos()) * (dt * 6.0).min(1.0);
         }
 
-        // Soft separation between Bifang and non-subagent NPC companions
-        let mut sep_x = 0.0f32;
-        let mut sep_z = 0.0f32;
-        let min_actor_d = 0.78f32;
-        for a in &self.agents {
-            if a.is_subagent {
-                continue;
+        // Soft separation between Bifang and non-subagent NPC companions (island only)
+        if self.scene_space == SceneSpace::Island {
+            let mut sep_x = 0.0f32;
+            let mut sep_z = 0.0f32;
+            let min_actor_d = 0.78f32;
+            for a in &self.agents {
+                if a.is_subagent {
+                    continue;
+                }
+                let ox = self.pos.x - a.pos.x;
+                let oz = self.pos.z - a.pos.z;
+                let d = ox.hypot(oz);
+                if d < min_actor_d && d > 1e-4 {
+                    let push = (min_actor_d - d) * 0.35;
+                    sep_x += (ox / d) * push;
+                    sep_z += (oz / d) * push;
+                }
             }
-            let ox = self.pos.x - a.pos.x;
-            let oz = self.pos.z - a.pos.z;
-            let d = ox.hypot(oz);
-            if d < min_actor_d && d > 1e-4 {
-                let push = (min_actor_d - d) * 0.35;
-                sep_x += (ox / d) * push;
-                sep_z += (oz / d) * push;
+            if sep_x.abs() > 1e-4 || sep_z.abs() > 1e-4 {
+                let (sx, sz) = resolve_movement(self.pos.x, self.pos.z, sep_x, sep_z, 0.44);
+                self.pos.x = sx;
+                self.pos.z = sz;
             }
-        }
-        if sep_x.abs() > 1e-4 || sep_z.abs() > 1e-4 {
-            let (sx, sz) = resolve_movement(self.pos.x, self.pos.z, sep_x, sep_z, 0.44);
-            self.pos.x = sx;
-            self.pos.z = sz;
         }
 
-        let ground_y = sample_walk_y(self.pos.x, self.pos.z);
+        let ground_y = sample_walk_y_in(self.scene_space, self.pos.x, self.pos.z);
         let gesture = sample_gesture(self.hop_timer, self.celebrate_timer);
         let walking = speed > 0.22;
         let walk_hop = if walking {
@@ -1513,15 +1726,28 @@ impl BifangSim {
         let expr = sample_expression(self.mood, gesture.joy, blink, now_sec, self.drowsiness);
         let walking = self.vel_x.hypot(self.vel_z) > 0.22;
 
+        let extra_spin = if self.play_timer > 0.0 {
+            let t = 1.0 - (self.play_timer / PLAY_DURATION).clamp(0.0, 1.0);
+            (t * PI).sin() * TAU
+        } else {
+            0.0
+        };
+        let extra_tilt = if self.wave_timer > 0.0 {
+            (now_sec * 16.0).sin() * 0.16 * (self.wave_timer / WAVE_DURATION).clamp(0.0, 1.0)
+        } else if self.feed_timer > 0.0 {
+            (now_sec * 18.0).sin() * 0.08 * (self.feed_timer / FEED_DURATION).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let body_xf = Mat4::from_translation(self.pos)
-            * Mat4::from_rotation_y(self.yaw)
+            * Mat4::from_rotation_y(self.yaw + extra_spin)
             * Mat4::from_rotation_x(if walking { 0.14 } else { 0.0 } + gesture.squash * 0.16)
             * Mat4::from_rotation_z(
                 if walking {
                     (now_sec * 10.5).sin() * 0.07
                 } else {
                     (now_sec * 1.7).sin() * 0.035
-                } + gesture.tilt,
+                } + gesture.tilt + extra_tilt,
             )
             * Mat4::from_scale(Vec3::new(
                 self.scale * (1.0 + gesture.squash * 0.11),
@@ -1535,7 +1761,7 @@ impl BifangSim {
             (now_sec * 1.45).cos() * 0.075 - (self.vel_z * 0.14).clamp(-0.5, 0.5),
         );
 
-        let gy = sample_walk_y(self.pos.x, self.pos.z);
+        let gy = sample_walk_y_in(self.scene_space, self.pos.x, self.pos.z);
         let (tint_top, tint_bottom) = if self.avatar == CharacterSkin::BifangMain {
             (self.color, self.color)
         } else {
@@ -1600,7 +1826,61 @@ impl BifangSim {
             );
         }
 
-        // Companions & Subagent fairies
+        // Pet action burst sparkles / hearts
+        for pt in &self.particles {
+            let t = (pt.age / pt.max_age).clamp(0.0, 1.0);
+            let alpha = (1.0 - t).powf(1.3) * 0.92;
+            let sz = pt.size * (0.85 + t * 0.65);
+            push_fx_quad(
+                fx_add_verts,
+                fx_add_idxs,
+                pt.pos,
+                cam_right,
+                cam_up,
+                sz,
+                sz,
+                [pt.color.x, pt.color.y, pt.color.z, alpha],
+                0.0,
+            );
+        }
+
+        // Floating golden treat when feeding & bouncing toy orb when playing
+        if self.feed_timer > 0.0 {
+            let t = 1.0 - (self.feed_timer / FEED_DURATION).clamp(0.0, 1.0);
+            let fwd = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
+            let snack_pos = self.pos + fwd * (0.68 * (1.0 - t) + 0.14) + Vec3::new(0.0, 0.55 * (1.0 - t) + (t * PI).sin() * 0.25, 0.0);
+            let s_scale = (1.0 - (t - 0.65).max(0.0) * 2.8).max(0.05);
+            mb.add_sphere(
+                Mat4::from_translation(snack_pos),
+                Vec3::new(0.095, 0.052, 0.095) * s_scale,
+                7,
+                10,
+                hex_to_linear(0xF59E0B),
+                0.18,
+                0.52,
+                0.15,
+            );
+        }
+        if self.play_timer > 0.0 {
+            let t = 1.0 - (self.play_timer / PLAY_DURATION).clamp(0.0, 1.0);
+            let ang = t * TAU * 2.0;
+            let toy_pos = self.pos + Vec3::new(ang.cos() * 0.58, 0.22 + (ang * 2.0).sin().abs() * 0.38, ang.sin() * 0.58);
+            mb.add_sphere(
+                Mat4::from_translation(toy_pos),
+                Vec3::splat(0.088),
+                8,
+                10,
+                hex_to_linear(0x38BDF8),
+                0.42,
+                0.28,
+                0.60,
+            );
+        }
+
+        // Companions & Subagent fairies (Public Island only)
+        if self.scene_space == SceneSpace::Cabin {
+            return draw_list;
+        }
         for a in &self.agents {
             let act_col = match a.activity.as_str() {
                 "working" => hex_to_linear(0x3B82F6),

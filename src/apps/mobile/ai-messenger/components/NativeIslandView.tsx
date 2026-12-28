@@ -1,7 +1,10 @@
 import { effect, gpuView, lifecycle, signal, View } from "nsh";
 import { Button } from "nsh/base";
-import type { WorldInteractTarget, WorldSnapshot } from "../domain/world.ts";
-import { Copy } from "../ui";
+import type { PlayerStylePayload } from "../domain/appearance.ts";
+import type { PeerPresence } from "../domain/worldPresence.ts";
+import { defaultPlayerCharacter, resolvePlayerStylePayload } from "../domain/appearance.ts";
+import type { WorldInteractTarget, WorldSpace, WorldSnapshot } from "../domain/world.ts";
+import { ControlIcon, Copy } from "../ui";
 
 export type NativeIslandAgentMarker = {
   id: string;
@@ -15,26 +18,51 @@ export type NativeIslandAgentMarker = {
 type SeqPoint = { x: number; y: number; seq: number };
 type SeqOrbit = { dx: number; dy: number; seq: number };
 type SeqPet = { seq: number; celebrate: boolean };
+type SeqPetAction = { seq: number; kind: "pet" | "feed" | "play" | "wave" };
 type SeqIntro = { seq: number; immediate: boolean };
 type SeqFocusAgent = { id: string; seq: number };
 
 const IslandSurface = gpuView<{
   snapshot: WorldSnapshot;
+  sceneSpace: WorldSpace;
   ratio: number;
   paused: boolean;
-  cameraMode: "follow" | "closeup" | "aerial";
+  cameraMode: "follow" | "closeup" | "aerial" | "creator" | "creator-face";
+  phoneRaised: boolean;
+  playerStyle: PlayerStylePayload;
   pet: SeqPet;
+  petAction: SeqPetAction;
+  doorplate: { number: string };
+  mailboxAlert: boolean;
+  guestbookAlert: boolean;
   intro: SeqIntro;
   orbit: SeqOrbit;
   tap: SeqPoint;
   focusAgent: SeqFocusAgent;
 }, {
   ready: { width: number; height: number };
-  interact: { target: WorldInteractTarget | "agent" | "background"; agentId?: string };
+  interact: { target: WorldInteractTarget | "player" | "agent" | "background"; agentId?: string };
   bubbleAnchor: { x: number; y: number };
   agentMarkers: { agents: NativeIslandAgentMarker[] };
 }>("bifang.island", {
-  props: ["snapshot", "ratio", "paused", "cameraMode", "pet", "intro", "orbit", "tap", "focusAgent"],
+  props: [
+    "snapshot",
+    "sceneSpace",
+    "ratio",
+    "paused",
+    "cameraMode",
+    "phoneRaised",
+    "playerStyle",
+    "pet",
+    "petAction",
+    "doorplate",
+    "mailboxAlert",
+    "guestbookAlert",
+    "intro",
+    "orbit",
+    "tap",
+    "focusAgent",
+  ],
   events: ["ready", "interact", "bubbleAnchor", "agentMarkers"],
 });
 
@@ -47,18 +75,27 @@ function dotClass(activity: string): string {
 
 export function NativeIslandView(p: {
   snapshot: WorldSnapshot;
+  sceneSpace: WorldSpace;
   ratio: number;
   paused?: boolean;
-  cameraMode: "follow" | "closeup" | "aerial";
+  cameraMode: "follow" | "closeup" | "aerial" | "creator" | "creator-face";
+  phoneRaised?: boolean;
+  playerStyle?: PlayerStylePayload;
   petSeq: SeqPet;
+  petActionSeq: SeqPetAction;
+  doorplateNumber: string;
+  mailboxAlert: boolean;
+  guestbookAlert: boolean;
   introSeq: SeqIntro;
   focusAgentSeq?: SeqFocusAgent;
   selectedAgentId?: string | null;
   agentQuotes?: Record<string, string>;
+  peerPresences?: Record<string, PeerPresence>;
   speech: string;
   showOverlays: boolean;
   onReady: () => void;
   onPet: () => void;
+  onPlayerInteract?: () => void;
   onAgentInteract: (agentId: string) => void;
   onInteract: (target: Exclude<WorldInteractTarget, "bifang"> | "background") => void;
 }) {
@@ -87,10 +124,17 @@ export function NativeIslandView(p: {
     <IslandSurface
       style={{ flex: 1 }}
       snapshot={p.snapshot}
+      sceneSpace={p.sceneSpace}
       ratio={p.ratio}
       paused={lifecycle() !== "active" || !!p.paused}
       cameraMode={p.cameraMode}
+      phoneRaised={!!p.phoneRaised}
+      playerStyle={p.playerStyle ?? resolvePlayerStylePayload(defaultPlayerCharacter)}
       pet={p.petSeq}
+      petAction={p.petActionSeq}
+      doorplate={{ number: p.doorplateNumber }}
+      mailboxAlert={p.mailboxAlert}
+      guestbookAlert={p.guestbookAlert}
       intro={p.introSeq}
       orbit={orbit()}
       tap={tap()}
@@ -100,6 +144,7 @@ export function NativeIslandView(p: {
       onAgentMarkers={e => agents.set(e.agents)}
       onInteract={e => {
         if (e.target === "bifang") p.onPet();
+        else if (e.target === "player") p.onPlayerInteract?.();
         else if (e.target === "agent") {
           if (e.agentId) p.onAgentInteract(e.agentId);
         } else {
@@ -171,6 +216,10 @@ export function NativeIslandView(p: {
           .map(m => {
             const selected = p.selectedAgentId === m.id;
             const quote = p.agentQuotes?.[m.id];
+            const peerId = m.id.startsWith("community:") && m.id !== "community:staff" && !m.id.startsWith("community:job:")
+              ? m.id.slice("community:".length)
+              : null;
+            const peerPhoneRaised = !!(peerId && p.peerPresences?.[peerId]?.phoneRaised);
             return <View
               style={{
                 position: "absolute",
@@ -196,6 +245,7 @@ export function NativeIslandView(p: {
                 style={{ maxWidth: 136 }}>
                 <View class={`h-1.5 w-1.5 rounded-full ${dotClass(m.activity)}`}/>
                 <Copy size={10} bold lines={1}>{m.name}</Copy>
+                {peerPhoneRaised ? <ControlIcon name="phone" size={10} tone="link"/> : null}
               </Button>
             </View>;
           })}

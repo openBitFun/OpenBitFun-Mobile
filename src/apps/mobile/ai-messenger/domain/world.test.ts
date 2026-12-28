@@ -4,6 +4,8 @@ import { cabinRadio, cartridgeFor } from "./cabinStations.ts";
 import { defaultWardrobe } from "./appearance.ts";
 import { createCleanState } from "./model.ts";
 import {
+  addGuestbookEntry,
+  addMailboxNote,
   addWorldGoal,
   addWorldNote,
   advanceWorldGoal,
@@ -11,13 +13,18 @@ import {
   computePlantStage,
   createDefaultWorldState,
   deleteWorldNote,
+  deriveHouseNumber,
   greetingForTime,
   localDateKey,
+  markGuestbookRead,
+  markMailboxRead,
   projectWorldSnapshot,
   recordWorldPet,
   recordWorldVisit,
+  replyGuestbookEntry,
   resolveTimeOfDay,
   setActiveRoom,
+  setHouseMotto,
   setRoomTheme,
   setScenePreset,
   setTimeOverride,
@@ -362,4 +369,49 @@ test("projectWorldSnapshot defaults bifang.form to mascot and respects chibi ove
     now,
   });
   assert.equal(chibiSnap.bifang.form, "chibi");
+});
+
+test("cabin houseplate, guestbook, and mailbox helpers manage state cleanly", async () => {
+  const num = deriveHouseNumber("user-wgq");
+  assert.match(num, /^NO\.\d{3}$/);
+  assert.equal(deriveHouseNumber("user-wgq"), num);
+  assert.equal(deriveHouseNumber(""), "NO.007");
+
+  let world = createDefaultWorldState(1000);
+  world = setHouseMotto(world, "海边喝茶，欢迎敲门");
+  assert.equal(world.houseMotto, "海边喝茶，欢迎敲门");
+
+  world = addGuestbookEntry(world, "小鲸", "tea", "小屋超舒服！", 2000);
+  assert.equal(world.guestbook?.[0].authorName, "小鲸");
+  assert.equal(world.guestbook?.[0].stamp, "tea");
+  assert.equal(world.guestbook?.[0].read, false);
+
+  world = replyGuestbookEntry(world, world.guestbook![0].id, "下次再来喝茶～", 3000);
+  assert.equal(world.guestbook?.[0].reply, "下次再来喝茶～");
+  assert.equal(world.guestbook?.[0].read, true);
+
+  world = addMailboxNote(world, "伙伴助理", "帮主人带了一张提醒纸条", "relay", 4000);
+  assert.equal(world.mailboxNotes?.length, 1);
+  assert.equal(world.mailboxNotes?.[0].read, false);
+
+  world = markGuestbookRead(world);
+  world = markMailboxRead(world);
+  assert.equal(world.guestbook?.every(e => e.read), true);
+  assert.equal(world.mailboxNotes?.every(m => m.read), true);
+
+  // Legacy archive without guestbook / mailboxNotes / houseMotto still loads cleanly
+  const mem = new Map<string, string>();
+  const archive = worldArchive({
+    getItem: async k => mem.get(k) ?? null,
+    setItem: async (k, v) => { mem.set(k, v); },
+  }, () => {});
+  const legacy: Record<string, unknown> = { ...createDefaultWorldState(500) };
+  delete legacy.guestbook;
+  delete legacy.mailboxNotes;
+  delete legacy.houseMotto;
+  mem.set("bifang.world.state.v1", JSON.stringify(legacy));
+  const restored = await archive.load();
+  assert.ok((restored?.guestbook?.length ?? 0) >= 1);
+  assert.deepEqual(restored?.mailboxNotes, []);
+  assert.ok(typeof restored?.houseMotto === "string" && restored.houseMotto.length > 0);
 });

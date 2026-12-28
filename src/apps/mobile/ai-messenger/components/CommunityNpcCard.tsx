@@ -1,9 +1,9 @@
-import { Image, platform, safeArea, View } from "nsh";
-import { Button } from "nsh/base";
+import { Image, platform, safeArea, signal, View } from "nsh";
+import { Button, Input } from "nsh/base";
 import { avatarIdForCharacter, COMPANION_AVATARS, type CompanionAvatarId } from "../domain/appearance.ts";
 import { dmSpaceForUser, roleLabel, skinForUser, type CommunitySnapshot } from "../domain/communityWorld.ts";
-import type { RoomId } from "../domain/world.ts";
-import { communityAvatarMap, companionSkinFor, hapticSelection, setCompanionSkin } from "../store";
+import { deriveHouseNumber, type RoomId, type VisitingCabinHost } from "../domain/world.ts";
+import { communityAvatarMap, companionSkinFor, hapticSelection, sendWorldRelay, setCompanionSkin } from "../store";
 import { ControlIcon, Copy } from "../ui";
 import type { CommunityTabKey } from "./CommunitySheet";
 
@@ -15,6 +15,7 @@ export function CommunityNpcCard(p: {
   onClose: () => void;
   onGreet: (agentId: string, speech: string) => void;
   onGoToRoom: (room: RoomId, agentId: string) => void;
+  onVisitCabin?: (host: VisitingCabinHost) => void;
   onOpenChat?: (space: string) => void;
   onOpenCommunity: (tab: CommunityTabKey) => void;
 }) {
@@ -147,6 +148,23 @@ export function CommunityNpcCard(p: {
   );
   const override = companionSkinFor(id);
   const curAvatar: CompanionAvatarId = override?.avatar ?? avatarIdForCharacter(skinForUser(user));
+  const relayOpen = signal(false);
+  const relayDraft = signal("");
+  const relayNeedsApproval = signal(false);
+  const relaySending = signal(false);
+
+  async function submitRelay() {
+    const text = relayDraft().trim();
+    if (!text || relaySending()) return;
+    relaySending.set(true);
+    const ok = await sendWorldRelay(user!.id, text, relayNeedsApproval());
+    relaySending.set(false);
+    if (ok) {
+      relayDraft.set("");
+      relayOpen.set(false);
+      p.onGreet(id!, `已托 ${user!.name} 的助理${relayNeedsApproval() ? "请示" : "转告"}啦～`);
+    }
+  }
 
   return <View testID="community-npc-card" class={cardClass} style={cardStyle}>
     <View class="flex-row items-center justify-between gap-2">
@@ -212,10 +230,12 @@ export function CommunityNpcCard(p: {
       <Button
         onPress={() => {
           hapticSelection();
-          p.onGreet(id, `向 ${user.name} 挥了挥手～`);
+          relayOpen.set(!relayOpen());
         }}
-        class="flex-1 min-h-9 rounded-full bg-secondary items-center justify-center active:opacity-75">
-        <Copy size={12} bold>打个招呼</Copy>
+        class={`flex-1 min-h-9 rounded-full items-center justify-center active:opacity-75 ${
+          relayOpen() ? "bg-accent border border-primary/50" : "bg-secondary"
+        }`}>
+        <Copy size={12} bold>{relayOpen() ? "收起传话" : "托助理传话"}</Copy>
       </Button>
       {p.onOpenChat ? (
         <Button
@@ -228,7 +248,24 @@ export function CommunityNpcCard(p: {
           <Copy size={12} bold class="text-primary-foreground">发私信</Copy>
         </Button>
       ) : null}
-      {peerRoom !== p.activeRoom ? (
+      {p.onVisitCabin ? (
+        <Button
+          testID="community-visit-cabin"
+          onPress={() => {
+            hapticSelection();
+            p.onClose();
+            p.onVisitCabin?.({
+              userId: user.id,
+              name: user.name,
+              houseNumber: deriveHouseNumber(user.id),
+              online: user.online,
+              avatar: curAvatar,
+            });
+          }}
+          class="min-h-9 px-3 rounded-full border border-border/70 bg-card items-center justify-center active:opacity-75">
+          <Copy size={12} bold>去 TA 小屋</Copy>
+        </Button>
+      ) : peerRoom !== p.activeRoom ? (
         <Button
           onPress={() => {
             hapticSelection();
@@ -249,5 +286,33 @@ export function CommunityNpcCard(p: {
         </Button>
       )}
     </View>
+
+    {relayOpen() ? (
+      <View class="rounded-2xl border border-border/70 bg-secondary/50 p-2.5 gap-2">
+        <Input
+          value={relayDraft()}
+          placeholder={`托 ${user.name} 的助理带一句话…`}
+          onChange={({ value }) => relayDraft.set(value)}
+          class="min-h-9 px-2.5 rounded-xl bg-card border border-border/60 text-foreground text-sm"
+        />
+        <View class="flex-row items-center justify-between gap-2">
+          <Button
+            onPress={() => { hapticSelection(); relayNeedsApproval.set(!relayNeedsApproval()); }}
+            class={`rounded-full px-2.5 py-1 border active:opacity-75 ${
+              relayNeedsApproval() ? "border-obf-warning-ink/50 bg-obf-warning" : "border-border/60 bg-card"
+            }`}>
+            <Copy size={10} bold={relayNeedsApproval()} muted={!relayNeedsApproval()}>
+              {relayNeedsApproval() ? "需要对方确认 ✓" : "需要对方确认"}
+            </Copy>
+          </Button>
+          <Button
+            disabled={!relayDraft().trim() || relaySending()}
+            onPress={() => void submitRelay()}
+            class="min-h-8 rounded-full bg-primary px-3.5 items-center justify-center disabled:opacity-40">
+            <Copy size={11} bold class="text-primary-foreground">{relaySending() ? "发送中…" : "发送"}</Copy>
+          </Button>
+        </View>
+      </View>
+    ) : null}
   </View>;
 }
