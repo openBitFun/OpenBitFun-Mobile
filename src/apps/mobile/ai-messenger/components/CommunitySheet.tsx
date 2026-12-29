@@ -49,10 +49,12 @@ import {
   communityImIndex,
   communityLocalPersonas,
   communityMessagesBySpace,
+  communityRestore,
   communityRevokeOffsetMs,
   communitySending,
   communitySnapshot,
   communityStatus,
+  communitySyncing,
   communityThreadBroadcastByRoot,
   communityUploadingFile,
   communityVotingIssueId,
@@ -63,6 +65,7 @@ import {
   pollCommunitySignIn,
   refreshCommunityChat,
   refreshCommunitySnapshot,
+  restoreCommunity,
   revokeCommunityChatMessage,
   sendCommunityChat,
   sendCommunityChatImage,
@@ -403,19 +406,34 @@ export function CommunitySheet(p: {
     }, 1500);
   }
 
-  // OAuth polling while login sheet is open
+  // A previous official session expired. Only reconnect when the user
+  // visits the community, with the normal, cancellable GitHub browser.
   effect(() => {
-    if (!p.open || !communityStatus().pendingAuth) return;
-    const timer = setInterval(async () => {
-      const res = await pollCommunitySignIn();
-      if (res.status === "authenticated") {
-        closeInAppAuthSession();
-        hapticSuccess();
-        p.onConnected?.("已接入 OpenBitFun 社区，伙伴们正在登岛～");
-      } else if (res.status === "denied" || res.status === "expired") {
-        closeInAppAuthSession();
+    if (!p.open || lifecycle() !== "active" || platform.os === "web" || inAppAuthSession()) return;
+    if (communityRestore() !== "ready" || !communityStatus().reconnect || communityBusy()) return;
+    queueMicrotask(() => {
+      if (p.open && lifecycle() === "active" && communityStatus().reconnect && !inAppAuthSession()) {
+        void handleStartSignIn(true);
       }
-    }, Math.max(2, pollIntervalSec()) * 1000);
+    });
+  });
+
+  async function checkAuthorization() {
+    const res = await pollCommunitySignIn();
+    if (res.status === "authenticated") {
+      closeInAppAuthSession();
+      hapticSuccess();
+      p.onConnected?.("已接入 OpenBitFun 社区，伙伴们正在登岛～");
+    } else if (res.status === "denied" || res.status === "expired") {
+      closeInAppAuthSession();
+    }
+  }
+
+  effect(() => {
+    if (!p.open || lifecycle() !== "active" || !communityStatus().pendingAuth) return;
+    // Also check immediately when returning from the external browser.
+    queueMicrotask(() => { void checkAuthorization(); });
+    const timer = setInterval(() => void checkAuthorization(), Math.max(2, pollIntervalSec()) * 1000);
     return () => clearInterval(timer);
   });
 
@@ -429,11 +447,15 @@ export function CommunitySheet(p: {
     return () => clearInterval(timer);
   });
 
-  async function handleStartSignIn() {
-    hapticSelection();
-    const res = await startCommunitySignIn(urlDraft());
+  async function handleStartSignIn(reconnect = false) {
+    if (!reconnect) hapticSelection();
+    const res = await startCommunitySignIn(reconnect ? DEFAULT_COMMUNITY_URL : urlDraft());
     if (!res) return;
     if (res.mode === "github") {
+      if (!p.open || (reconnect && (lifecycle() !== "active" || inAppAuthSession()))) {
+        await cancelCommunitySignIn();
+        return;
+      }
       pollIntervalSec.set(res.intervalSeconds);
       if (platform.os === "web") {
         void openUrl(res.url);
@@ -443,7 +465,7 @@ export function CommunitySheet(p: {
         url: res.url,
         onCallback: () => {
           closeInAppAuthSession();
-          void pollCommunitySignIn();
+          void checkAuthorization();
         },
         onDismiss: () => {
           closeInAppAuthSession();
@@ -480,6 +502,7 @@ export function CommunitySheet(p: {
 
   const headerSubtitle = () => {
     const s = communitySnapshot();
+    if (communityRestore() !== "ready" || (communityStatus().connected && !s)) return "正在恢复社区连接";
     if (!isConnected() || !s) return "连接社区后，在线伙伴、议题与路线图将同步到小岛";
     const role = roleLabel(s.admin ? "admin" : s.developer ? "developer" : "member");
     return `${s.currentUserName}（${role}）· ${communityBusy() ? "同步中…" : formatSyncAge(s.fetchedAt)}`;
@@ -608,6 +631,29 @@ export function CommunitySheet(p: {
         void openUrl(url);
       }}
     />;
+  }
+
+  function savedPreview() {
+    const { preview, previewAt } = communityStatus();
+    if (!preview || !previewAt) return null;
+    return <View testID="community-saved-preview" class="w-full rounded-2xl border border-border bg-card px-4 py-3 gap-2">
+      <View class="flex-row items-center justify-between gap-2">
+        <View class="flex-1"><Copy size={14} bold lines={1}>{preview.name}</Copy></View>
+        <Copy size={11} muted>{`上次同步 · ${formatSyncAge(previewAt)}`}</Copy>
+      </View>
+      {preview.members.length ? <View class="gap-1">
+        <Copy size={11} muted>社区成员</Copy>
+        <Copy size={13} lines={2}>{preview.members.join("  ·  ")}</Copy>
+      </View> : null}
+      {preview.milestones.length ? <View class="gap-1">
+        <Copy size={11} muted>里程碑</Copy>
+        <Copy size={13} lines={2}>{preview.milestones.join("  ·  ")}</Copy>
+      </View> : null}
+      {preview.issues.length ? <View class="gap-1">
+        <Copy size={11} muted>议题</Copy>
+        {preview.issues.map(title => <Copy size={13} lines={1}>{title}</Copy>)}
+      </View> : null}
+    </View>;
   }
 
   const innerContent = () => (p.open || p.embedded) ? <View testID="community-sheet" class={p.embedded ? "flex-1 pb-[env(safe-area-inset-bottom)]" : "pt-3 pb-[env(safe-area-inset-bottom)]"} style={{ position: "relative" }}>
@@ -1389,6 +1435,27 @@ export function CommunitySheet(p: {
             </Scroll>
           )}
         </View>
+      ) : communityRestore() !== "ready" || communityStatus().connected ? (
+        <Scroll testID="community-restoring" style={{ maxHeight: maxHeight() - 88 }} contentClass="px-5 py-5 pb-8 gap-3 items-center">
+          {savedPreview()}
+          <Copy size={14} bold>
+            {communityRestore() === "unavailable" ? "暂时无法读取登录状态"
+              : communityError() ? "正在等待网络恢复" : "正在同步社区…"}
+          </Copy>
+          {communityRestore() === "unavailable" || communityError() ? (
+            <Button testID="community-retry" disabled={communitySyncing()}
+              onPress={() => void (communityRestore() === "unavailable" ? restoreCommunity() : refreshCommunitySnapshot())}
+              class="min-h-10 rounded-full bg-secondary px-5 items-center justify-center active:opacity-70">
+              <Copy size={13} bold>{communitySyncing() ? "同步中…" : "重试"}</Copy>
+            </Button>
+          ) : null}
+          {communityStatus().connected && communityError() ? (
+            <Button disabled={communityBusy()} onPress={() => void handleSignOut()}
+              class="min-h-10 justify-center active:opacity-70">
+              <Copy size={12} muted>退出社区连接</Copy>
+            </Button>
+          ) : null}
+        </Scroll>
       ) : (
         <Scroll style={{ maxHeight: maxHeight() - 88 }} contentClass="px-5 py-4 pb-8 gap-4">
           {communityError() ? (
@@ -1452,7 +1519,7 @@ export function CommunitySheet(p: {
             ) : (
               <Button
                 testID="community-github-login"
-                disabled={communityBusy()}
+                disabled={communityBusy() || communityStatus().pendingAuth}
                 onPress={() => void handleStartSignIn()}
                 class="min-h-12 rounded-2xl bg-primary items-center justify-center active:opacity-80 disabled:opacity-50">
                 <Copy size={15} bold class="text-primary-foreground">

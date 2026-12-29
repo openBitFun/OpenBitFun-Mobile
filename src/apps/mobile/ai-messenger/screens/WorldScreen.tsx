@@ -74,6 +74,8 @@ import {
   playerCharacter,
   refreshCommunityChat,
   refreshCommunitySnapshot,
+  restoreCommunity,
+  communityRestore,
   setPlayerCharacter,
   setWorldDialogueMode,
   setWorldSpace,
@@ -308,7 +310,12 @@ export function WorldScreen() {
 
   let lastCommunityFgRefresh = 0;
   effect(() => {
-    if (lifecycle() !== "active" || !communityStatus().connected) return;
+    if (lifecycle() !== "active") return;
+    if (communityRestore() === "unavailable") {
+      const retry = setTimeout(() => { void restoreCommunity(); }, 5000);
+      return () => clearTimeout(retry);
+    }
+    if (!communityStatus().connected) return;
     if (Date.now() - lastCommunityFgRefresh > 4000) {
       lastCommunityFgRefresh = Date.now();
       queueMicrotask(() => { void refreshCommunitySnapshot({ silent: true }); });

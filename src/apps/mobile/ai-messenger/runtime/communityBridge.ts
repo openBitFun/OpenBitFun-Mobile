@@ -42,12 +42,8 @@ export const defaultCommunityStatus: CommunityStatus = {
 };
 
 export async function loadCommunityStatus(): Promise<CommunityStatus> {
-  try {
-    const raw = await Community.status();
-    return JSON.parse(raw) as CommunityStatus;
-  } catch {
-    return defaultCommunityStatus;
-  }
+  const raw = await Community.status();
+  return JSON.parse(raw) as CommunityStatus;
 }
 
 export async function startCommunityLogin(baseUrl?: string): Promise<CommunityLoginStartResult> {

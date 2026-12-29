@@ -1462,7 +1462,7 @@ impl Community {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let client = bridge::community()?;
-            bridge::run_on_tokio(async move { Ok(client.status_json()) }).await
+            bridge::run_on_tokio(async move { client.status_json() }).await
         }
     }
 

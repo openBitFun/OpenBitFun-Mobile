@@ -1,7 +1,8 @@
 //! Native client for OpenBitFun-Community (`https://community.openbitfun.com` or local dev).
 //!
 //! Session cookies are kept strictly inside `SecretStore` (0600 sandboxed file on mobile)
-//! and never exposed back to JS. Only explicit user actions initiate login or logout.
+//! and never exposed back to JS. Reconnecting uses the same visible GitHub
+//! authorization flow as login when the user opens the official community.
 
 use crate::runtime::ensure_rustls_provider;
 use crate::secret_store::SecretStore;
@@ -18,7 +19,14 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
 pub const DEFAULT_COMMUNITY_URL: &str = "https://community.openbitfun.com";
 const SECRET_KEY_SESSION: &str = "community.session.v1";
+const PREVIEW_KEY: &str = "community.preview.v1";
+// A flag only. Remember an expired official login across restarts until
+// the next login attempt or an explicit sign-out.
+const RECONNECT_KEY: &str = "community.reconnect.v1";
 
+// An avatar, upload or chat gateway may reject just this one request.
+// Only a rejection from /api/state can invalidate a saved login.
+const REQUEST_UNAUTHORIZED: &str = "社区暂时无法验证此请求，请稍后重试";
 const FLOW_COOKIES: &[&str] = &["__Host-obf_preview_login", "obf_login"];
 const SESSION_COOKIES: &[&str] = &["__Host-obf_preview", "obf_session", "obf_local_session"];
 
@@ -84,17 +92,68 @@ struct SavedSession {
     cookie_value: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, PartialEq)]
 struct PendingAuthFlow {
     base_url: String,
     cookie_name: String,
     cookie_value: String,
-    url: String,
-    interval_seconds: u32,
 }
 
-#[derive(Debug, Default)]
+// A read-only preview, never a source of permissions, online presence or
+// actions. Only these display fields are allowed to reach disk.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommunityPreview {
+    name: String,
+    members: Vec<String>,
+    milestones: Vec<String>,
+    issues: Vec<String>,
+}
+
+impl CommunityPreview {
+    fn from_snapshot(snap: &Value) -> Self {
+        let titles = |items: &str, field: &str, limit| {
+            snap[items].as_array().into_iter().flatten()
+                .filter(|row| row["removed"] != true && row["proposal"].is_null())
+                .filter_map(|row| row[field].as_str())
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .take(limit)
+                .map(|text| text.chars().take(72).collect::<String>())
+                .collect()
+        };
+        Self {
+            name: snap["currentUserName"].as_str().unwrap_or("成员").chars().take(48).collect(),
+            members: titles("users", "name", 12),
+            milestones: titles("milestones", "title", 3),
+            issues: titles("issues", "title", 5),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedPreview {
+    // Tied to one origin and login. Never cross the native bridge with this tag.
+    session_tag: String,
+    saved_at: i64,
+    preview: CommunityPreview,
+}
+
+impl CachedPreview {
+    fn tag(base_url: &str, cookie: &str) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(format!("{base_url}\n{cookie}")))
+    }
+
+    fn valid_for(&self, base_url: &str, cookie: &str, now: i64) -> bool {
+        (0..12 * 60 * 60 * 1000).contains(&(now.saturating_sub(self.saved_at)))
+            && self.session_tag == Self::tag(base_url, cookie)
+    }
+}
+
+#[derive(Default)]
 struct InnerState {
+    preview: Option<CachedPreview>,
     loaded: bool,
     base_url: String,
     session_cookie: Option<(String, String)>,
@@ -145,6 +204,13 @@ fn is_retryable_transport_err(e: &reqwest::Error) -> bool {
     e.is_connect() || e.is_request() || e.is_body()
 }
 
+impl InnerState {
+    fn matches_session(&self, base_url: &str, cookie: &str) -> bool {
+        self.base_url == base_url && self.session_cookie.as_ref()
+            .is_some_and(|(name, value)| cookie == format!("{name}={value}"))
+    }
+}
+
 impl CommunityClient {
     pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
         ensure_rustls_provider();
@@ -160,6 +226,7 @@ impl CommunityClient {
             secrets,
             http,
             state: Mutex::new(InnerState {
+                preview: None,
                 loaded: false,
                 base_url: DEFAULT_COMMUNITY_URL.to_string(),
                 session_cookie: None,
@@ -172,26 +239,49 @@ impl CommunityClient {
         }
     }
 
-    fn ensure_loaded(&self) {
+    fn ensure_loaded(&self) -> Result<(), String> {
         let mut st = self.state.lock().unwrap();
         if st.loaded {
-            return;
+            return Ok(());
         }
+        // The protected container can be unavailable during a device lock.
+        // Leave the next status check free to retry a failed read.
+        let saved = self.secrets.get(SECRET_KEY_SESSION)
+            .map_err(|_| "暂时无法读取社区登录状态".to_string())?;
         st.loaded = true;
-        if let Ok(Some(raw)) = self.secrets.get(SECRET_KEY_SESSION) {
+        if let Some(raw) = saved {
             if let Ok(saved) = serde_json::from_str::<SavedSession>(&raw) {
                 if normalize_base_url(&saved.base_url).is_ok()
                     && !saved.cookie_name.is_empty()
                     && !saved.cookie_value.is_empty()
                 {
                     st.base_url = saved.base_url;
+                    let cookie = format!("{}={}", saved.cookie_name, saved.cookie_value);
+                    if let Ok(Some(raw)) = self.secrets.get(PREVIEW_KEY) {
+                        st.preview = serde_json::from_str::<CachedPreview>(&raw).ok()
+                            .filter(|entry| entry.valid_for(&st.base_url, &cookie, now_ms()));
+                        if st.preview.is_none() {
+                            let _ = self.secrets.delete(PREVIEW_KEY);
+                        }
+                    }
                     st.session_cookie = Some((saved.cookie_name, saved.cookie_value));
                 }
             }
         }
+        Ok(())
     }
 
-    fn persist_session(&self, base_url: &str, name: &str, value: &str) -> Result<(), String> {
+    fn persist_session(
+        &self,
+        base_url: &str,
+        name: &str,
+        value: &str,
+        flow: Option<&PendingAuthFlow>,
+    ) -> Result<(), String> {
+        let mut st = self.state.lock().unwrap();
+        if flow.is_some() && st.pending_flow.as_ref() != flow {
+            return Err("本次授权已取消".to_string());
+        }
         let saved = SavedSession {
             base_url: base_url.to_string(),
             cookie_name: name.to_string(),
@@ -201,28 +291,48 @@ impl CommunityClient {
         self.secrets
             .set(SECRET_KEY_SESSION, &raw)
             .map_err(|e| format!("保存社区登录态失败：{e}"))?;
-        let mut st = self.state.lock().unwrap();
+        let _ = self.secrets.delete(RECONNECT_KEY);
+        let _ = self.secrets.delete(PREVIEW_KEY);
+        st.preview = None;
         st.loaded = true;
         st.base_url = base_url.to_string();
+        st.last_user = None;
+        st.avatar_cache.clear();
+        st.file_preview_cache.clear();
         st.session_cookie = Some((name.to_string(), value.to_string()));
         st.pending_flow = None;
         st.im_identity = None;
         Ok(())
     }
 
-    fn clear_session(&self) {
-        let _ = self.secrets.delete(SECRET_KEY_SESSION);
+    // Only /api/state is authoritative for the community session. A delayed
+    // response must never discard a newer login or its pending OAuth flow.
+    fn clear_session(&self, expected: Option<(&str, &str)>) -> bool {
         let mut st = self.state.lock().unwrap();
+        if let Some((base_url, cookie)) = expected {
+            if !st.matches_session(base_url, cookie) {
+                return false;
+            }
+            if base_url == DEFAULT_COMMUNITY_URL && st.pending_flow.is_none() {
+                let _ = self.secrets.set(RECONNECT_KEY, "1");
+            }
+        } else {
+            let _ = self.secrets.delete(RECONNECT_KEY);
+            st.pending_flow = None;
+        }
+        let _ = self.secrets.delete(SECRET_KEY_SESSION);
+        let _ = self.secrets.delete(PREVIEW_KEY);
+        st.preview = None;
         st.session_cookie = None;
         st.last_user = None;
-        st.pending_flow = None;
         st.im_identity = None;
         st.avatar_cache.clear();
         st.file_preview_cache.clear();
+        true
     }
 
     fn load_creds(&self) -> Result<(String, String), String> {
-        self.ensure_loaded();
+        self.ensure_loaded()?;
         let st = self.state.lock().unwrap();
         let Some((n, v)) = &st.session_cookie else {
             return Err("unauthorized: 请先登录 OpenBitFun 社区".to_string());
@@ -230,27 +340,32 @@ impl CommunityClient {
         Ok((st.base_url.clone(), format!("{n}={v}")))
     }
 
-    pub fn status_json(&self) -> String {
-        self.ensure_loaded();
+    pub fn status_json(&self) -> Result<String, String> {
+        self.ensure_loaded()?;
         let st = self.state.lock().unwrap();
         let (uid, uname, dev) = match &st.last_user {
             Some((id, name, d)) => (Value::String(id.clone()), Value::String(name.clone()), *d),
             None => (Value::Null, Value::Null, false),
         };
-        json!({
+        Ok(json!({
             "connected": st.session_cookie.is_some(),
+            "preview": st.preview.as_ref().map(|v| &v.preview),
+            "previewAt": st.preview.as_ref().map(|v| v.saved_at),
             "baseUrl": st.base_url,
             "currentUserId": uid,
             "currentUserName": uname,
             "developer": dev,
             "pendingAuth": st.pending_flow.is_some(),
+            "reconnect": st.session_cookie.is_none() && st.pending_flow.is_none()
+                && self.secrets.get(RECONNECT_KEY).ok().flatten().as_deref() == Some("1"),
         })
-        .to_string()
+        .to_string())
     }
 
     pub async fn start_login(&self, raw_url: Option<String>) -> Result<String, String> {
         let base_url = normalize_base_url(raw_url.as_deref().unwrap_or(DEFAULT_COMMUNITY_URL))?;
 
+        let _ = self.secrets.delete(RECONNECT_KEY);
         // Check if local dev instance exposes passwordless test personas
         if is_local_url(&base_url) {
             if let Ok(resp) = self.http.get(format!("{base_url}/api/config")).send().await {
@@ -309,14 +424,10 @@ impl CommunityClient {
             .ok_or_else(|| "社区未返回登录会话 Cookie".to_string())?;
 
         let mut st = self.state.lock().unwrap();
-        st.loaded = true;
-        st.base_url = base_url.clone();
         st.pending_flow = Some(PendingAuthFlow {
             base_url: base_url.clone(),
             cookie_name,
             cookie_value,
-            url: url.clone(),
-            interval_seconds: interval,
         });
         Ok(json!({
             "mode": "github",
@@ -335,8 +446,6 @@ impl CommunityClient {
         let Some(flow) = flow else {
             return Ok(json!({ "status": "idle" }).to_string());
         };
-        let _ = flow.url;
-        let _ = flow.interval_seconds;
 
         let resp = self
             .http
@@ -351,9 +460,14 @@ impl CommunityClient {
 
         let status = resp.status();
         let headers = resp.headers().clone();
-        if status.as_u16() == 403 {
+        if matches!(status.as_u16(), 401 | 403) {
             let mut st = self.state.lock().unwrap();
+            if st.pending_flow.as_ref() != Some(&flow) {
+                return Ok(json!({ "status": "idle" }).to_string());
+            }
             st.pending_flow = None;
+        }
+        if status.as_u16() == 403 {
             return Ok(json!({
                 "status": "denied",
                 "message": "当前 GitHub 账号暂未在受邀体验名单中"
@@ -361,8 +475,6 @@ impl CommunityClient {
             .to_string());
         }
         if status.as_u16() == 401 {
-            let mut st = self.state.lock().unwrap();
-            st.pending_flow = None;
             return Ok(json!({
                 "status": "expired",
                 "message": "GitHub 授权已失效，请重新登录"
@@ -382,7 +494,7 @@ impl CommunityClient {
         if body.get("ok").and_then(Value::as_bool) == Some(true) {
             let (name, value) = extract_named_cookie(&headers, SESSION_COOKIES)
                 .ok_or_else(|| "社区未返回有效登录凭证".to_string())?;
-            self.persist_session(&flow.base_url, &name, &value)?;
+            self.persist_session(&flow.base_url, &name, &value, Some(&flow))?;
             return Ok(json!({
                 "status": "authenticated",
                 "baseUrl": flow.base_url,
@@ -414,7 +526,7 @@ impl CommunityClient {
         }
         let (name, value) = extract_named_cookie(&headers, SESSION_COOKIES)
             .ok_or_else(|| "本机社区未返回会话 Cookie".to_string())?;
-        self.persist_session(&base_url, &name, &value)?;
+        self.persist_session(&base_url, &name, &value, None)?;
         Ok(json!({
             "status": "authenticated",
             "baseUrl": base_url,
@@ -428,16 +540,7 @@ impl CommunityClient {
     }
 
     pub async fn fetch_snapshot(&self) -> Result<String, String> {
-        self.ensure_loaded();
-        let (base_url, cookie_name, cookie_value) = {
-            let st = self.state.lock().unwrap();
-            let Some((n, v)) = &st.session_cookie else {
-                return Err("unauthorized: 请先登录 OpenBitFun 社区".to_string());
-            };
-            (st.base_url.clone(), n.clone(), v.clone())
-        };
-        let cookie_hdr = format!("{cookie_name}={cookie_value}");
-
+        let (base_url, cookie_hdr) = self.load_creds()?;
         let url = format!("{base_url}/api/state");
         let resp = match self.http.get(&url).header(COOKIE, &cookie_hdr).send().await {
             Ok(r) => r,
@@ -452,8 +555,10 @@ impl CommunityClient {
         };
 
         if resp.status().as_u16() == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            if self.clear_session(Some((&base_url, &cookie_hdr))) {
+                return Err("unauthorized: 社区会话已到期，请重新连接".to_string());
+            }
+            return Err("社区账号已切换".to_string());
         }
         if !resp.status().is_success() {
             return Err(format!("读取社区状态失败（HTTP {}）", resp.status()));
@@ -463,21 +568,17 @@ impl CommunityClient {
             .await
             .map_err(|_| "社区状态解析失败".to_string())?;
 
-        // Best-effort repo metadata from /api/config
-        let repo = match self
-            .http
-            .get(format!("{base_url}/api/config"))
-            .header(COOKIE, &cookie_hdr)
-            .send()
-            .await
-        {
-            Ok(r) if r.status().is_success() => r
-                .json::<Value>()
-                .await
-                .ok()
-                .and_then(|v| v.get("repo").and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_else(|| "openBitFun".to_string()),
-            _ => "openBitFun".to_string(),
+        // Current servers include the repo in /api/state. Avoid a second
+        // round trip on every foreground sync, especially on mobile data.
+        let repo = if let Some(repo) = raw_state.get("repo").and_then(Value::as_str) {
+            repo.to_owned()
+        } else {
+            match self.http.get(format!("{base_url}/api/config")).header(COOKIE, &cookie_hdr).send().await {
+                Ok(r) if r.status().is_success() => r.json::<Value>().await.ok()
+                    .and_then(|v| v.get("repo").and_then(Value::as_str).map(str::to_string))
+                    .unwrap_or_else(|| "openBitFun".to_string()),
+                _ => "openBitFun".to_string(),
+            }
         };
 
         let is_dev = raw_state
@@ -512,21 +613,43 @@ impl CommunityClient {
             .and_then(Value::as_str)
             .unwrap_or("成员")
             .to_string();
+        let mut st = self.state.lock().unwrap();
+        if !st.matches_session(&base_url, &cookie_hdr) {
+            return Err("社区账号已切换".to_string());
+        }
         if !uid.is_empty() {
-            let mut st = self.state.lock().unwrap();
             st.last_user = Some((uid, uname, is_dev));
+            let preview = CommunityPreview::from_snapshot(&projected);
+            let now = now_ms();
+            // Background sync runs every ten seconds. Avoid writing for
+            // changes to live presence, message counters or timestamps.
+            if st.preview.as_ref().is_none_or(|old| {
+                old.preview != preview || now.saturating_sub(old.saved_at) >= 15 * 60 * 1000
+            }) {
+                let entry = CachedPreview {
+                    session_tag: CachedPreview::tag(&base_url, &cookie_hdr),
+                    saved_at: now,
+                    preview,
+                };
+                if let Ok(raw) = serde_json::to_string(&entry) {
+                    if self.secrets.set(PREVIEW_KEY, &raw).is_ok() {
+                        st.preview = Some(entry);
+                    }
+                }
+            }
         }
         Ok(projected.to_string())
     }
 
     pub async fn logout(&self) -> Result<(), String> {
-        self.ensure_loaded();
+        self.ensure_loaded()?;
         let creds = {
             let st = self.state.lock().unwrap();
             st.session_cookie
                 .as_ref()
                 .map(|(n, v)| (st.base_url.clone(), format!("{n}={v}")))
         };
+        self.clear_session(None);
         if let Some((base_url, cookie_hdr)) = creds {
             let _ = self
                 .http
@@ -538,7 +661,6 @@ impl CommunityClient {
                 .send()
                 .await;
         }
-        self.clear_session();
         Ok(())
     }
 
@@ -562,8 +684,7 @@ impl CommunityClient {
             .await
             .map_err(|e| format!("连接社区消息服务失败：{e}"))?;
         if resp.status().as_u16() == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if !resp.status().is_success() {
             return Err(format!("社区消息服务不可用（HTTP {}）", resp.status()));
@@ -611,8 +732,7 @@ impl CommunityClient {
         };
         let code = resp.status().as_u16();
         if code == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if code == 404 || code == 503 {
             return Ok(json!({ "items": [] }).to_string());
@@ -666,8 +786,7 @@ impl CommunityClient {
         };
         let code = resp.status().as_u16();
         if code == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if !resp.status().is_success() {
             return Err(format!("读取社区消息失败（HTTP {code}）"));
@@ -733,8 +852,7 @@ impl CommunityClient {
             .await
             .map_err(|e| format!("标记已读失败：{e}"))?;
         if resp.status().as_u16() == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         Ok(resp.status().is_success())
     }
@@ -777,8 +895,7 @@ impl CommunityClient {
             .await
             .map_err(|e| format!("打开社区会话失败：{e}"))?;
         if open_resp.status().as_u16() == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if !open_resp.status().is_success() {
             return Err(format!("无法进入该会话（HTTP {}）", open_resp.status()));
@@ -936,8 +1053,7 @@ impl CommunityClient {
             .map_err(|e| format!("撤回消息失败：{e}"))?;
         let code = resp.status().as_u16();
         if code == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if !resp.status().is_success() {
             let err_code = resp
@@ -971,8 +1087,7 @@ impl CommunityClient {
             .map_err(|e| format!("加载头像失败：{e}"))?;
         let code = resp.status().as_u16();
         if code == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if !resp.status().is_success() {
             return Err(format!("头像不可用（HTTP {code}）"));
@@ -1031,8 +1146,7 @@ impl CommunityClient {
             .map_err(|e| format!("加载图片预览失败：{e}"))?;
         let code = resp.status().as_u16();
         if code == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if !resp.status().is_success() {
             return Err(format!("预览不可用（HTTP {code}）"));
@@ -1094,8 +1208,7 @@ impl CommunityClient {
             .map_err(|e| format!("上传附件失败：{e}"))?;
         let code = resp.status().as_u16();
         if code == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if !resp.status().is_success() {
             let msg = resp
@@ -1148,8 +1261,7 @@ impl CommunityClient {
             .map_err(|e| format!("唤起助理失败：{e}"))?;
         let code = resp.status().as_u16();
         if code == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if code == 409 {
             return Ok("{}".to_string());
@@ -1190,8 +1302,7 @@ impl CommunityClient {
             .map_err(|e| format!("投票请求失败：{e}"))?;
         let code = resp.status().as_u16();
         if code == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if !resp.status().is_success() {
             let msg = resp
@@ -1258,8 +1369,7 @@ impl CommunityClient {
             .map_err(|e| format!("创建议题失败：{e}"))?;
         let code = resp.status().as_u16();
         if code == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if !resp.status().is_success() {
             let msg = resp
@@ -1304,8 +1414,7 @@ impl CommunityClient {
             .map_err(|e| format!("提交提案决定失败：{e}"))?;
         let code = resp.status().as_u16();
         if code == 401 {
-            self.clear_session();
-            return Err("unauthorized: 社区登录已过期，请重新登录".to_string());
+            return Err(REQUEST_UNAUTHORIZED.to_string());
         }
         if !resp.status().is_success() {
             let msg = resp
@@ -1730,6 +1839,107 @@ pub fn project_raw_state(
 mod tests {
     use super::*;
     use reqwest::header::HeaderValue;
+
+    fn status(client: &CommunityClient) -> Value {
+        serde_json::from_str(&client.status_json().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_old_response_or_cancelled_authorization_cannot_replace_a_new_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::secret_store::SandboxSecretStore::open(dir.path()).unwrap());
+        let client = CommunityClient::new(store.clone());
+        let flow = PendingAuthFlow {
+            base_url: DEFAULT_COMMUNITY_URL.to_owned(),
+            cookie_name: "obf_login".into(),
+            cookie_value: "cancelled".into(),
+        };
+        client.state.lock().unwrap().pending_flow = Some(flow.clone());
+        client.cancel_login();
+        assert!(client.persist_session(DEFAULT_COMMUNITY_URL, "obf_session", "old", Some(&flow)).is_err());
+        assert_eq!(status(&client)["connected"], false);
+        client.persist_session(DEFAULT_COMMUNITY_URL, "obf_session", "new", None).unwrap();
+        assert!(!client.clear_session(Some((DEFAULT_COMMUNITY_URL, "obf_session=old"))));
+        assert_eq!(status(&CommunityClient::new(store.clone()))["connected"], true);
+        assert!(client.clear_session(Some((DEFAULT_COMMUNITY_URL, "obf_session=new"))));
+        let restored = CommunityClient::new(store.clone());
+        assert_eq!(status(&restored)["reconnect"], true);
+        restored.clear_session(None);
+        assert_eq!(status(&CommunityClient::new(store))["reconnect"], false);
+    }
+
+    #[test]
+    fn preview_is_bounded_read_only_and_bound_to_the_session() {
+        let preview = CommunityPreview::from_snapshot(&json!({
+            "currentUserName": "岛主",
+            "users": [{"name":"好友"}, {"name":"removed", "removed":true}],
+            "jobs": [{"reason":"approval"}],
+            "milestones": [{"title":"新岛"}],
+            "issues": [{"title":"修路"}, {"title":"pending", "proposal":{"title":"审批"}}],
+            "lobbyAgentMessages": [{"text":"private"}]
+        }));
+        assert_eq!(serde_json::to_value(&preview).unwrap(), json!({
+            "name":"岛主","members":["好友"],"milestones":["新岛"],"issues":["修路"]
+        }));
+        let cached = CachedPreview {
+            session_tag: CachedPreview::tag(DEFAULT_COMMUNITY_URL, "obf_session=first"),
+            saved_at: 100,
+            preview,
+        };
+        assert!(cached.valid_for(DEFAULT_COMMUNITY_URL, "obf_session=first", 101));
+        assert!(!cached.valid_for(DEFAULT_COMMUNITY_URL, "obf_session=other", 101));
+        assert!(!cached.valid_for("https://other.example", "obf_session=first", 101));
+        assert!(!cached.valid_for(DEFAULT_COMMUNITY_URL, "obf_session=first", 99));
+        assert!(!cached.valid_for(DEFAULT_COMMUNITY_URL, "obf_session=first", 100 + 43_200_000));
+    }
+
+    #[tokio::test]
+    async fn restore_preview_and_keep_login_until_the_state_endpoint_rejects_it() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::secret_store::SandboxSecretStore::open(dir.path()).unwrap());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let state = json!({
+                "currentUserId":"gh-7", "users":[{"id":"gh-7","name":"小桔"}],
+                "repo":"demo", "milestones":[{"title":"春游"}]
+            }).to_string();
+            for (path, code, body) in [
+                ("/api/state", 200, state.as_str()),
+                ("/im/index", 401, "{}"),
+                ("/api/state", 503, "{}"),
+                ("/api/state", 401, "{}"),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut data = [0; 2048];
+                let n = stream.read(&mut data).unwrap();
+                assert!(String::from_utf8_lossy(&data[..n]).contains(path));
+                write!(stream, "HTTP/1.1 {code} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let client = || {
+            let mut c = CommunityClient::new(store.clone());
+            c.http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+            c
+        };
+        let first = client();
+        first.persist_session(&origin, "obf_session", "demo-cookie", None).unwrap();
+        first.fetch_snapshot().await.unwrap();
+        let restored = client();
+        let saved = status(&restored);
+        assert_eq!(saved["preview"]["milestones"][0], "春游");
+        assert!(!saved.to_string().contains("demo-cookie"));
+        assert!(restored.fetch_im_index().await.is_err());
+        assert!(restored.fetch_snapshot().await.is_err());
+        assert_eq!(status(&client())["connected"], true);
+        assert!(restored.fetch_snapshot().await.unwrap_err().starts_with("unauthorized:"));
+        let signed_out = status(&client());
+        assert_eq!(signed_out["connected"], false);
+        assert!(signed_out["preview"].is_null());
+        assert_eq!(signed_out["reconnect"], false);
+        server.join().unwrap();
+    }
 
     #[test]
     fn normalizes_community_urls_and_strips_preview() {

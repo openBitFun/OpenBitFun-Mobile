@@ -10,6 +10,14 @@ export interface CommunityStatus {
   currentUserName: string | null;
   developer: boolean;
   pendingAuth: boolean;
+  reconnect?: boolean;
+  previewAt?: number | null;
+  preview?: {
+    name: string;
+    members: string[];
+    milestones: string[];
+    issues: string[];
+  } | null;
 }
 
 export interface CommunityUser {

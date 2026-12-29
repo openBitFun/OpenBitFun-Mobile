@@ -462,6 +462,8 @@ void Promise.all([archive.load(), readingArchive.load(), worldStoreArchive.load(
   archiveReady.set(true);
   worldStoreArchive.save(recorded);
   void initNativeRuntime();
+  // Restoring the community is independent of connecting the desktop relay.
+  void restoreCommunity();
 });
 
 async function initNativeRuntime() {
@@ -491,7 +493,6 @@ async function initNativeRuntime() {
         void refreshAccountDevices().catch(() => {});
       }
     }
-    void restoreCommunity();
     void refreshMiniApps();
   } catch {
     // Keep local mode functional if native runtime is unavailable (e.g. Web).
@@ -1972,6 +1973,12 @@ export function worldDeviceDirectory() {
 export const communityStatus = signal<CommunityStatus>(defaultCommunityStatus);
 export const communitySnapshot = signal<CommunitySnapshot | null>(null);
 export const communityBusy = signal(false);
+export const communityRestore = signal<"loading" | "ready" | "unavailable">(platform.os === "web" ? "ready" : "loading");
+export const communitySyncing = signal(false);
+let communitySession = 0;
+let communitySync: Promise<CommunitySnapshot | null> | null = null;
+let communityPolling = false;
+let reconnectAttempted = false;
 export const communityError = signal<string | null>(null);
 export const communityLocalPersonas = signal<{ baseUrl: string; personas: CommunityPersona[] } | null>(null);
 export const communityImIndex = signal<CommunityImIndexItem[]>([]);
@@ -1992,6 +1999,9 @@ const inFlightAvatars = new Set<string>();
 const inFlightFilePreviews = new Set<string>();
 
 function clearCommunityStateData(): void {
+  communitySession++;
+  communitySync = null;
+  communitySyncing.set(false);
   communitySnapshot.set(null);
   communityImIndex.set([]);
   communityMessagesBySpace.set({});
@@ -2085,6 +2095,7 @@ export async function refreshCommunityChat(
 ): Promise<void> {
   if (platform.os === "web" || !communityStatus().connected) return;
   if (inFlightChatSpaces.has(space)) return;
+  const session = communitySession;
   const opts = typeof options === "boolean" ? { markAsRead: options, silent: false, forceFull: false } : options;
   const markAsRead = !!opts.markAsRead;
   const prevList = communityMessagesBySpace()[space] ?? [];
@@ -2098,11 +2109,13 @@ export async function refreshCommunityChat(
       fetchCommunityMessages(space, undefined, after),
       fetchCommunityImIndex(),
     ]);
+    if (session !== communitySession) return;
     if (typeof res.revokeBefore === "number" && Number.isFinite(res.revokeBefore)) {
       communityRevokeOffsetMs.set(Math.max(0, Date.now() - res.revokeBefore));
     }
     if (after !== undefined && res.newest < prevSeq) {
       res = await fetchCommunityMessages(space, undefined, undefined);
+      if (session !== communitySession) return;
       const replaced = mergeCommunityChatMessages([], res.messages);
       if (!sameChatList(prevList, replaced)) {
         communityMessagesBySpace.set({
@@ -2212,6 +2225,7 @@ export async function refreshCommunityChat(
       const existing = nextItems.find(it => it.space === space);
       if (!existing || existing.read < res.newest) {
         const ok = await markCommunitySpaceRead(space, res.newest);
+        if (session !== communitySession) return;
         if (ok) {
           nextItems = existing
             ? nextItems.map(it => (it.space === space ? { ...it, newest: Math.max(it.newest, res.newest), read: res.newest } : it))
@@ -2223,17 +2237,9 @@ export async function refreshCommunityChat(
       communityImIndex.set(nextItems);
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("unauthorized")) {
-      clearCommunityStateData();
-      communityStatus.set({
-        ...communityStatus(),
-        connected: false,
-        currentUserId: null,
-        currentUserName: null,
-        developer: false,
-        pendingAuth: false,
-      });
+    // Chat is a separate gateway. The regular community sync checks login.
+    if (session === communitySession && !opts.silent) {
+      communityError.set(err instanceof Error ? err.message : String(err));
     }
   } finally {
     inFlightChatSpaces.delete(space);
@@ -2428,21 +2434,41 @@ export async function decideCommunityIssueProposal(
 
 export async function restoreCommunity(): Promise<void> {
   if (platform.os === "web") return;
+  const session = communitySession;
+  communityRestore.set("loading");
   try {
     const status = await loadCommunityStatus();
+    if (session !== communitySession) return;
     communityStatus.set(status);
-    if (status.connected) {
-      await refreshCommunitySnapshot();
-    }
+    communityRestore.set("ready");
+    if (status.connected) await refreshCommunitySnapshot();
   } catch {
-    // Non-blocking startup restore
+    if (session === communitySession) communityRestore.set("unavailable");
   }
 }
 
 export async function refreshCommunitySnapshot(options?: { silent?: boolean }): Promise<CommunitySnapshot | null> {
-  if (platform.os === "web") return null;
+  if (platform.os === "web" || !communityStatus().connected) return null;
+  // The boot, foreground and manual refresh paths can fire together.
+  if (communitySync) return communitySync;
+  const sync = syncCommunitySession(communitySession, options?.silent);
+  communitySync = sync;
+  communitySyncing.set(true);
+  try {
+    return await sync;
+  } finally {
+    if (communitySync === sync) {
+      communitySync = null;
+      communitySyncing.set(false);
+    }
+  }
+}
+
+async function syncCommunitySession(session: number, silent = false): Promise<CommunitySnapshot | null> {
   try {
     const snap = await fetchCommunitySnapshot();
+    if (session !== communitySession) return null;
+    reconnectAttempted = false;
     communitySnapshot.set(snap);
     communityError.set(null);
     communityStatus.set({
@@ -2457,27 +2483,29 @@ export async function refreshCommunitySnapshot(options?: { silent?: boolean }): 
     ensureCommunityAvatars(snap.users);
     return snap;
   } catch (err) {
+    if (session !== communitySession) return null;
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("unauthorized")) {
+    if (msg.includes("unauthorized:")) {
+      const { baseUrl } = communityStatus();
       clearCommunityStateData();
       communityStatus.set({
-        ...communityStatus(),
-        connected: false,
-        currentUserId: null,
-        currentUserName: null,
-        developer: false,
-        pendingAuth: false,
+        ...defaultCommunityStatus,
+        baseUrl,
+        reconnect: !reconnectAttempted && baseUrl === DEFAULT_COMMUNITY_URL,
       });
-      communityError.set(msg.replace(/^unauthorized:\s*/, ""));
-    } else if (!options?.silent || !communitySnapshot()) {
-      communityError.set(msg.replace(/^unauthorized:\s*/, ""));
+      communityError.set(msg.replace(/^.*unauthorized:\s*/, ""));
+    } else if (!silent || !communitySnapshot()) {
+      communityError.set(msg);
     }
     return null;
   }
 }
 
 export async function startCommunitySignIn(baseUrl?: string) {
+  if (communityBusy() || communityStatus().pendingAuth || communityStatus().connected) return null;
+  reconnectAttempted = true;
   communityBusy.set(true);
+  communityStatus.set({ ...communityStatus(), reconnect: false });
   communityError.set(null);
   communityLocalPersonas.set(null);
   try {
@@ -2502,8 +2530,14 @@ export async function startCommunitySignIn(baseUrl?: string) {
 }
 
 export async function pollCommunitySignIn() {
+  // Web navigation, foreground resume and the interval all observe the
+  // same single-use authorization. Never consume it concurrently.
+  if (communityPolling || !communityStatus().pendingAuth) return { status: "idle" as const };
+  communityPolling = true;
+  const session = communitySession;
   try {
     const res = await pollCommunityLogin();
+    if (session !== communitySession) return { status: "idle" as const };
     if (res.status === "authenticated") {
       communityStatus.set({
         ...communityStatus(),
@@ -2511,15 +2545,19 @@ export async function pollCommunitySignIn() {
         baseUrl: res.baseUrl ?? communityStatus().baseUrl,
         pendingAuth: false,
       });
-      await refreshCommunitySnapshot();
-    } else if (res.status === "denied" || res.status === "expired") {
+      // Close the browser as soon as the session is saved. Loading the
+      // island roster and chat can take longer than the authorization itself.
+      void refreshCommunitySnapshot();
+    } else if (res.status === "denied" || res.status === "expired" || res.status === "idle") {
       communityStatus.set({ ...communityStatus(), pendingAuth: false });
       communityError.set(res.message ?? "社区授权未完成，请重试");
     }
     return res;
   } catch (err) {
-    communityError.set(err instanceof Error ? err.message : String(err));
+    if (session === communitySession) communityError.set(err instanceof Error ? err.message : String(err));
     return { status: "pending" as const };
+  } finally {
+    communityPolling = false;
   }
 }
 
@@ -2549,15 +2587,15 @@ export async function signInCommunityLocal(baseUrl: string, personaId: string): 
 }
 
 export async function cancelCommunitySignIn(): Promise<void> {
-  await cancelCommunityLogin();
+  communitySession++;
   communityLocalPersonas.set(null);
-  communityStatus.set({ ...communityStatus(), pendingAuth: false });
+  communityStatus.set({ ...communityStatus(), pendingAuth: false, reconnect: false });
+  await cancelCommunityLogin();
 }
 
 export async function signOutCommunity(): Promise<void> {
   communityBusy.set(true);
   try {
-    await logoutCommunity();
     clearCommunityStateData();
     communityLocalPersonas.set(null);
     communityError.set(null);
@@ -2565,6 +2603,7 @@ export async function signOutCommunity(): Promise<void> {
       ...defaultCommunityStatus,
       baseUrl: communityStatus().baseUrl,
     });
+    await logoutCommunity();
   } finally {
     communityBusy.set(false);
   }
