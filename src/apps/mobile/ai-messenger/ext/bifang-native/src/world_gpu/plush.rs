@@ -1487,6 +1487,10 @@ impl Default for BifangSim {
 }
 
 impl BifangSim {
+    pub(super) fn reacting(&self) -> bool {
+        self.reaction.is_some() || self.celebrate_timer > 0.0
+    }
+
     pub fn set_mood(&mut self, mood: BifangMood) {
         // Snapshots can arrive more often than a blink. Only a real
         // transition should restart the attention or delivery beat.

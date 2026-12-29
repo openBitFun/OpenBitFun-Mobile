@@ -5,6 +5,8 @@ pub mod camera;
 pub mod glb;
 mod motion;
 mod occlusion;
+mod pacing;
+mod phone;
 pub mod nav;
 pub mod player;
 pub mod plush;
@@ -17,7 +19,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 use nsh_core::JsonValue;
 use nsh_gpu::{
-    GpuContext, GpuFrame, GpuRenderer, GpuWaker,
+    GpuContext, GpuFrame, GpuRenderer,
     wgpu::{self as gpu, util::DeviceExt},
 };
 use serde_json::json;
@@ -127,6 +129,9 @@ struct GpuResources {
     screen_tex: gpu::Texture,
     frame_buf: gpu::Buffer,
     mats_buf: gpu::Buffer,
+    palette_key: Option<(ScenePreset, IslandTheme, TimeOfDay)>,
+    materials: [MaterialGpu; MATERIAL_COUNT],
+    uploaded_indices: Vec<u32>,
     shadow_bg: gpu::BindGroup,
     frame_bg: gpu::BindGroup,
     actor_bufs: Vec<gpu::Buffer>,
@@ -186,6 +191,7 @@ struct GpuResources {
     glass_pipe: gpu::RenderPipeline,
     ocean_pipe: gpu::RenderPipeline,
     actor_pipe: gpu::RenderPipeline,
+    phone_pipe: gpu::RenderPipeline,
     ink_pipe: gpu::RenderPipeline,
     plush_core_pipe: gpu::RenderPipeline,
     plush_fur_pipe: gpu::RenderPipeline,
@@ -219,7 +225,7 @@ fn create_depth_texture(
     let usage = if sampled {
         gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING
     } else {
-        gpu::TextureUsages::RENDER_ATTACHMENT
+        gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TRANSIENT_ATTACHMENT
     };
     let tex = device.create_texture(&gpu::TextureDescriptor {
         label: Some(label),
@@ -256,7 +262,7 @@ fn create_msaa_color(
         sample_count,
         dimension: gpu::TextureDimension::D2,
         format,
-        usage: gpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TRANSIENT_ATTACHMENT,
         view_formats: &[],
     });
     tex.create_view(&gpu::TextureViewDescriptor::default())
@@ -805,6 +811,11 @@ fn build_resources(
     };
     let actor_pipe = device.create_render_pipeline(&actor_desc);
 
+    actor_desc.label = Some("first-person-phone");
+    actor_desc.vertex.entry_point = Some("vs_phone");
+    actor_desc.fragment.as_mut().unwrap().entry_point = Some("fs_phone");
+    let phone_pipe = device.create_render_pipeline(&actor_desc);
+
     // Draw the reverse side of the same deformed meshes against the solid
     // depth buffer. Neither shadow maps nor props receive the ink shell.
     actor_desc.label = Some("avatar-ink");
@@ -1112,6 +1123,9 @@ fn build_resources(
         screen_tex,
         frame_buf,
         mats_buf,
+        palette_key: None,
+        materials: [MaterialGpu::zeroed(); MATERIAL_COUNT],
+        uploaded_indices: Vec::new(),
         shadow_bg,
         frame_bg,
         actor_bufs,
@@ -1165,6 +1179,7 @@ fn build_resources(
         glass_pipe,
         ocean_pipe,
         actor_pipe,
+        phone_pipe,
         ink_pipe,
         plush_core_pipe,
         plush_fur_pipe,
@@ -1181,7 +1196,6 @@ pub struct IslandWorld {
     gpu: Option<GpuResources>,
     scene_space: SceneSpace,
     camera: CameraRig,
-    prev_camera_mode: CameraMode,
     player: PlayerSim,
     bifang: BifangSim,
     props: WorldProps,
@@ -1202,6 +1216,8 @@ pub struct IslandWorld {
     last_tap_seq: i64,
     last_focus_seq: u64,
     had_agent_markers: bool,
+    show_markers: bool,
+    show_speech: bool,
     pending_tap: Option<(f32, f32)>,
     last_anchor_emit: f32,
     last_screen_draw: f32,
@@ -1210,7 +1226,7 @@ pub struct IslandWorld {
     doorplate_number: String,
     last_doorplate_drawn: String,
     screen_atlas: ScreenAtlas,
-    waker: Option<GpuWaker>,
+    pacer: pacing::FramePacer,
     mb: MeshBuilder,
     screen_verts: Vec<FxVertex>,
     screen_idxs: Vec<u32>,
@@ -1231,7 +1247,6 @@ impl Default for IslandWorld {
             gpu: None,
             scene_space: SceneSpace::Cabin,
             camera: CameraRig::default(),
-            prev_camera_mode: CameraMode::Follow,
             player: PlayerSim::default(),
             bifang: BifangSim::default(),
             props: WorldProps::default(),
@@ -1252,6 +1267,8 @@ impl Default for IslandWorld {
             last_tap_seq: 0,
             last_focus_seq: 0,
             had_agent_markers: false,
+            show_markers: true,
+            show_speech: false,
             pending_tap: None,
             last_anchor_emit: -1.0,
             last_screen_draw: -1.0,
@@ -1260,7 +1277,7 @@ impl Default for IslandWorld {
             doorplate_number: "NO.001".to_string(),
             last_doorplate_drawn: String::new(),
             screen_atlas: ScreenAtlas::default(),
-            waker: None,
+            pacer: pacing::FramePacer::default(),
             mb: MeshBuilder::default(),
             screen_verts: Vec::with_capacity(32),
             screen_idxs: Vec::with_capacity(48),
@@ -1283,11 +1300,11 @@ impl GpuRenderer for IslandWorld {
         self.last_day_drawn = 0;
         self.last_cart_drawn.clear();
         self.last_doorplate_drawn.clear();
-        self.waker = Some(cx.waker());
+        self.pacer.prepare(cx.waker());
     }
 
     fn animating(&self) -> bool {
-        !self.paused
+        !self.paused && self.pacer.continuous()
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
@@ -1298,13 +1315,15 @@ impl GpuRenderer for IslandWorld {
                     self.paused = next;
                     self.last_time = None;
                     self.pending_tap = None;
-                    if !next {
-                        self.last_anchor_emit = -1.0;
-                        if let Some(w) = &self.waker {
-                            w.wake();
-                        }
-                    }
+                    self.pacer.cancel();
+                    self.last_anchor_emit = -1.0;
                 }
+            }
+            "overlays" => {
+                let mode = value.and_then(JsonValue::as_str);
+                self.show_markers = mode != Some("hidden");
+                self.show_speech = mode == Some("speech");
+                self.last_anchor_emit = -1.0;
             }
             "ratio" => {
                 if let Some(r) = value.and_then(JsonValue::as_f64) {
@@ -1316,15 +1335,13 @@ impl GpuRenderer for IslandWorld {
                     let next = SceneSpace::from_str(s);
                     if next != self.scene_space {
                         self.scene_space = next;
+                        self.last_screen_draw = -1.0;
                         self.camera.set_scene_space(next);
                         self.player.reset_for_space(next);
                         self.bifang.reset_for_space(next);
                         self.props.ripples.clear();
                         self.pending_tap = None;
                         self.last_anchor_emit = -1.0;
-                        if let Some(w) = &self.waker {
-                            w.wake();
-                        }
                     }
                 }
             }
@@ -1377,17 +1394,7 @@ impl GpuRenderer for IslandWorld {
                 let raised = value.and_then(JsonValue::as_bool).unwrap_or(false);
                 if raised != self.player.phone_raised {
                     self.player.phone_raised = raised;
-                    if raised {
-                        if self.camera.mode != CameraMode::Phone {
-                            self.prev_camera_mode = self.camera.mode;
-                        }
-                        self.camera.set_mode(CameraMode::Phone);
-                    } else {
-                        self.camera.set_mode(self.prev_camera_mode);
-                    }
-                    if let Some(w) = &self.waker {
-                        w.wake();
-                    }
+                    self.pending_tap = None;
                 }
             }
             "playerStyle" => {
@@ -1444,14 +1451,11 @@ impl GpuRenderer for IslandWorld {
                     let prev_in_creator = matches!(self.camera.mode, CameraMode::Creator | CameraMode::CreatorFace);
                     let next = CameraMode::from_str(m);
                     let next_in_creator = matches!(next, CameraMode::Creator | CameraMode::CreatorFace);
-                    self.prev_camera_mode = next;
                     self.player.creator_mode = next_in_creator;
                     if next_in_creator && !prev_in_creator {
                         self.player.creator_yaw = 0.26;
                     }
-                    if !self.player.phone_raised {
-                        self.camera.set_mode(next);
-                    }
+                    self.camera.set_mode(next);
                 }
             }
             "pet" => {
@@ -1642,6 +1646,7 @@ impl GpuRenderer for IslandWorld {
     }
 
     fn render(&mut self, frame: &mut GpuFrame<'_>) {
+        let frame_start = std::time::Instant::now();
         let Some(island) = self.island.as_ref() else {
             return;
         };
@@ -1685,7 +1690,9 @@ impl GpuRenderer for IslandWorld {
         self.mood_cur
             .lerp_toward(&self.mood_target, (dt * 3.8).min(1.0));
         self.props.update(dt);
+        let previous_phone = self.player.phone_anim;
         self.player.update(dt, now_sec, self.camera.cam_pos());
+        let phone_progress = self.player.phone_anim;
         let close = self.camera.mode == CameraMode::Closeup;
         let view_right = self.camera.right();
         self.bifang.update_sidekick(
@@ -1696,6 +1703,7 @@ impl GpuRenderer for IslandWorld {
         let mut buddy = self.bifang.pos;
         buddy.y = nav::sample_walk_y_in(self.scene_space, buddy.x, buddy.z);
         let mid_intro = self.camera.update(dt, w as f32, h as f32, self.player.pos, buddy);
+        self.camera.phone_view(self.player.pos, phone_progress);
         if mid_intro {
             self.bifang.trigger_action(PetActionKind::Pet, self.time_of_day);
             let bp = self.bifang.pos;
@@ -1794,7 +1802,14 @@ impl GpuRenderer for IslandWorld {
         self.fx_add_verts.clear();
         self.fx_add_idxs.clear();
 
-        let mat_palette = build_material_palette(self.preset, self.theme, self.time_of_day);
+        let g = self.gpu.as_mut().unwrap();
+        let palette_key = (self.preset, self.theme, self.time_of_day);
+        if g.palette_key != Some(palette_key) {
+            g.materials = build_material_palette(self.preset, self.theme, self.time_of_day);
+            frame.queue().write_buffer(&g.mats_buf, 0, bytemuck::cast_slice(&g.materials));
+            g.palette_key = Some(palette_key);
+        }
+        let mat_palette = &g.materials;
 
         let visibility = if !in_cabin && matches!(self.camera.mode, CameraMode::Follow | CameraMode::Closeup) {
             // A jump should not inflate the canopy or flicker the lamp.
@@ -1873,17 +1888,21 @@ impl GpuRenderer for IslandWorld {
         }
 
         let player_start = self.mb.indices.len() as u32;
-        let hand = self.player.build_mesh(
-            now_sec,
-            cam_right,
-            cam_up,
-            self.player_avatars.as_ref(),
-            &mut self.mb,
-            &mut self.fx_verts,
-            &mut self.fx_idxs,
-            &mut self.fx_add_verts,
-            &mut self.fx_add_idxs,
-        );
+        let hand = if phone_progress < 0.31 {
+            self.player.build_mesh(
+                now_sec,
+                cam_right,
+                cam_up,
+                self.player_avatars.as_ref(),
+                &mut self.mb,
+                &mut self.fx_verts,
+                &mut self.fx_idxs,
+                &mut self.fx_add_verts,
+                &mut self.fx_add_idxs,
+            )
+        } else {
+            None
+        };
 
         let player_indices = player_start..self.mb.indices.len() as u32;
         let actors: Vec<ActorDrawItem> = if in_creator {
@@ -1941,6 +1960,18 @@ impl GpuRenderer for IslandWorld {
         }
 
         let peer_indices = peers_start..self.mb.indices.len() as u32;
+
+        // Reuse the dynamic buffers, excluding the first-person mesh from
+        // world lighting, shadows and the third-person outline pass.
+        let actor_i_count = self.mb.indices.len();
+        phone::build(
+            &mut self.mb,
+            phone_progress,
+            self.player.phone_raised,
+            w as f32 / h.max(1) as f32,
+            self.player.appearance,
+        );
+        let phone_indices = actor_i_count as u32..self.mb.indices.len() as u32;
 
         // Compute directional shadow matrix centered on active space
         let sun_dir = self.mood_cur.sun_dir.normalize_or(Vec3::Y);
@@ -2039,15 +2070,16 @@ impl GpuRenderer for IslandWorld {
             self.screen_atlas.draw_doorplate(&self.doorplate_number);
             atlas_dirty = true;
         }
-        if now_sec < self.last_screen_draw || now_sec - self.last_screen_draw >= 0.24 || self.last_screen_draw < 0.0 {
+        let monitors_due = !in_creator && !self.paused
+            && (now_sec < self.last_screen_draw || now_sec - self.last_screen_draw >= 0.24);
+        if monitors_due {
             self.last_screen_draw = now_sec;
-            for i in 0..4 {
+            let monitors = if in_cabin { 1 } else { 4 };
+            for i in 0..monitors {
                 self.screen_atlas.draw_monitor(i, self.props.occupied_desks[i], now_sec);
             }
-            atlas_dirty = true;
         }
 
-        let g = self.gpu.as_mut().unwrap();
         let vertices = bytemuck::cast_slice(&self.mb.verts);
         let indices = bytemuck::cast_slice(&self.mb.indices);
         fit_actor_buffer(frame.device(), &mut g.dyn_actor_vbuf, vertices.len(), "dyn-actor-vbuf");
@@ -2055,14 +2087,19 @@ impl GpuRenderer for IslandWorld {
         let queue = frame.queue();
         if atlas_dirty {
             self.screen_atlas.upload(queue, &g.screen_tex);
+        } else if monitors_due {
+            self.screen_atlas.upload_monitors(queue, &g.screen_tex, in_cabin);
         }
         queue.write_buffer(&g.frame_buf, 0, bytemuck::bytes_of(&frame_ubo));
-        queue.write_buffer(&g.mats_buf, 0, bytemuck::cast_slice(&mat_palette));
 
-        let actor_i_count = self.mb.indices.len();
-        if actor_i_count > 0 {
+        if !self.mb.indices.is_empty() {
             queue.write_buffer(&g.dyn_actor_vbuf, 0, vertices);
-            queue.write_buffer(&g.dyn_actor_ibuf, 0, indices);
+            // Posing usually changes only the vertices. Compare the actual
+            // topology: outfits and FX can change it without a size change.
+            if self.mb.indices != g.uploaded_indices {
+                queue.write_buffer(&g.dyn_actor_ibuf, 0, indices);
+                std::mem::swap(&mut self.mb.indices, &mut g.uploaded_indices);
+            }
         }
 
         let screen_v_count = self.screen_verts.len().min(g.screen_vcap);
@@ -2181,7 +2218,8 @@ impl GpuRenderer for IslandWorld {
                     view: &g.depth_view,
                     depth_ops: Some(gpu::Operations {
                         load: gpu::LoadOp::Clear(1.0),
-                        store: gpu::StoreOp::Store,
+                        // Only the separate shadow map is sampled by another pass.
+                        store: gpu::StoreOp::Discard,
                     }),
                     stencil_ops: None,
                 }),
@@ -2191,10 +2229,6 @@ impl GpuRenderer for IslandWorld {
             });
 
             rp.set_bind_group(0, &g.frame_bg, &[]);
-
-            // Sky dome
-            rp.set_pipeline(&g.sky_pipe);
-            rp.draw(0..3, 0..1);
 
             // Opaque island / cabin PBR geometry (256x256 mipmapped arrays + bump + Studio IBL)
             rp.set_pipeline(&g.island_pipe);
@@ -2224,7 +2258,14 @@ impl GpuRenderer for IslandWorld {
                 rp.set_vertex_buffer(0, g.dyn_actor_vbuf.slice(..));
                 rp.set_index_buffer(g.dyn_actor_ibuf.slice(..), gpu::IndexFormat::Uint32);
                 rp.draw_indexed(0..actor_i_count as u32, 0, 0..1);
+            }
 
+            // Shade the sky only in samples left uncovered by solid meshes.
+            rp.set_pipeline(&g.sky_pipe);
+            rp.draw(0..3, 0..1);
+
+            // The ink is translucent and needs the sky behind it.
+            if actor_i_count > 0 {
                 rp.set_pipeline(&g.ink_pipe);
                 for range in [player_indices, peer_indices] {
                     if !range.is_empty() {
@@ -2286,16 +2327,49 @@ impl GpuRenderer for IslandWorld {
                 rp.set_index_buffer(g.fx_add_ibuf.slice(..), gpu::IndexFormat::Uint32);
                 rp.draw_indexed(0..fx_add_i_count as u32, 0, 0..1);
             }
+
+            if !phone_indices.is_empty() {
+                rp.set_pipeline(&g.phone_pipe);
+                rp.set_vertex_buffer(0, g.dyn_actor_vbuf.slice(..));
+                rp.set_index_buffer(g.dyn_actor_ibuf.slice(..), gpu::IndexFormat::Uint32);
+                rp.draw_indexed(phone_indices, 0, 0..1);
+            }
         }
 
+        // NSH renders prop changes immediately, even on a sleeping view.
+        // Only request follow-up frames when the scene is visible.
+        if !self.paused {
+            let player = &self.player;
+            let interacting = self.camera.is_moving()
+                || (phone_progress > 0.0 && phone_progress < 1.0)
+                || player.move_target.is_some()
+                || player.vel_x.hypot(player.vel_z) > 0.08
+                || player.wave_timer > 0.0
+                || player.creator_react_timer > 0.0
+                || (player.creator_mode
+                    && (player.preview_walk || (player.creator_yaw - player.yaw).sin().abs() > 0.01))
+                || self.bifang.reacting();
+            self.pacer.schedule(frame_start, interacting);
+        }
+        if previous_phone < 1.0 && phone_progress >= 1.0 {
+            frame.emit("phoneReady", json!({}));
+        } else if previous_phone > 0.0 && phone_progress <= 0.0 {
+            frame.emit("phoneClosed", json!({}));
+        }
         if !self.emitted_ready {
             self.emitted_ready = true;
             frame.emit("ready", json!({ "width": w, "height": h }));
         }
 
-        if now_sec < self.last_anchor_emit || now_sec - self.last_anchor_emit >= 0.06 {
+        // Do not wake JS for a moving speech anchor when there is no bubble.
+        if !self.paused && self.show_markers
+            && (self.show_speech || !in_cabin || self.had_agent_markers)
+            && (now_sec < self.last_anchor_emit || now_sec - self.last_anchor_emit >= 0.06)
+        {
             self.last_anchor_emit = now_sec;
-            if let Some((bx, by)) = self.camera.project_screen(self.bifang.pos + Vec3::new(0.0, 0.96, 0.0)) {
+            if self.show_speech
+                && let Some((bx, by)) = self.camera.project_screen(self.bifang.pos + Vec3::new(0.0, 0.96, 0.0))
+            {
                 frame.emit("bubbleAnchor", json!({ "x": bx, "y": by }));
             }
             if in_cabin {

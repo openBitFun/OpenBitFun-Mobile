@@ -5,6 +5,7 @@ import {
   buildCommunityChatTimeline,
   buildThreadReplyRows,
   canRevokeCommunityMessage,
+  communityConversations,
   dmSpaceForUser,
   formatCommunityQuoteReply,
   mergeCommunityChatMessages,
@@ -310,4 +311,52 @@ test("enforces 2-minute recall window and skips emoji/agent in lobby quotes", ()
   assert.deepEqual(quotes, {
     "gh-2": { text: "正常发言", time: "2026-12-26T05:58:00.000Z" },
   });
+});
+
+test("IM pins the lobby, keeps read DMs, and never exposes a stale excerpt or a removed member", () => {
+  const snapshot = makeCommunity();
+  snapshot.users.push({ ...snapshot.users[1]!, id: "removed", removed: true });
+  const message = { id: "m", space: "dm:gh-2", senderId: "gh-2", seq: 2,
+    time: "2026-12-28T10:00:00Z", text: "> quoted\n新的消息" };
+  const items = communityConversations(snapshot, [
+    { space: "dm:gh-2", newest: 2, read: 2, time: 99 },
+    { space: "dm:gh-3", newest: 5, read: 3, time: 95 },
+    { space: "dm:removed", newest: 1, read: 0, time: 100 },
+    { space: "i1", newest: 1, read: 0, time: 500 },
+  ], {
+    "dm:gh-2": [message],
+    "dm:gh-3": [{ ...message, senderId: "gh-3", space: "dm:gh-3" }],
+  });
+  assert.deepEqual(items.map(i => i.space), ["lobby", "dm:gh-3", "dm:gh-2", "dm:gh-4"]);
+  assert.equal(items[1]!.unread, 2);
+  assert.equal(items[1]!.preview, "");
+  assert.equal(items[2]!.preview, "新的消息");
+});
+
+test("a full poll keeps outstanding text and an identical server echo settles only one tap", () => {
+  const first = { id: "optimistic:a", space: "lobby", seq: 7.5, senderId: "me",
+    time: "2026-12-26T06:00:05.000Z", text: "hello", delivery: "sending" as const };
+  const next = { ...first, id: "optimistic:b", delivery: "queued" as const };
+  const old = { ...first, id: "im-7", seq: 7, delivery: undefined };
+  const poll = mergeCommunityChatMessages([first, next], [old], 100, true);
+  assert.deepEqual(poll.map(m => m.id), ["im-7", first.id, next.id]);
+  const echo = { ...old, id: "im-8", seq: 8 };
+  const result = mergeCommunityChatMessages(poll, [echo]);
+  assert.deepEqual(result.map(m => m.id), ["im-7", "im-8", next.id]);
+  const sent = result.map(m => m.id === next.id ? { ...m, delivery: "sent" as const } : m);
+  const full = mergeCommunityChatMessages(sent, [old, echo], 100, true);
+  assert.deepEqual(full.map(m => m.id), ["im-7", "im-8", next.id]);
+  const both = mergeCommunityChatMessages(full, [{ ...echo, id: "im-9", seq: 9 }]);
+  assert.deepEqual(both.map(m => m.id), ["im-7", "im-8", "im-9"]);
+});
+
+test("a reply, a different space and an earlier message cannot consume local sends", () => {
+  const first = { id: "optimistic:a", space: "lobby", seq: 1.5, senderId: "me",
+    time: "2026-12-26T06:00:05.000Z", text: "hello", delivery: "sending" as const };
+  const second = { ...first, id: "optimistic:b" };
+  const echo = { ...first, id: "im-2", seq: 2, delivery: undefined };
+  for (const other of [{ ...echo, space: "dm:friend" }, { ...echo, ex: "obf:1:thread:im-1" }, { ...echo, seq: 1 }]) {
+    assert.equal(mergeCommunityChatMessages([first, second], [other]).length, 3);
+  }
+  assert.deepEqual(mergeCommunityChatMessages([first, second], [echo]).map(m => m.id), ["im-2", second.id]);
 });

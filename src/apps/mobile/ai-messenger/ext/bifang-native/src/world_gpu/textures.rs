@@ -1220,6 +1220,15 @@ impl ScreenAtlas {
     }
 
     pub fn upload(&self, queue: &gpu::Queue, tex: &gpu::Texture) {
+        self.upload_region(queue, tex, SCREEN_W, SCREEN_H);
+    }
+
+    pub fn upload_monitors(&self, queue: &gpu::Queue, tex: &gpu::Texture, cabin: bool) {
+        // The workbench uses the first tile, the island studio uses all four.
+        self.upload_region(queue, tex, if cabin { 128 } else { SCREEN_W }, 96);
+    }
+
+    fn upload_region(&self, queue: &gpu::Queue, tex: &gpu::Texture, width: u32, height: u32) {
         queue.write_texture(
             gpu::TexelCopyTextureInfo {
                 texture: tex,
@@ -1234,8 +1243,8 @@ impl ScreenAtlas {
                 rows_per_image: Some(SCREEN_H),
             },
             gpu::Extent3d {
-                width: SCREEN_W,
-                height: SCREEN_H,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );

@@ -28,6 +28,7 @@ const IslandSurface = gpuView<{
   sceneSpace: WorldSpace;
   ratio: number;
   paused: boolean;
+  overlays: "hidden" | "markers" | "speech";
   cameraMode: "follow" | "closeup" | "aerial" | "creator" | "creator-face";
   creatorWalk: boolean;
   phoneRaised: boolean;
@@ -43,6 +44,8 @@ const IslandSurface = gpuView<{
   focusAgent: SeqFocusAgent;
 }, {
   ready: { width: number; height: number };
+  phoneReady: {};
+  phoneClosed: {};
   interact: { target: WorldInteractTarget | "player" | "agent" | "background"; agentId?: string };
   bubbleAnchor: { x: number; y: number };
   agentMarkers: { agents: NativeIslandAgentMarker[] };
@@ -52,6 +55,7 @@ const IslandSurface = gpuView<{
     "sceneSpace",
     "ratio",
     "paused",
+    "overlays",
     "cameraMode",
     "creatorWalk",
     "phoneRaised",
@@ -66,7 +70,7 @@ const IslandSurface = gpuView<{
     "tap",
     "focusAgent",
   ],
-  events: ["ready", "interact", "bubbleAnchor", "agentMarkers"],
+  events: ["ready", "phoneReady", "phoneClosed", "interact", "bubbleAnchor", "agentMarkers"],
 });
 
 function dotClass(activity: string): string {
@@ -84,6 +88,9 @@ export function NativeIslandView(p: {
   cameraMode: "follow" | "closeup" | "aerial" | "creator" | "creator-face";
   creatorWalk?: boolean;
   phoneRaised?: boolean;
+  phoneActive?: boolean;
+  onPhoneReady?: () => void;
+  onPhoneClosed?: () => void;
   playerStyle?: PlayerStylePayload;
   petSeq: SeqPet;
   petActionSeq: SeqPetAction;
@@ -123,7 +130,7 @@ export function NativeIslandView(p: {
   return <View
     testID="bifang-native-island"
     class="flex-1"
-    style={{ position: "relative" }}
+    style={{ position: "relative", pointerEvents: p.phoneActive ? "none" : "auto" }}
     onLayout={e => { size = e.bounds.size; }}>
     <IslandSurface
       testID="bifang-island-surface"
@@ -132,6 +139,7 @@ export function NativeIslandView(p: {
       sceneSpace={p.sceneSpace}
       ratio={p.ratio}
       paused={lifecycle() !== "active" || !!p.paused}
+      overlays={!p.showOverlays ? "hidden" : p.speech ? "speech" : "markers"}
       cameraMode={p.cameraMode}
       creatorWalk={!!p.creatorWalk}
       phoneRaised={!!p.phoneRaised}
@@ -146,6 +154,8 @@ export function NativeIslandView(p: {
       tap={tap()}
       focusAgent={p.focusAgentSeq ?? { id: "", seq: 0 }}
       onReady={p.onReady}
+      onPhoneReady={p.onPhoneReady}
+      onPhoneClosed={p.onPhoneClosed}
       onBubbleAnchor={e => anchor.set({ x: e.x, y: e.y })}
       onAgentMarkers={e => agents.set(e.agents)}
       onInteract={e => {

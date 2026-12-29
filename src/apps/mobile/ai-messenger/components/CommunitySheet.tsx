@@ -3,6 +3,8 @@ import {
   computed,
   effect,
   Image,
+  Keyboard,
+  safeArea,
   keyboardFrame,
   lifecycle,
   List,
@@ -32,6 +34,8 @@ import {
   type CommunityChatDisplayRow,
   type CommunityChatMessage,
 } from "../domain/communityWorld.ts";
+import { IslandAvatar, IslandConversations, IslandPostmark, UnreadCount } from "./IslandMessages";
+import { BifangSprite } from "./BifangCompanion";
 import { CommunityChatRow } from "./CommunityChatRow";
 import { deriveHouseNumber, type RoomId, type VisitingCabinHost } from "../domain/world.ts";
 import { avatarIdForCharacter } from "../domain/appearance.ts";
@@ -67,7 +71,8 @@ import {
   refreshCommunitySnapshot,
   restoreCommunity,
   revokeCommunityChatMessage,
-  sendCommunityChat,
+  enqueueCommunityText,
+  takeUnconfirmedText,
   sendCommunityChatImage,
   setCommunityThreadBroadcast,
   signInCommunityLocal,
@@ -139,6 +144,10 @@ export function CommunitySheet(p: {
   const localTab = signal<CommunityTabKey>(p.initialTab ?? "members");
   const localChatSpace = signal<string>(p.chatSpace ?? "lobby");
   const chatDraft = signal("");
+  const showSpaces = signal(false);
+  const showServer = signal(false);
+  const spaceDrafts = new Map<string, string>();
+  let draftOwner = communityStatus().currentUserId;
   const chatComposing = signal(false);
   const chatInputHeight = signal(38);
   const selectedMessageId = signal<string | null>(null);
@@ -216,6 +225,11 @@ export function CommunitySheet(p: {
   const kbHeight = () => Math.max(0, keyboardFrame().height);
   const isIOS = platform.os === "ios";
   const isLobbyTab = () => activeTab() === "lobby";
+  const im = () => p.embedded && isLobbyTab();
+  const showDirectory = () => im() && showSpaces();
+  const otherUnread = computed(() => communityImIndex().reduce((count, item) =>
+    item.space !== activeSpace() && (item.space.startsWith("dm:") || item.space === "lobby") && item.newest > item.read
+      ? count + item.newest - item.read : count, 0));
   const scrollHeight = () => Math.max(140, maxHeight() - (isLobbyTab() ? 286 : 162) - kbHeight());
 
   function scrollChatToEnd(animated = false) {
@@ -225,6 +239,7 @@ export function CommunitySheet(p: {
   }
 
   function setActiveTab(next: CommunityTabKey) {
+    showSpaces.set(false);
     if (p.onTabChange) p.onTabChange(next);
     else {
       localTab.set(next);
@@ -233,8 +248,37 @@ export function CommunitySheet(p: {
     if (next === "lobby") scrollChatToEnd(false);
   }
 
+  // Drafts live for one phone session and never cross community accounts.
+  effect(() => {
+    const owner = communityStatus().currentUserId;
+    if (draftOwner === owner) return;
+    draftOwner = owner;
+    spaceDrafts.clear();
+    pendingComposerEdit = undefined;
+    queueMicrotask(() => {
+      if (draftOwner !== owner) return;
+      chatDraft.set("");
+      chatInputHeight.set(38);
+      chatComposing.set(false);
+      stagedImage.set(null);
+      replyTarget.set(null);
+      activeThreadRootId.set(null);
+      selectedMessageId.set(null);
+      lightboxImage.set(null);
+      showSpaces.set(false);
+    });
+  });
+
   function setActiveSpace(space: string) {
-    chatDraft.set("");
+    showSpaces.set(false);
+    if (space === activeSpace() && !activeThreadRootId()) return;
+    if (!activeThreadRootId()) {
+      if (chatDraft()) spaceDrafts.set(activeSpace(), chatDraft());
+      else spaceDrafts.delete(activeSpace());
+    }
+    pendingComposerEdit = undefined;
+    chatComposing.set(false);
+    chatDraft.set(spaceDrafts.get(space) ?? "");
     selectedMessageId.set(null);
     replyTarget.set(null);
     activeThreadRootId.set(null);
@@ -358,8 +402,10 @@ export function CommunitySheet(p: {
   }
 
   async function handleSendChat() {
-    if (chatComposing()) return;
-    const rawText = chatDraft().trim();
+    if (chatComposing() || communityUploadingFile() || communitySending()) return;
+    const draft = chatDraft();
+    const owner = draftOwner;
+    const rawText = draft.trim();
     const img = stagedImage();
     if (!rawText && !img) return;
     hapticSelection();
@@ -372,27 +418,37 @@ export function CommunitySheet(p: {
       ? formatCommunityQuoteReply(target.senderName, target.text, rawText)
       : rawText;
 
-    const ok = img
-      ? await sendCommunityChatImage(sp, {
-          name: img.name,
-          mimeType: img.mimeType,
-          dataBase64: img.dataBase64,
-          caption: outgoing,
-          ex,
-        })
-      : await sendCommunityChat(sp, outgoing, { ex });
-
-    if (ok) {
-      chatDraft.set("");
-      chatInputHeight.set(38);
-      stagedImage.set(null);
-      replyTarget.set(null);
+    function clearSubmittedDraft() {
+      if (!rootId && spaceDrafts.get(sp) === draft) spaceDrafts.delete(sp);
+      if (activeSpace() !== sp || activeThreadRootId() !== rootId) return;
+      if (chatDraft() === draft) {
+        pendingComposerEdit = undefined;
+        chatDraft.set("");
+        chatInputHeight.set(38);
+      }
+      if (stagedImage() === img) stagedImage.set(null);
+      if (replyTarget() === target) replyTarget.set(null);
       selectedMessageId.set(null);
       mentionPickerOpen.set(false);
-      hapticSuccess();
-      scrollChatToEnd(true);
-      if (sp === "lobby" && !rootId) p.onMessageSent?.("消息已发到社区大厅～");
+      // The user may be reading much older messages. Jump straight to the
+      // local bubble and never scroll them again when the server responds.
+      scrollChatToEnd(false);
     }
+
+    const receipt = img
+      ? sendCommunityChatImage(sp, {
+          name: img.name, mimeType: img.mimeType,
+          dataBase64: img.dataBase64, caption: outgoing, ex,
+        })
+      : enqueueCommunityText(sp, outgoing, ex);
+    if (!receipt) return;
+    if (!img) clearSubmittedDraft();
+    const ok = await receipt;
+    if (!ok || draftOwner !== owner) return;
+    if (img) clearSubmittedDraft();
+    if (!p.open || activeSpace() !== sp || activeThreadRootId() !== rootId) return;
+    hapticSuccess();
+    if (sp === "lobby" && !rootId) p.onMessageSent?.("消息已发到社区大厅～");
   }
 
   function handleCopyMessage(id: string, text: string) {
@@ -439,7 +495,7 @@ export function CommunitySheet(p: {
 
   // Fast 2.5s incremental sync while actively viewing a chat room
   effect(() => {
-    if (!p.open || !isConnected() || activeTab() !== "lobby" || lifecycle() !== "active") return;
+    if (!p.open || !isConnected() || !isLobbyTab() || showDirectory() || lifecycle() !== "active") return;
     const sp = activeSpace();
     const timer = setInterval(() => {
       void refreshCommunityChat(sp, { markAsRead: true, silent: true });
@@ -535,6 +591,52 @@ export function CommunitySheet(p: {
     return { sp, isDm, dmPeerId, dmPeer, issueSpace, isIssueSpace: !!issueSpace };
   };
 
+  function chatHeader() {
+    const info = chatSpaceInfo();
+    const thread = activeThreadRootId();
+    const name = info.dmPeer?.name || info.dmPeerId || "社区伙伴";
+    const title = thread ? "讨论串" : info.isDm ? name : info.issueSpace?.title || "社区大厅";
+    const online = communitySnapshot()?.users.filter(u => u.online && !u.removed).length ?? 0;
+    const detail = thread ? `${activeThreadEntry()?.replies.length ?? 0} 条回复`
+      : info.isDm ? (info.dmPeer?.online ? "在线" : "离线") : info.isIssueSpace ? "议题讨论"
+      : communityChatLoading() ? "同步中…" : `${online} 人在线`;
+    const back = thread || info.isDm || info.isIssueSpace;
+    return <View class="flex-row items-center gap-2 pr-4 pl-2 bg-card border-b border-border/50 min-h-16">
+      {back ? (
+        <Button testID="im-chat-back" accessibilityLabel={thread ? "返回会话" : "返回大厅"}
+          class="h-11 w-10 justify-center items-center active:opacity-60"
+          onPress={() => {
+            hapticSelection();
+            if (thread) {
+              activeThreadRootId.set(null);
+              scrollChatToEnd(false);
+            } else setActiveSpace("lobby");
+          }}>
+          <ControlIcon name="back" size={21}/>
+        </Button>
+      ) : <IslandPostmark width={98}/>}
+      {info.isDm && !thread ? <IslandAvatar name={name} size={39} id={info.sp}
+        avatar={info.dmPeer?.avatarVersion ? communityAvatarMap()[info.dmPeer.avatarVersion] : null}/> : null}
+      <View class="flex-1 min-w-0 gap-0.5">
+        <Copy size={17} bold lines={1}>{title}</Copy>
+        <View class="flex-row items-center gap-1.5">
+          {!thread && !info.isIssueSpace && (info.isDm ? info.dmPeer?.online : online > 0) ?
+            <View class="h-2 w-2 rounded-full bg-obf-success"/> : null}
+          <Copy size={12} muted>{detail}</Copy>
+        </View>
+      </View>
+      <Button testID="im-spaces" accessibilityLabel="切换会话" onPress={() => {
+        hapticSelection();
+        Keyboard.dismiss();
+        showSpaces.set(true);
+      }} class="min-h-11 flex-row items-center gap-1.5 px-1 active:opacity-65">
+        <ControlIcon name="chat" size={18} tone="link"/>
+        <Copy size={14} bold class="text-obf-link">会话</Copy>
+        {otherUnread() > 0 ? <UnreadCount count={otherUnread()}/> : null}
+      </Button>
+    </View>;
+  }
+
   function senderNameForId(id: string): string {
     const s = communitySnapshot();
     const u = s?.users.find(x => x.id === id);
@@ -552,7 +654,7 @@ export function CommunitySheet(p: {
     const user = s?.users.find(u => u.id === m.senderId);
     const mine = !!s && m.senderId === s.currentUserId;
     const senderName = user?.name || (m.kind === "agent" ? "社区助理" : m.senderId);
-    const avatarUri = user?.avatarVersion ? (communityAvatarMap()[user.avatarVersion] ?? null) : null;
+    const avatarUri = () => user?.avatarVersion ? (communityAvatarMap()[user.avatarVersion] ?? null) : null;
     const canConvertToIssue = !info.isDm && !info.isIssueSpace && !mine && !!s?.developer && m.id.startsWith("im-");
     const canDmSender = !info.isDm && !mine && m.kind !== "agent" && !!m.senderId;
     const canRevoke = !!s && canRevokeCommunityMessage(m, s.currentUserId, Date.now(), communityRevokeOffsetMs());
@@ -566,7 +668,7 @@ export function CommunitySheet(p: {
       senderName={senderName}
       senderRole={user?.role ?? null}
       senderOnline={!!user?.online}
-      avatarUri={avatarUri}
+      avatarUri={avatarUri()}
       baseUrl={s?.baseUrl || DEFAULT_COMMUNITY_URL}
       filePreviews={communityFilePreviewMap()}
       inThread={inThread}
@@ -577,6 +679,16 @@ export function CommunitySheet(p: {
       canConvertToIssue={canConvertToIssue}
       canDmSender={canDmSender}
       canRevoke={canRevoke}
+      onEditUnconfirmed={() => {
+        if (chatComposing() || chatDraft() || stagedImage() || replyTarget()) {
+          communityError.set("请先处理输入框中的草稿，再重新编辑这条消息。");
+          return;
+        }
+        const text = takeUnconfirmedText(sp, m.id);
+        if (!text) return;
+        chatDraft.set(text);
+        communityError.set(null);
+      }}
       onToggleSelect={() => {
         hapticSelection();
         selectedMessageId.set(selectedMessageId() === m.id ? null : m.id);
@@ -656,7 +768,7 @@ export function CommunitySheet(p: {
     </View>;
   }
 
-  const innerContent = () => (p.open || p.embedded) ? <View testID="community-sheet" class={p.embedded ? "flex-1 pb-[env(safe-area-inset-bottom)]" : "pt-3 pb-[env(safe-area-inset-bottom)]"} style={{ position: "relative" }}>
+  const innerContent = () => (p.open || p.embedded) ? <View testID="community-sheet" class={p.embedded ? "flex-1 min-h-0" : "pt-3 pb-[env(safe-area-inset-bottom)]"} style={{ position: "relative" }}>
       {!p.embedded ? <View class="items-center pb-2">
         <View class="h-1 w-10 rounded-full bg-border"/>
       </View> : null}
@@ -685,9 +797,8 @@ export function CommunitySheet(p: {
       </View> : null}
 
       {isConnected() ? (
-        <View class="gap-0">
-          {/* Pinned 4-tab bar */}
-          <View class="px-5 pt-3 pb-2">
+        <View class={p.embedded ? "flex-1 min-h-0" : "gap-0"}>
+          {!im() ? <View class="px-5 pt-3 pb-2">
             <View class="flex-row rounded-2xl bg-secondary p-1 gap-1">
               {tabItems().map(t => {
                 const selected = () => activeTab() === t.key;
@@ -703,7 +814,7 @@ export function CommunitySheet(p: {
                 </Button>;
               })}
             </View>
-          </View>
+          </View> : null}
 
           {communityError() ? (
             <View class="mx-5 mb-2 rounded-2xl bg-obf-warning px-3.5 py-2 flex-row items-center gap-2">
@@ -712,10 +823,12 @@ export function CommunitySheet(p: {
             </View>
           ) : null}
 
-          {isLobbyTab() ? (
-            <View class="gap-0">
-              {/* Pinned chat sub-header */}
-              <View class="px-5 pb-2 border-b border-border/40 gap-2">
+          {showDirectory() ? (
+            <IslandConversations onBack={() => { Keyboard.dismiss(); showSpaces.set(false); }}
+              onSelect={space => { hapticSelection(); Keyboard.dismiss(); setActiveSpace(space); }}/>
+          ) : isLobbyTab() ? (
+            <View class={p.embedded ? "flex-1 min-h-0" : "gap-0"}>
+              {p.embedded ? chatHeader() : <View class="px-5 pb-2 border-b border-border/40 gap-2">
                 {(() => {
                   const info = chatSpaceInfo();
                   const s = communitySnapshot();
@@ -776,15 +889,16 @@ export function CommunitySheet(p: {
                     ) : null}
                   </View>;
                 })()}
-              </View>
+              </View>}
 
-              {/* Stable, bottom-anchored List — never remounts on background snapshot polls */}
+              {/* A recycled cell receives a new row getter value. Read it inside
+                  JSX so the bubble and its actions belong to the current message. */}
               <List
                 testID="community-chat-list"
                 ref={node => { chatListRef = node; }}
-                class="bg-secondary/45"
-                style={{ height: scrollHeight() }}
-                contentClass="px-4 py-3 pb-4"
+                class={p.embedded ? "flex-1 min-h-0 bg-accent/45" : "bg-secondary/45"}
+                style={p.embedded ? undefined : { height: scrollHeight() }}
+                contentClass="px-4 pt-2 pb-4"
                 each={chatRows()}
                 keyExtractor={item => item.message.id}
                 estimatedItemSize={76}
@@ -792,17 +906,12 @@ export function CommunitySheet(p: {
                 maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 60 }}
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="interactive"
-                onLayout={() => {
-                  if (chatListRef && activeMessages().length > 0) {
-                    chatListRef.scrollToEnd({ animated: false });
-                    requestAnimationFrame(() => chatListRef?.scrollToEnd({ animated: false }));
-                  }
-                }}
                 header={() => {
                   if (activeMessages().length > 0) return null;
                   const info = chatSpaceInfo();
-                  return <View class="rounded-2xl border border-border/50 bg-card/80 px-4 py-8 items-center">
-                    <Copy size={12} muted>
+                  return <View class="px-4 py-8 items-center gap-2">
+                    <BifangSprite size={72} mood="awaiting"/>
+                    <Copy size={14} muted>
                       {communityChatLoading()
                         ? "正在拉取消息…"
                         : info.isDm
@@ -813,13 +922,13 @@ export function CommunitySheet(p: {
                     </Copy>
                   </View>;
                 }}>
-                {row => renderChatRow(row())}
+                {row => <>{renderChatRow(row())}</>}
               </List>
 
               {/* Pinned Liquid Glass pill composer with thread broadcast, mentions & photo upload */}
               <View
-                class="px-4 pt-2 border-t border-border/50 bg-background/90"
-                style={{ paddingBottom: kbHeight() > 0 ? kbHeight() + 8 : 12 }}>
+                class="px-3 pt-2.5 bg-card border-t border-border/50"
+                style={{ paddingBottom: kbHeight() > 0 ? kbHeight() + 8 : p.embedded ? Math.max(12, safeArea().bottom) : 12 }}>
                 {activeThreadRootId() ? (() => {
                   const rootId = activeThreadRootId()!;
                   const broadcast = !!communityThreadBroadcastByRoot()[rootId];
@@ -917,21 +1026,16 @@ export function CommunitySheet(p: {
                 })() : null}
 
                 <View
-                  class={`rounded-[24px] px-1.5 py-1 flex-row gap-1 ${
-                    chatInputHeight() > 40 ? "items-end" : "items-center"
-                  } ${
-                    isIOS ? "bg-card/80 border border-border/50" : "bg-card border border-border"
-                  }`}
-                  style={{ overflow: "hidden", glassEffect: isIOS ? "regular" : undefined }}>
+                  class={`rounded-[24px] bg-accent/50 pl-1.5 pr-1 py-1 flex-row ${chatInputHeight() > 40 ? "items-end" : "items-center"}`}>
                   <Button
                     testID="community-chat-image-pick"
                     accessibilityLabel="添加图片"
                     disabled={communityUploadingFile()}
                     onPress={() => void handlePickImage()}
-                    class={`h-8 w-8 rounded-full items-center justify-center active:opacity-60 ${
+                    class={`h-10 w-10 rounded-full items-center justify-center active:opacity-60 ${
                       chatInputHeight() > 40 ? "mb-1" : ""
                     }`}>
-                    <ControlIcon name="image" size={17} tone="muted"/>
+                    <ControlIcon name="image" size={21} tone="link"/>
                   </Button>
                   {!chatSpaceInfo().isDm ? (
                     <Button
@@ -941,12 +1045,12 @@ export function CommunitySheet(p: {
                         hapticSelection();
                         mentionPickerOpen.set(!mentionPickerOpen());
                       }}
-                      class={`h-8 w-8 rounded-full items-center justify-center active:opacity-60 ${
+                      class={`h-10 w-10 rounded-full items-center justify-center active:opacity-60 ${
                         chatInputHeight() > 40 ? "mb-1" : ""
                       } ${
                         mentionPickerOpen() ? "bg-accent" : ""
                       }`}>
-                      <Copy size={15} bold muted={!mentionPickerOpen()} class={mentionPickerOpen() ? "text-obf-link" : ""}>@</Copy>
+                      <Copy size={20} bold class="text-obf-link">@</Copy>
                     </Button>
                   ) : null}
                   <Input
@@ -957,7 +1061,7 @@ export function CommunitySheet(p: {
                     placeholder={(() => {
                       if (activeThreadRootId()) return "回复讨论串…";
                       const info = chatSpaceInfo();
-                      return info.isDm ? "发一条私信…" : info.isIssueSpace ? "在这个议题下讨论…" : "在社区大厅说一句…";
+                      return info.isDm ? "发送私信…" : info.isIssueSpace ? "参与讨论…" : "和大家聊聊…";
                     })()}
                     onSubmit={() => void handleSendChat()}
                     onChange={({ value }) => {
@@ -982,10 +1086,10 @@ export function CommunitySheet(p: {
                     accessibilityLabel="发送消息"
                     disabled={communitySending() || communityUploadingFile() || chatComposing() || (!chatDraft().trim() && !stagedImage())}
                     onPress={() => void handleSendChat()}
-                    class={`h-9 w-9 rounded-full bg-primary items-center justify-center active:opacity-80 disabled:opacity-35 ${
+                    class={`h-10 w-10 rounded-full bg-obf-link items-center justify-center active:opacity-80 disabled:opacity-40 ${
                       chatInputHeight() > 40 ? "mb-0.5" : ""
                     }`}>
-                    <ControlIcon name="send" size={17} inverted/>
+                    <ControlIcon name="send" size={21} inverted/>
                   </Button>
                 </View>
               </View>
@@ -1457,7 +1561,15 @@ export function CommunitySheet(p: {
           ) : null}
         </Scroll>
       ) : (
-        <Scroll style={{ maxHeight: maxHeight() - 88 }} contentClass="px-5 py-4 pb-8 gap-4">
+        <Scroll class={p.embedded ? "flex-1 bg-card" : ""}
+          style={p.embedded ? undefined : { maxHeight: maxHeight() - 88 }} contentClass="px-5 py-4 pb-8 gap-4">
+          {im() && !showServer() ? (
+            <View class="items-center pt-10 pb-4 gap-2">
+              <IslandPostmark width={238}/>
+              <Copy size={25} bold class="mt-4">小岛消息</Copy>
+              <Copy size={15} muted>来大厅聊聊天，或给岛上的伙伴发私信。</Copy>
+            </View>
+          ) : null}
           {communityError() ? (
             <View class="rounded-2xl bg-obf-warning px-3.5 py-2.5 flex-row items-center gap-2">
               <ControlIcon name="shield" size={15} tone="warning"/>
@@ -1466,10 +1578,10 @@ export function CommunitySheet(p: {
           ) : null}
 
           <View class="gap-4">
-            <View class="rounded-2xl border border-border/70 bg-card/85 p-4 gap-3">
+            {!im() || showServer() ? <View class="rounded-2xl border border-border/70 bg-card/85 p-4 gap-3">
               <View class="gap-1">
-                <Copy size={13} bold>社区站点地址</Copy>
-                <Copy size={11} muted>支持官方预览站（GitHub 登录）或本机 npm run local 服务</Copy>
+                <Copy size={14} bold>社区站点地址</Copy>
+                <Copy size={12} muted>可选择官方站点，也可以填入自己的社区地址。</Copy>
               </View>
               <Input
                 testID="community-url-input"
@@ -1500,7 +1612,7 @@ export function CommunitySheet(p: {
                   <Copy size={12} bold={urlDraft().trim().startsWith(LOCAL_DEV_URL)}>本机联调</Copy>
                 </Button>
               </View>
-            </View>
+            </View> : null}
 
             {communityLocalPersonas() ? (
               <View class="rounded-2xl border border-border/70 bg-card/85 p-4 gap-2.5">
@@ -1521,13 +1633,13 @@ export function CommunitySheet(p: {
                 testID="community-github-login"
                 disabled={communityBusy() || communityStatus().pendingAuth}
                 onPress={() => void handleStartSignIn()}
-                class="min-h-12 rounded-2xl bg-primary items-center justify-center active:opacity-80 disabled:opacity-50">
+                class="min-h-12 rounded-2xl bg-obf-link items-center justify-center active:opacity-80 disabled:opacity-50">
                 <Copy size={15} bold class="text-primary-foreground">
                   {communityBusy()
                     ? "正在连接…"
                     : communityStatus().pendingAuth
                       ? "等待 GitHub 授权完成…"
-                      : "使用 GitHub 登录社区"}
+                      : urlDraft().trim() === DEFAULT_COMMUNITY_URL ? "使用 GitHub 登录社区" : "连接社区"}
                 </Copy>
               </Button>
             )}
@@ -1540,13 +1652,13 @@ export function CommunitySheet(p: {
               </Button>
             ) : null}
 
-            <View class="rounded-2xl border border-border/50 bg-card/60 p-3.5 gap-1.5">
-              <Copy size={12} bold muted>接入后小岛会发生什么</Copy>
-              <Copy size={12} muted>• 在线成员与个人助理自动化身毛绒伙伴登岛</Copy>
-              <Copy size={12} muted>• 社区场务冒泡播报近 24 小时反馈摘要</Copy>
-              <Copy size={12} muted>• 议题同步到待办墙，当前版本里程碑驱动目标樱花树</Copy>
-              <Copy size={12} muted>• 个人 ACP 助理需要逐轮授权时，电台亮黄灯提醒</Copy>
-            </View>
+            {im() ? <Button testID="im-server-options" onPress={() => showServer.set(!showServer())}
+              class="min-h-11 flex-row items-center justify-center gap-1 active:opacity-60">
+              <Copy muted size={13} lines={1}>{showServer() ? "收起站点设置" : urlDraft().trim() === DEFAULT_COMMUNITY_URL ? "切换社区站点" : urlDraft()}</Copy>
+              <ControlIcon name={showServer() ? "up" : "down"} size={14} tone="muted"/>
+            </Button> : (
+              <Copy size={13} muted>登录后可与伙伴私聊、参与议题，一起跟进小岛的更新。</Copy>
+            )}
           </View>
         </Scroll>
       )}

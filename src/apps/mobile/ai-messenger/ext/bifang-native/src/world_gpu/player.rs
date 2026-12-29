@@ -744,15 +744,9 @@ impl PlayerSim {
         self.creator_react_timer = 0.48;
     }
 
-    pub fn update(&mut self, dt: f32, _now_sec: f32, cam_pos: Vec3) {
+    pub fn update(&mut self, dt: f32, _now_sec: f32, _cam_pos: Vec3) {
         let prev_yaw = self.yaw;
-        let phone_target = if self.phone_raised && !self.creator_mode { 1.0 } else { 0.0 };
-        let phone_step = dt * 5.2;
-        if self.phone_anim < phone_target {
-            self.phone_anim = (self.phone_anim + phone_step).min(1.0);
-        } else if self.phone_anim > phone_target {
-            self.phone_anim = (self.phone_anim - phone_step).max(0.0);
-        }
+        self.phone_anim = super::phone::advance(self.phone_anim, dt, self.phone_raised && !self.creator_mode);
 
         if self.wave_timer > 0.0 {
             self.wave_timer = (self.wave_timer - dt).max(0.0);
@@ -776,9 +770,6 @@ impl PlayerSim {
 
         if self.phone_raised {
             self.move_target = None;
-            let to_cam = (cam_pos.x - self.pos.x).atan2(cam_pos.z - self.pos.z);
-            let diff = to_cam - self.yaw;
-            self.yaw += diff.sin().atan2(diff.cos()) * (dt * 10.0).min(1.0);
         }
 
         let max_speed = if self.scene_space == SceneSpace::Cabin { 2.75_f32 } else { 3.75_f32 };
@@ -881,7 +872,6 @@ impl PlayerSim {
         fx_add_idxs: &mut Vec<u32>,
     ) -> Option<Vec3> {
         let lib = avatars?;
-        let pa = self.phone_anim * self.phone_anim * (3.0 - 2.0 * self.phone_anim);
         let rt = self.creator_react_timer / 0.48;
         let hop_limit = match self.appearance.accessory {
             AccessoryStyle::Postcap | AccessoryStyle::Sunhat | AccessoryStyle::Beret => 0.034,
@@ -898,7 +888,7 @@ impl PlayerSim {
             self.motion,
             self.companion,
             self.wave_timer,
-            pa,
+            0.0, // The local phone is drawn in first person.
             react_hop,
             react_twist,
             cam_right,

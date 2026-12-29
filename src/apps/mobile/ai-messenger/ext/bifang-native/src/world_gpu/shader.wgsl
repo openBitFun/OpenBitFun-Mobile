@@ -1279,3 +1279,62 @@ struct FxOut {
     }
     return vec4f(linear_to_srgb(s.color.rgb), a);
 }
+
+// First-person geometry uses camera space. Reserve a shallow depth slice
+// for fingers and glass so a nearby tree cannot enter the handset.
+@vertex fn vs_phone(v: ActorIn) -> ActorOut {
+    var out: ActorOut;
+    let depth = -v.pos.z;
+    out.clip = vec4f(v.pos.xy * vec2f(frame.scene.w / frame.scene.z, 1.0) * 2.10,
+                     (depth - 0.20) * 0.015, depth);
+    out.world = v.pos;
+    out.normal = v.normal;
+    out.color = v.color;
+    out.mat = v.mat;
+    return out;
+}
+
+fn phone_disc(q: vec2f, r: f32) -> f32 {
+    return 1.0 - smoothstep(r - 0.002, r + 0.002, length(q));
+}
+
+// A tiny BiFang on the wake screen. The screen light blooms out from its centre.
+fn wake_screen(uv: vec2f, p: f32) -> vec3f {
+    let q = uv - vec2f(0.0, 0.028 + 0.015 * sin(20.0 * p));
+    let a = vec2f(abs(q.x), q.y);
+    let sky = mix(vec3f(0.99, 0.91, 0.73), vec3f(0.26, 0.74, 0.78), smoothstep(-0.85, 0.86, uv.y));
+    var col = sky + vec3f(0.11, 0.13, 0.11) * exp(-3.0 * dot(uv, uv));
+    let teal = vec3f(0.08, 0.29, 0.33);
+    let stem = (1.0 - smoothstep(0.003, 0.007, abs(q.x + 0.014 * sin(q.y * 21.0)))) * step(0.0, q.y) * step(q.y, 0.213);
+    col = mix(col, teal, stem);
+    col = mix(col, vec3f(1.0, 0.78, 0.34), phone_disc(q - vec2f(0.014, 0.213), 0.028));
+    let puff = max(phone_disc(q * vec2f(0.94, 1.04), 0.13), phone_disc(a - vec2f(0.133, -0.028), 0.031));
+    col = mix(col, vec3f(0.90, 1.0, 0.96) + q.y * vec3f(0.64, 0.0, 0.32), puff);
+    col = mix(col, teal, phone_disc((a - vec2f(0.039, 0.003)) * vec2f(1.0, 0.74), 0.009));
+    col = mix(col, vec3f(1.0, 0.59, 0.52), phone_disc((a - vec2f(0.069, -0.022)) * vec2f(0.80, 1.42), 0.014));
+    col = mix(col, vec3f(0.97, 0.61, 0.22), phone_disc((q + vec2f(0.0, 0.019)) * vec2f(0.76, 1.18), 0.011));
+    let star = abs(a - vec2f(0.205, 0.122 + q.x * 0.21));
+    col += vec3f(0.38) * (1.0 - smoothstep(0.024, 0.030, star.x * 1.5 + star.y));
+    let shine = 0.12 * (1.0 - smoothstep(0.0, 0.32, abs(uv.y - 0.38 * uv.x - 6.0 * (p - 0.63))));
+    let glass = mix(vec3f(0.06, 0.15, 0.19), col, smoothstep(0.42, 0.71, p)) + shine;
+    let d = abs(uv) - vec2f(0.392, 0.892);
+    let edge = length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0);
+    let speaker = phone_disc(vec2f(max(abs(uv.x) - 0.048, 0.0), uv.y - 0.89), 0.016);
+    return mix(glass, vec3f(0.046, 0.127, 0.16), max(speaker, smoothstep(0.050, 0.055, edge)));
+}
+
+@fragment fn fs_phone(s: ActorOut) -> @location(0) vec4f {
+    let p = s.color.a;
+    let n = normalize(s.normal);
+    let light = max(0.0, dot(n, normalize(vec3f(-0.54, 0.72, 0.65))));
+    let rim = pow(1.0 - abs(dot(n, normalize(-s.world))), 3.0);
+    let fill = smoothstep(0.45, 0.78, p) * max(0.0, -sign(s.world.x) * n.x);
+    let lit = s.color.rgb * (vec3f(0.42, 0.30, 0.26) + 0.64 * light) + vec3f(0.05, 0.18, 0.18) * fill + 0.025 * rim;
+    var col = linear_to_srgb(lit);
+    if s.mat.w > 0.5 {
+        col = wake_screen(s.mat.xy, p);
+    }
+    let radial = length(s.clip.xy / frame.scene.zw - 0.5);
+    let flash = smoothstep(0.865 + radial * 0.086, 0.997, p);
+    return vec4f(mix(col, vec3f(1.0), flash), 1.0);
+}

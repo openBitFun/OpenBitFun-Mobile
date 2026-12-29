@@ -8,28 +8,9 @@ import {
   type CommunityChatDisplayRow,
 } from "../domain/communityWorld.ts";
 import { ControlIcon, Copy } from "../ui";
-
-const AVATAR_TONES = [
-  { bg: "bg-accent", fg: "text-accent-foreground" },
-  { bg: "bg-obf-warning", fg: "text-obf-warning-ink" },
-  { bg: "bg-secondary", fg: "text-foreground" },
-  { bg: "bg-card border border-border", fg: "text-obf-link" },
-] as const;
+import { IslandAvatar, ReactionMark } from "./IslandMessages";
 
 const QUICK_EMOJIS = ["👍", "❤️", "🔥", "🎉", "👀", "✅"] as const;
-
-function avatarToneClasses(seed: string): { bg: string; fg: string } {
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
-  return AVATAR_TONES[h % AVATAR_TONES.length]!;
-}
-
-function avatarInitial(name: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return "?";
-  const first = Array.from(trimmed)[0] ?? "?";
-  return first.toUpperCase();
-}
 
 function shortClock(iso: string): string {
   const d = new Date(iso);
@@ -55,6 +36,7 @@ export function CommunityChatRow(p: {
   canConvertToIssue: boolean;
   canDmSender: boolean;
   canRevoke: boolean;
+  onEditUnconfirmed: () => void;
   onToggleSelect: () => void;
   onReply: () => void;
   onCopy: () => void;
@@ -73,7 +55,6 @@ export function CommunityChatRow(p: {
   const isAgent = m.kind === "agent";
   const parsed = parseCommunityQuote(m.text);
   const segments = parseCommunityMessageSegments(parsed.body, p.baseUrl);
-  const tone = avatarToneClasses(m.senderId || p.senderName);
   const showRole = isAgent || p.senderRole === "admin" || p.senderRole === "developer";
   const canReactOnThis = !isOptimistic && (m.id.startsWith("im-") || /^[a-f0-9]{32}$/.test(m.id));
 
@@ -84,15 +65,15 @@ export function CommunityChatRow(p: {
   }
 
   const bubbleRadius = p.mine
-    ? `rounded-[18px] ${p.row.groupStart ? "" : "rounded-tr-[6px]"} ${p.row.groupEnd ? "rounded-br-[5px]" : "rounded-br-[6px]"}`
-    : `rounded-[18px] ${p.row.groupStart ? "" : "rounded-tl-[6px]"} ${p.row.groupEnd ? "rounded-bl-[5px]" : "rounded-bl-[6px]"}`;
+    ? "rounded-[18px] rounded-br-[6px]"
+    : "rounded-[18px] rounded-bl-[6px]";
 
   const reactionList = p.row.reactions ?? [];
   const replyCount = p.row.replyCount ?? 0;
 
   const emojiChoices = () => showAllEmojis() ? COMMUNITY_REACTION_EMOJIS : QUICK_EMOJIS;
 
-  const actionBar = p.selected ? (
+  const actionBar = () => p.selected ? (
     <View class={`mt-1.5 gap-1.5 ${p.mine ? "items-end" : "items-start"}`}>
       {canReactOnThis ? (
         <Scroll horizontal class="max-w-full">
@@ -101,11 +82,12 @@ export function CommunityChatRow(p: {
               const existing = reactionList.find(r => r.symbol === sym);
               const active = !!existing?.myMessageId;
               return <Button
+                accessibilityLabel={`回应 ${sym}`}
                 onPress={() => p.onReact(sym, existing?.myMessageId ?? null)}
-                class={`h-7 min-w-7 px-1.5 rounded-full items-center justify-center active:opacity-70 ${
+                class={`h-8 min-w-8 px-1 rounded-full items-center justify-center active:opacity-70 ${
                   active ? "bg-accent border border-primary/40" : ""
                 }`}>
-                <Copy size={14}>{sym}</Copy>
+                <ReactionMark symbol={sym} size={20}/>
               </Button>;
             })}
             {!showAllEmojis() ? (
@@ -164,7 +146,7 @@ export function CommunityChatRow(p: {
           class={`rounded-full px-2 py-0.5 flex-row items-center gap-1 border active:opacity-70 ${
             r.myMessageId ? "bg-accent border-primary/40" : "bg-card/90 border-border/60"
           }`}>
-          <Copy size={12}>{r.symbol}</Copy>
+          <ReactionMark symbol={r.symbol} size={15}/>
           <Copy size={10} bold={!!r.myMessageId} muted={!r.myMessageId}>{String(r.count)}</Copy>
         </Button>
       ))}
@@ -186,7 +168,7 @@ export function CommunityChatRow(p: {
       <ControlIcon name="chat" size={11} tone="link"/>
       <Copy size={11} bold class="text-obf-link">{`${replyCount} 条回复`}</Copy>
       {p.row.lastReplyTime ? (
-        <Copy size={10} muted>{shortClock(p.row.lastReplyTime)}</Copy>
+        <Copy size={11} muted>{shortClock(p.row.lastReplyTime)}</Copy>
       ) : null}
       <ControlIcon name="chevron" size={11} tone="muted"/>
     </Button>
@@ -204,19 +186,16 @@ export function CommunityChatRow(p: {
 
   const bubbleBody = (
     <View
+      testID={`im-message-${m.id}`}
       role="button"
       focusable
       onPress={p.onToggleSelect}
-      class={`max-w-[84%] ${bubbleRadius} px-3.5 py-2.5 gap-2 active:opacity-85 ${
-        p.mine
-          ? "bg-accent border border-primary/15"
-          : isAgent
-            ? "bg-secondary border border-primary/25"
-            : "bg-card border border-border/50"
+      class={`max-w-[88%] ${bubbleRadius} px-3.5 py-2.5 gap-2 active:opacity-85 ${
+        p.mine ? "bg-[#097976]" : isAgent ? "bg-obf-warning" : "bg-card"
       }`}
-      style={p.mine ? undefined : { boxShadow: "0 1px 2px rgba(0,0,0,0.05)" }}>
+      style={{ boxShadow: "0 2px 4px rgba(17,68,67,0.06)" }}>
       {parsed.quote ? (
-        <View class="flex-row items-stretch rounded-xl bg-secondary/70 px-2 py-1.5 gap-2">
+        <View class="flex-row items-stretch rounded-xl bg-card px-2 py-1.5 gap-2">
           <View class="w-[3px] rounded-full bg-obf-link/80"/>
           <View class="flex-1 min-w-0">
             <Copy size={12} muted lines={2}>{parsed.quote}</Copy>
@@ -246,8 +225,8 @@ export function CommunityChatRow(p: {
 
       {segments.caption ? (
         <Copy
-          size={15}
-          class={p.mine ? "text-accent-foreground" : ""}>
+          size={16}
+          class={p.mine ? "text-white" : ""}>
           {segments.caption}
         </Copy>
       ) : null}
@@ -281,30 +260,18 @@ export function CommunityChatRow(p: {
   );
 
   const isAdminRole = !isAgent && p.senderRole === "admin";
-  const peerHeaderClock = !p.mine && p.row.groupStart && !p.isDm ? shortClock(m.time) : "";
-  const showPeerOutsideFooter =
-    !p.mine &&
-    (!!p.linkedIssueId ||
-      (p.isDm && p.row.groupEnd) ||
-      (!p.row.groupStart && p.row.groupEnd));
+  const showTime = !p.row.showTimeDivider;
+  const peerHeaderClock = !p.mine && p.row.groupStart && !p.isDm && showTime ? shortClock(m.time) : "";
+  const outsideClock = showTime && p.row.groupEnd && (p.isDm || !p.row.groupStart);
 
-  const avatarNode = p.avatarUri ? (
-    <View class="h-8 w-8 rounded-full overflow-hidden border border-border/50 bg-card">
-      <Image src={p.avatarUri} style={{ width: 32, height: 32, objectFit: "cover" }}/>
-    </View>
-  ) : (
-    <View class={`h-8 w-8 rounded-full items-center justify-center ${isAgent ? "bg-accent border border-primary/25" : tone.bg}`}>
-      {isAgent
-        ? <ControlIcon name="now" size={14} tone="link"/>
-        : <Copy size={13} bold class={tone.fg}>{avatarInitial(p.senderName)}</Copy>}
-    </View>
-  );
+  const avatarNode = <IslandAvatar size={36} name={p.senderName} id={`dm:${m.senderId}`}
+    avatar={p.avatarUri} agent={isAgent}/>;
 
   return <View>
     {p.row.showTimeDivider && p.row.timeDividerLabel ? (
       <View class="pt-3 pb-1.5 items-center">
         <View class="rounded-full bg-background/75 px-2.5 py-0.5">
-          <Copy size={10} muted>{p.row.timeDividerLabel}</Copy>
+          <Copy size={11} muted>{p.row.timeDividerLabel}</Copy>
         </View>
       </View>
     ) : null}
@@ -314,25 +281,32 @@ export function CommunityChatRow(p: {
         <View class="items-end">
           {backlinkChip}
           {bubbleBody}
-          {isOptimistic || p.row.groupEnd || p.linkedIssueId ? (
+          {isOptimistic || (showTime && p.row.groupEnd) || p.linkedIssueId ? (
             <View class="mt-0.5 pr-1 flex-row items-center gap-1.5">
               {p.linkedIssueId ? (
                 <View class="rounded-md bg-background/80 px-1.5 py-0.5">
                   <Copy size={9} class="text-obf-link">已转议题</Copy>
                 </View>
               ) : null}
-              <Copy size={10} muted>{isOptimistic ? "发送中…" : shortClock(m.time)}</Copy>
+              {m.delivery === "unconfirmed" ? (
+                <Button testID="im-edit-unconfirmed" onPress={p.onEditUnconfirmed}
+                  class="py-2 px-2 rounded-xl bg-obf-warning active:opacity-70">
+                  <Copy size={12} bold class="text-obf-warning-ink">未确认 · 重新编辑</Copy>
+                </Button>
+              ) : <Copy size={11} muted>
+                {m.delivery === "queued" ? "等待发送…" : m.delivery === "sending" ? "发送中…" : shortClock(m.time)}
+              </Copy>}
             </View>
           ) : null}
           {reactionPills}
           {threadSummary}
-          {actionBar}
+          {actionBar()}
         </View>
       ) : (
         <View>
-          <View class="flex-row items-end gap-2">
-            <View class="w-8 items-center">
-              {p.row.groupEnd ? (
+          <View class="flex-row items-start gap-2">
+            <View class="w-9 items-center">
+              {p.row.groupStart ? (
                 <View style={{ position: "relative" }}>
                   {avatarNode}
                   {p.senderOnline && !isAgent ? (
@@ -347,7 +321,7 @@ export function CommunityChatRow(p: {
             <View class="flex-1 min-w-0 items-start">
               {p.row.groupStart && !p.isDm ? (
                 <View class="flex-row items-center gap-1.5 mb-1 pl-0.5">
-                  <Copy size={11} bold muted lines={1}>{p.senderName}</Copy>
+                  <Copy size={13} bold lines={1} class="max-w-[60%] text-accent-foreground">{p.senderName}</Copy>
                   {showRole ? (
                     <View class={`rounded-md px-1.5 py-0.5 ${
                       isAgent ? "bg-accent/70" : isAdminRole ? "bg-accent/75" : "bg-background/85"
@@ -361,7 +335,7 @@ export function CommunityChatRow(p: {
                     </View>
                   ) : null}
                   {peerHeaderClock ? (
-                    <Copy size={10} muted>{peerHeaderClock}</Copy>
+                    <Copy size={11} muted>{peerHeaderClock}</Copy>
                   ) : null}
                 </View>
               ) : null}
@@ -369,24 +343,22 @@ export function CommunityChatRow(p: {
               {bubbleBody}
             </View>
           </View>
-          <View class="pl-10 items-start">
-            {showPeerOutsideFooter ? (
+          <View class="pl-11 items-start">
+            {p.linkedIssueId || outsideClock ? (
               <View class="mt-0.5 pl-0.5 flex-row items-center gap-1.5">
                 {p.linkedIssueId ? (
                   <View class="rounded-md bg-background/80 px-1.5 py-0.5">
                     <Copy size={9} class="text-obf-link">已转议题</Copy>
                   </View>
                 ) : null}
-                {p.isDm && p.row.groupEnd ? (
-                  <Copy size={10} muted>{shortClock(m.time)}</Copy>
-                ) : !p.row.groupStart && p.row.groupEnd ? (
-                  <Copy size={10} muted>{shortClock(m.time)}</Copy>
+                {outsideClock ? (
+                  <Copy size={11} muted>{shortClock(m.time)}</Copy>
                 ) : null}
               </View>
             ) : null}
             {reactionPills}
             {threadSummary}
-            {p.selected ? actionBar : null}
+            {actionBar()}
           </View>
         </View>
       )}

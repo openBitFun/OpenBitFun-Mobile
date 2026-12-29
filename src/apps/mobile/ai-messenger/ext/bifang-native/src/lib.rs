@@ -77,7 +77,7 @@ mod bridge {
     static TOKIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     static RUNTIME: OnceLock<Result<Arc<BifangRuntime>, String>> = OnceLock::new();
 
-    fn tokio_rt() -> &'static tokio::runtime::Runtime {
+    pub(crate) fn tokio_rt() -> &'static tokio::runtime::Runtime {
         TOKIO_RT.get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)

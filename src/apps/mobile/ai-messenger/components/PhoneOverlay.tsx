@@ -1,11 +1,9 @@
-import { platform, safeArea, Scroll, signal, View } from "nsh";
+import { computed, Keyboard, reduceMotion, safeArea, Scroll, signal, View } from "nsh";
 import { Button } from "nsh/base";
 import { navigation } from "../navigation";
 import {
   communityImIndex,
   communitySnapshot,
-  communityStatus,
-  currentHousePlate,
   hapticSelection,
   markAllGuestbookRead,
   markAllMailboxRead,
@@ -20,14 +18,45 @@ import {
 } from "../store";
 import { ControlIcon, Copy } from "../ui";
 import { CommunitySheet, type CommunityTabKey } from "./CommunitySheet";
+import { UnreadCount } from "./IslandMessages";
 import { PhoneAssistantTab } from "./PhoneAssistantTab";
+import { totalCommunityUnread } from "../domain/communityWorld.ts";
 import type { VisitingCabinHost } from "../domain/world.ts";
 
 export type PhonePhase = "closed" | "raising" | "open" | "lowering";
 
-function liveClock(): string {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+// Native frames own the hand-off. A suspended or replaced surface must
+// never leave the player stuck waiting for the last frame.
+export function createPhoneTransition() {
+  const phase = signal<PhonePhase>("closed");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function cancelTimer() {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  }
+  function ready() {
+    if (phase() !== "raising") return;
+    cancelTimer();
+    phase.set("open");
+  }
+  function closed() {
+    if (phase() !== "lowering") return;
+    cancelTimer();
+    phase.set("closed");
+  }
+  function open(animated: boolean) {
+    if (phase() === "open" || phase() === "raising") return;
+    cancelTimer();
+    phase.set(animated ? "raising" : "open");
+    if (animated) timer = setTimeout(ready, 3600);
+  }
+  function close(animated: boolean) {
+    if (phase() === "closed" || phase() === "lowering") return;
+    cancelTimer();
+    phase.set(animated ? "lowering" : "closed");
+    if (animated) timer = setTimeout(closed, 3900);
+  }
+  return { phase, open, close, ready, closed, dispose: cancelTimer };
 }
 
 export function PhoneOverlay(p: {
@@ -44,94 +73,60 @@ export function PhoneOverlay(p: {
   onVisitCabin?: (host: VisitingCabinHost) => void;
   onOpenGuestbook: () => void;
 }) {
-  const localCommunityTab = signal<CommunityTabKey>(p.communityTab);
-  const phase = () => p.phase;
-  if (phase() === "closed") return null;
-
-  const isExpanded = () => phase() === "open";
-  const isIOS = platform.os === "ios";
+  const mounted = computed(() => p.phase !== "closed");
+  const isExpanded = () => p.phase === "open";
+  const communityVisible = computed(() => p.tab === "im" || p.tab === "community");
   const dmUnread = () =>
     communityImIndex().filter(i => i.space.startsWith("dm:") && i.newest > i.read).length;
-  const lobbyUnread = () =>
-    communityImIndex().filter(i => i.space === "lobby" && i.newest > i.read).length;
   const inboxUnread = () =>
     unreadMailboxCount() + unreadGuestbookCount() + phoneInboxAlerts().filter(a => !a.read).length;
 
-  const tabs: { key: PhoneTabKey; label: string; badge: number }[] = [
-    { key: "assistant", label: "毕方", badge: 0 },
-    { key: "im", label: "消息", badge: dmUnread() + lobbyUnread() },
-    { key: "inbox", label: "通知", badge: inboxUnread() },
-    { key: "community", label: "社区", badge: 0 },
+  const tabs: { key: PhoneTabKey; label: string; badge: () => number }[] = [
+    { key: "assistant", label: "毕方", badge: () => 0 },
+    { key: "im", label: "消息", badge: () => totalCommunityUnread(communityImIndex()) },
+    { key: "inbox", label: "通知", badge: inboxUnread },
+    { key: "community", label: "社区", badge: () => 0 },
   ];
 
   const effectiveCommunityTab = (): CommunityTabKey =>
-    p.tab === "im" ? "lobby" : (localCommunityTab() === "lobby" ? "members" : localCommunityTab());
+    p.tab === "im" ? "lobby" : (p.communityTab === "lobby" ? "members" : p.communityTab);
 
-  return <View
-    testID="phone-os-overlay"
-    class="absolute inset-0 bg-background"
-    style={{
-      opacity: isExpanded() ? 1 : 0,
-      transform: isExpanded() ? "scale(1) translateY(0px)" : "scale(0.86) translateY(36px)",
-      transitionProperty: "opacity, transform",
-      transitionTimingFunction: "spring(320, 28)",
-      pointerEvents: isExpanded() ? "auto" : "none",
-    }}>
-    {/* Diegetic Phone OS Top Status Bar */}
+  const renderPhone = () => <View testID="phone-os-overlay" class="flex-1 bg-background">
     <View
-      class="bg-card border-b border-border/50 px-4 pb-2.5 gap-2.5"
-      style={{ paddingTop: Math.max(12, safeArea().top + 4) }}>
-      <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2">
-          <Copy size={12} bold>{liveClock()}</Copy>
-          <View class="h-1.5 w-1.5 rounded-full bg-obf-success"/>
-          <Copy size={11} muted>{`${currentHousePlate().number} · ${communityStatus().connected ? "已连社区" : "离线模式"}`}</Copy>
-        </View>
-        <Button
-          testID="phone-put-down"
-          accessibilityLabel="放下手机"
-          onPress={() => { hapticSelection(); p.onClose(); }}
-          class={`h-8 rounded-full px-3 flex-row items-center gap-1 border border-border/70 active:opacity-70 ${
-            isIOS ? "bg-secondary/80" : "bg-secondary"
-          }`}>
-          <ControlIcon name="down" size={13} tone="muted"/>
-          <Copy size={11} bold>放下手机</Copy>
-        </Button>
-      </View>
-
-      {/* 4-tab Phone OS Switcher */}
-      <View class="flex-row rounded-2xl bg-secondary p-1 gap-1">
+      class="flex-row items-center px-3 gap-1 bg-card border-b border-border/50"
+      style={{ paddingTop: Math.max(8, safeArea().top + 2) }}>
+      <View class="flex-1 flex-row">
         {tabs.map(t => {
           const active = () => p.tab === t.key;
           return <Button
             testID={`phone-tab-${t.key}`}
             onPress={() => {
               hapticSelection();
+              Keyboard.dismiss();
               p.onTabChange(t.key);
               if (t.key === "im") {
                 p.onCommunityTabChange("lobby");
                 void refreshCommunityChat(p.chatSpace, true);
-              } else if (t.key === "community") {
-                const next: CommunityTabKey =
-                  localCommunityTab() === "lobby" ? "members" : localCommunityTab();
-                localCommunityTab.set(next);
-                p.onCommunityTabChange(next);
+              } else if (t.key === "community" && p.communityTab === "lobby") {
+                p.onCommunityTabChange("members");
               }
             }}
-            class={`flex-1 min-h-9 rounded-xl flex-row items-center justify-center gap-1 active:opacity-75 ${
-              active() ? "bg-card border border-border/60" : ""
-            }`}>
-            <Copy size={12} bold={active()} muted={!active()}>{t.label}</Copy>
-            {t.badge > 0 ? (
-              <View class="min-w-4 h-4 px-1 rounded-full bg-obf-warning-ink items-center justify-center">
-                <Copy size={9} bold class="text-primary-foreground">
-                  {t.badge > 9 ? "9+" : t.badge}
-                </Copy>
-              </View>
-            ) : null}
+            class="flex-1 h-12 flex-row items-center justify-center gap-1 active:opacity-60"
+            style={{ position: "relative" }}>
+            <Copy size={15} bold={active()} muted={!active()} class={active() ? "text-obf-link" : ""}>{t.label}</Copy>
+            {t.badge() > 0 ? <UnreadCount count={t.badge()}/> : null}
+            {active() ? <View class="h-[3px] w-6 rounded-full bg-obf-link" style={{ position: "absolute", bottom: 0 }}/> : null}
           </Button>;
         })}
       </View>
+      <Button testID="phone-put-down" accessibilityLabel="放下手机"
+        onPress={() => { hapticSelection(); p.onClose(); }}
+        class="min-h-11 justify-center active:opacity-60">
+        <View class="rounded-full px-2.5 h-8 bg-accent flex-row items-center gap-1">
+          <ControlIcon name="down" size={14} tone="accent"/>
+          <Copy size={12} bold class="text-accent-foreground">放下手机</Copy>
+        </View>
+      </Button>
     </View>
 
     {/* Phone Body */}
@@ -257,18 +252,20 @@ export function PhoneOverlay(p: {
             ))}
           </View>
         </Scroll>
-      ) : (
+      ) : null}
+      {communityVisible() ? (
         <CommunitySheet
           embedded
           open={isExpanded()}
           tab={effectiveCommunityTab()}
           chatSpace={p.chatSpace}
           onTabChange={next => {
-            localCommunityTab.set(next);
             p.onCommunityTabChange(next);
             if (next === "lobby") {
               p.onTabChange("im");
               void refreshCommunityChat(p.chatSpace, true);
+            } else if (p.tab === "im") {
+              p.onTabChange("community");
             }
           }}
           onChatSpaceChange={sp => {
@@ -285,7 +282,21 @@ export function PhoneOverlay(p: {
             p.onVisitCabin?.(host);
           }}
         />
-      )}
+      ) : null}
     </View>
+  </View>;
+
+  // Keep the fading layer mounted across frame events. Recreating it on
+  // "open" would draw the first frame of the UI at full opacity.
+  return <View class="absolute inset-0" style={{
+    opacity: isExpanded() ? 1 : 0,
+    transform: p.phase === "lowering" && !reduceMotion() ? "scale(0.70)" : "scale(1)",
+    transitionProperty: reduceMotion() ? "none" : "opacity, transform",
+    transitionDuration: reduceMotion() ? 0 : isExpanded() ? 320 : 360,
+    transitionDelay: p.phase === "lowering" && !reduceMotion() ? 35 : 0,
+    transitionTimingFunction: isExpanded() ? "ease-out" : "ease-in-out",
+    pointerEvents: isExpanded() ? "auto" : "none",
+  }}>
+    {mounted() ? renderPhone() : null}
   </View>;
 }

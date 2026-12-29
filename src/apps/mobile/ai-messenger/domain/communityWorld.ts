@@ -127,6 +127,8 @@ export interface CommunityChatMessage {
   ex?: string | null;
   kind?: "human" | "agent" | string;
   replyTo?: string | null;
+  /** Local text only. Server rows never carry a delivery state. */
+  delivery?: "queued" | "sending" | "sent" | "unconfirmed";
 }
 
 export interface CommunityReactionSummary {
@@ -586,25 +588,76 @@ export function totalCommunityUnread(items: readonly CommunityImIndexItem[]): nu
   return sum;
 }
 
+// Include already-read conversations and partners with no history. Index
+// entries can precede the first snapshot containing a new island resident.
+export function communityConversations(
+  snapshot: CommunitySnapshot,
+  index: readonly CommunityImIndexItem[],
+  messages: Readonly<Record<string, CommunityChatMessage[]>>,
+) {
+  const peers = new Map(snapshot.users.map(u => [u.id, u]));
+  const items = new Map(index.map(i => [i.space, i]));
+  const spaces = new Set(["lobby", ...items.keys(), ...Object.keys(messages)]);
+  for (const user of snapshot.users) spaces.add(dmSpaceForUser(user.id));
+  const conversations = [];
+  for (const space of spaces) {
+    const lobby = space === "lobby";
+    if (!lobby && !space.startsWith("dm:")) continue;
+    const id = space.slice(3);
+    const peer = lobby ? undefined : peers.get(id);
+    if (!lobby && (!id || id === snapshot.currentUserId || peer?.removed)) continue;
+    const item = items.get(space);
+    const last = messages[space]?.at(-1);
+    const unread = item ? Math.max(0, item.newest - item.read) : 0;
+    const time = Math.max(item?.time ?? 0, last ? Date.parse(last.time) || 0 : 0);
+    let preview = "";
+    if (last && (!item || last.seq >= item.newest)) {
+      const segments = parseCommunityMessageSegments(parseCommunityQuote(last.text).body, snapshot.baseUrl);
+      const text = parseCommunityEx(last.ex)?.kind === "emoji" ? "回应了一条消息"
+        : segments.caption || (segments.images.length ? "[图片]" : segments.files.length ? "[文件]" : "[链接]");
+      const from = last.senderId === snapshot.currentUserId ? "我" : lobby ? peers.get(last.senderId)?.name : "";
+      preview = (from ? from + " · " : "") + text.replace(/\s+/g, " ");
+    }
+    conversations.push({
+      space, peer, unread, time, preview,
+      name: lobby ? "社区大厅" : peer?.name || id,
+    });
+  }
+  // Keep the lobby pinned, then surface unread and recent DMs first.
+  return conversations.sort((a, b) =>
+    Number(b.space === "lobby") - Number(a.space === "lobby") ||
+    Number(b.unread > 0) - Number(a.unread > 0) ||
+    b.time - a.time || Number(!!b.peer?.online) - Number(!!a.peer?.online),
+  );
+}
+
 export function mergeCommunityChatMessages(
   existing: readonly CommunityChatMessage[],
   incoming: readonly CommunityChatMessage[],
   limit = 100,
+  replaceHistory = false,
 ): CommunityChatMessage[] {
-  const realIncoming = incoming.filter(m => !m.id.startsWith("optimistic:"));
-  const kept: CommunityChatMessage[] = [];
-  for (const m of existing) {
-    if (m.id.startsWith("optimistic:")) {
-      const mTs = Date.parse(m.time);
-      const replaced = realIncoming.some(r => {
-        if (r.senderId !== m.senderId || r.text.trim() !== m.text.trim()) return false;
-        const rTs = Date.parse(r.time);
-        return !Number.isFinite(mTs) || !Number.isFinite(rTs) || Math.abs(rTs - mTs) <= 30_000;
-      });
-      if (replaced) continue;
-    }
-    kept.push(m);
-  }
+  // A poll can finish between a tap and its acknowledgement. Even a full
+  // history refresh must retain local rows that have not appeared yet.
+  const local = (m: CommunityChatMessage) => m.id.startsWith("optimistic:");
+  const known = new Set(existing.map(m => m.id));
+  const echoes = incoming.filter(m => !local(m) && !known.has(m.id));
+  const kept = existing.filter(m => {
+    if (!local(m)) return !replaceHistory;
+    if (m.delivery === "queued") return true;
+    const at = Date.parse(m.time);
+    const index = echoes.findIndex(r => {
+      if (r.space !== m.space || r.senderId !== m.senderId ||
+          (r.ex || "") !== (m.ex || "") || r.text.trim() !== m.text.trim()) return false;
+      if (r.seq > 0 && r.seq <= Math.floor(m.seq)) return false;
+      const echoedAt = Date.parse(r.time);
+      return !Number.isFinite(at) || !Number.isFinite(echoedAt) || Math.abs(echoedAt - at) <= 30_000;
+    });
+    if (index < 0) return true;
+    // History has no client message ID. Consume a matching echo only once.
+    echoes.splice(index, 1);
+    return false;
+  });
   const byId = new Map<string, CommunityChatMessage>();
   const bySeq = new Map<number, string>();
   const upsert = (msg: CommunityChatMessage) => {
@@ -618,8 +671,10 @@ export function mergeCommunityChatMessages(
   };
   for (const m of kept) upsert(m);
   for (const m of incoming) upsert(m);
-  const merged = [...byId.values()].sort((a, b) => a.seq - b.seq);
-  return merged.length > limit ? merged.slice(merged.length - limit) : merged;
+  const all = [...byId.values()];
+  const history = all.filter(m => !local(m)).sort((a, b) => a.seq - b.seq);
+  // Do not evict in-flight text when the history window fills up.
+  return [...history.slice(Math.max(0, history.length - limit)), ...all.filter(local)];
 }
 
 export function recentPeerLobbyQuotes(

@@ -24,7 +24,7 @@ import { CommunitySheet, type CommunityTabKey } from "../components/CommunityShe
 import { NativeIslandView } from "../components/NativeIslandView";
 import { PetInteractBar } from "../components/PetInteractBar";
 import { PhoneNotificationBanner } from "../components/PhoneNotificationBanner";
-import { PhoneOverlay, type PhonePhase } from "../components/PhoneOverlay";
+import { createPhoneTransition, PhoneOverlay } from "../components/PhoneOverlay";
 import { WorldHubSheet } from "../components/WorldHubSheet";
 import { WorldInteractSheet } from "../components/WorldInteractSheets";
 import { WorldSplashOverlay } from "../components/WorldSplashOverlay";
@@ -126,7 +126,8 @@ export function WorldScreen() {
   const petActionSeq = signal<{ seq: number; kind: PetActionKind }>({ seq: 0, kind: "pet" });
   const petBarOpen = signal(false);
   const photoMode = signal(false);
-  const phonePhase = signal<PhonePhase>("closed");
+  const phone = createPhoneTransition();
+  const phonePhase = phone.phase;
   const phoneTab = signal<PhoneTabKey>("assistant");
   const creatorOpen = signal(false);
   const creatorFirstTime = signal(false);
@@ -144,7 +145,6 @@ export function WorldScreen() {
   let nextPetActionSeq = 0;
   let nextIntroSeq = 0;
   let transitionTimer: ReturnType<typeof setTimeout> | undefined;
-  let phoneTimer: ReturnType<typeof setTimeout> | undefined;
   const closeUp = signal(false);
   const islandOverview = signal(false);
   const nativePet = signal(0);
@@ -408,10 +408,13 @@ export function WorldScreen() {
     if (isLandscape() && keyboardFrame().height > 0) Keyboard.dismiss();
   });
 
-  // Pause 3D render loop only when app is backgrounded
+  // A pushed full-screen route can leave the home surface mounted.
+  const worldPaused = computed(() => lifecycle() !== "active" ||
+    navigation.routes().at(-1)?.name !== "home" ||
+    hubOpen() || !!activeSheet() || communityOpen() || phonePhase() === "open");
   effect(() => {
     if (!webReady()) return;
-    sendToWorld({ type: "set_paused", paused: lifecycle() !== "active" });
+    sendToWorld({ type: "set_paused", paused: worldPaused() });
   });
 
   // Celebrate when AI model or remote host connects
@@ -425,6 +428,8 @@ export function WorldScreen() {
     }
     wasModelReady = ready;
   });
+
+  const animatePhone = () => useNativeIsland() && gpuReady() && !reduceMotion();
 
   function openPhone(tab: PhoneTabKey = "assistant", chatSpace?: string) {
     hapticSelection();
@@ -440,23 +445,12 @@ export function WorldScreen() {
       communityTab.set("lobby");
       void refreshCommunityChat(chatSpace ?? communityChatSpace(), true);
     }
-    if (phoneTimer) clearTimeout(phoneTimer);
-    if (phonePhase() === "open") return;
-    phonePhase.set("raising");
-    phoneTimer = setTimeout(() => {
-      phonePhase.set("open");
-      phoneTimer = undefined;
-    }, 220);
+    phone.open(animatePhone());
   }
 
   function closePhone() {
-    if (phonePhase() === "closed" || phonePhase() === "lowering") return;
-    if (phoneTimer) clearTimeout(phoneTimer);
-    phonePhase.set("lowering");
-    phoneTimer = setTimeout(() => {
-      phonePhase.set("closed");
-      phoneTimer = undefined;
-    }, 200);
+    if (keyboardFrame().height > 0) Keyboard.dismiss();
+    phone.close(animatePhone());
   }
 
   // Bridge legacy openChat() calls (`worldDialogueMode === "veil"`) straight into the Phone OS assistant tab.
@@ -658,10 +652,7 @@ export function WorldScreen() {
         clearTimeout(transitionTimer);
         transitionTimer = undefined;
       }
-      if (phoneTimer !== undefined) {
-        clearTimeout(phoneTimer);
-        phoneTimer = undefined;
-      }
+      phone.dispose();
     };
   });
 
@@ -698,7 +689,7 @@ export function WorldScreen() {
         webReady.set(true);
         sendToWorld({ type: "sync_snapshot", snapshot: snap() });
         sendToWorld({ type: "set_stage_framing", visibleRatio: targetVisibleRatio() });
-        sendToWorld({ type: "set_paused", paused: lifecycle() !== "active" });
+        sendToWorld({ type: "set_paused", paused: worldPaused() });
         break;
       }
       case "interact":
@@ -837,12 +828,15 @@ export function WorldScreen() {
           snapshot={snap()}
           sceneSpace={worldSpace()}
           ratio={targetVisibleRatio()}
-          paused={hubOpen() || !!activeSheet() || communityOpen() || phonePhase() === "open"}
+          paused={worldPaused()}
           cameraMode={creatorOpen()
             ? (creatorCloseup() ? "creator-face" : "creator")
             : (closeUp() || photoMode()) && targetVisibleRatio() > 0.34 ? "closeup"
             : worldSpace() === "island" && islandOverview() ? "aerial" : "follow"}
-          phoneRaised={phonePhase() === "raising" || phonePhase() === "open"}
+          phoneActive={phonePhase() !== "closed"}
+          phoneRaised={animatePhone() && (phonePhase() === "raising" || phonePhase() === "open")}
+          onPhoneReady={phone.ready}
+          onPhoneClosed={phone.closed}
           creatorWalk={creatorOpen() && creatorWalk()}
           playerStyle={resolvePlayerStylePayload(playerCharacter())}
           petSeq={petSeq()}

@@ -2006,6 +2006,7 @@ function clearCommunityStateData(): void {
   communityImIndex.set([]);
   communityMessagesBySpace.set({});
   communityNewestSeqBySpace.set({});
+  textQueues.clear();
   communityRevokeOffsetMs.set(120_000);
   communityAvatarMap.set({});
   communityFilePreviewMap.set({});
@@ -2073,10 +2074,9 @@ const inFlightChatSpaces = new Set<string>();
 
 function sameChatList(a: readonly CommunityChatMessage[], b: readonly CommunityChatMessage[]): boolean {
   if (a.length !== b.length) return false;
-  if (a.length === 0) return true;
-  const aLast = a[a.length - 1]!;
-  const bLast = b[b.length - 1]!;
-  return a[0]!.id === b[0]!.id && aLast.id === bLast.id && aLast.seq === bLast.seq;
+  return a.every((m, i) => m.id === b[i]!.id && m.seq === b[i]!.seq &&
+    m.senderId === b[i]!.senderId && m.kind === b[i]!.kind &&
+    m.text === b[i]!.text && m.ex === b[i]!.ex && m.time === b[i]!.time);
 }
 
 function sameImIndex(a: readonly CommunityImIndexItem[], b: readonly CommunityImIndexItem[]): boolean {
@@ -2113,16 +2113,10 @@ export async function refreshCommunityChat(
     if (typeof res.revokeBefore === "number" && Number.isFinite(res.revokeBefore)) {
       communityRevokeOffsetMs.set(Math.max(0, Date.now() - res.revokeBefore));
     }
-    if (after !== undefined && res.newest < prevSeq) {
+    const full = after === undefined || res.newest < prevSeq;
+    if (after !== undefined && full) {
       res = await fetchCommunityMessages(space, undefined, undefined);
       if (session !== communitySession) return;
-      const replaced = mergeCommunityChatMessages([], res.messages);
-      if (!sameChatList(prevList, replaced)) {
-        communityMessagesBySpace.set({
-          ...communityMessagesBySpace(),
-          [space]: replaced,
-        });
-      }
     } else if (after !== undefined) {
       if (res.messages.length > 0) {
         const myId = communityStatus().currentUserId ?? "";
@@ -2197,21 +2191,13 @@ export async function refreshCommunityChat(
             });
           }
         }
-        const merged = mergeCommunityChatMessages(prevList, res.messages);
-        if (!sameChatList(prevList, merged)) {
-          communityMessagesBySpace.set({
-            ...communityMessagesBySpace(),
-            [space]: merged,
-          });
-        }
       }
-    } else {
-      const full = mergeCommunityChatMessages([], res.messages);
-      if (!sameChatList(prevList, full)) {
-        communityMessagesBySpace.set({
-          ...communityMessagesBySpace(),
-          [space]: full,
-        });
+    }
+    if (full || res.messages.length) {
+      const latest = communityMessagesBySpace()[space] ?? [];
+      const merged = mergeCommunityChatMessages(latest, res.messages, 100, full);
+      if (!sameChatList(latest, merged)) {
+        communityMessagesBySpace.set({ ...communityMessagesBySpace(), [space]: merged });
       }
     }
     if (res.newest !== prevSeq) {
@@ -2247,6 +2233,113 @@ export async function refreshCommunityChat(
   }
 }
 
+// A slow WebSocket handshake should never block the composer. Serialize only
+// the network calls for the same conversation, so consecutive taps keep order.
+export const communityChatTransport = {
+  send: sendCommunityMessage,
+  refresh: refreshCommunityChat,
+};
+const textQueues = new Map<string, Promise<boolean>>();
+let nextLocalText = 0;
+
+function updateLocalText(space: string, id: string, patch: Partial<CommunityChatMessage> | null) {
+  const all = communityMessagesBySpace();
+  const rows = all[space];
+  if (!rows?.some(m => m.id === id)) return; // History may have won the race.
+  communityMessagesBySpace.set({
+    ...all,
+    [space]: patch ? rows.map(m => m.id === id ? { ...m, ...patch } : m) : rows.filter(m => m.id !== id),
+  });
+}
+
+export function takeUnconfirmedText(space: string, id: string) {
+  const row = communityMessagesBySpace()[space]?.find(m => m.id === id && m.delivery === "unconfirmed");
+  if (!row || row.senderId !== communityStatus().currentUserId) return;
+  updateLocalText(space, id, null);
+  return row.text;
+}
+
+export function enqueueCommunityText(space: string, text: string, ex?: string): Promise<boolean> | null {
+  const trimmed = text.trim();
+  const { currentUserId, connected, baseUrl } = communityStatus();
+  const senderId = currentUserId ?? "";
+  if (!connected || !senderId || !trimmed || communityUploadingFile()) return null;
+  const session = communitySession;
+  const current = () => session === communitySession && communityStatus().connected &&
+    communityStatus().currentUserId === senderId && communityStatus().baseUrl === baseUrl;
+  const id = "optimistic:local-" + (++nextLocalText);
+  const previous = textQueues.get(space);
+  const all = communityMessagesBySpace();
+  const message: CommunityChatMessage = {
+    id, space, senderId, text: trimmed, ex, time: new Date().toISOString(),
+    seq: (communityNewestSeqBySpace()[space] ?? 0) + 0.5,
+    delivery: previous ? "queued" : "sending",
+  };
+  communityError.set(null);
+  communityMessagesBySpace.set({ ...all, [space]: [...(all[space] ?? []), message] });
+
+  async function deliver() {
+    if (!current()) return false;
+    if (previous) {
+      updateLocalText(space, id, {
+        delivery: "sending", time: new Date().toISOString(),
+        seq: (communityNewestSeqBySpace()[space] ?? 0) + 0.5,
+      });
+    }
+    try {
+      const sent = await communityChatTransport.send(space, trimmed, ex);
+      if (!current()) return false;
+      if (!sent.ok) throw new Error("社区未确认发送");
+      updateLocalText(space, id, { delivery: "sent", time: new Date(sent.time).toISOString() });
+      void reconcileCommunitySend(message, session);
+      return true;
+    } catch (err) {
+      if (!current()) return false;
+      // An acknowledgement can be lost even after successful delivery.
+      // Check history, never automatically submit the same text twice.
+      if (communityMessagesBySpace()[space]?.some(m => m.id === id)) {
+        updateLocalText(space, id, { delivery: "unconfirmed" });
+        communityError.set(err instanceof Error ? err.message : String(err));
+        void communityChatTransport.refresh(space, { markAsRead: true, silent: true });
+      }
+      return false;
+    }
+  }
+
+  const result = (previous ?? Promise.resolve()).then(deliver);
+  textQueues.set(space, result);
+  void result.then(() => {
+    if (textQueues.get(space) === result) textQueues.delete(space);
+  });
+  return result;
+}
+
+async function reconcileCommunitySend(message: CommunityChatMessage, session: number) {
+  const { space, text, senderId, ex } = message;
+  const current = () => session === communitySession && communityStatus().connected &&
+    communityStatus().currentUserId === senderId;
+  const shouldInvite = space === "lobby" && !ex?.startsWith("obf:1:emoji:") &&
+    (/@[^\n]+的助[手理]/.test(text) || /^obf:1:(?:both|thread):[a-f0-9]{32}$/.test(ex ?? ""));
+  const needsHistory = () => current() && (shouldInvite ||
+    communityMessagesBySpace()[space]?.some(m => m.id === message.id));
+  if (!needsHistory()) return;
+  await communityChatTransport.refresh(space, { markAsRead: true, silent: true });
+  if (!needsHistory()) return;
+  setTimeout(async () => {
+    if (!needsHistory()) return;
+    await communityChatTransport.refresh(space, { markAsRead: true, silent: true });
+    if (!current() || !shouldInvite) return;
+    const list = communityMessagesBySpace()[space] ?? [];
+    const matched = [...list].reverse().find(
+      m => m.id.startsWith("im-") && m.senderId === senderId && m.text.trim() === text && (m.ex || "") === (ex || ""),
+    );
+    if (matched) {
+      await inviteCommunityLobbyAssistant(matched.id).catch(() => {});
+      if (current()) void refreshCommunitySnapshot();
+    }
+  }, 700);
+}
+
 export async function sendCommunityChat(
   space: string,
   text: string,
@@ -2255,50 +2348,32 @@ export async function sendCommunityChat(
   const trimmed = text.trim();
   if (!trimmed || communitySending()) return false;
   const ex = options?.ex?.trim() || undefined;
-  const isReaction = !!ex?.startsWith("obf:1:emoji:");
+  const session = communitySession;
+  const startSeq = communityNewestSeqBySpace()[space] ?? 0;
   communitySending.set(true);
   communityError.set(null);
   try {
     const sent = await sendCommunityMessage(space, trimmed, ex);
+    if (session !== communitySession) return false;
     const prev = communityMessagesBySpace()[space] ?? [];
-    const curSeq = communityNewestSeqBySpace()[space] ?? 0;
     const myUserId = communityStatus().currentUserId ?? "";
     const optimistic: CommunityChatMessage = {
+      delivery: "sent",
       id: `optimistic:${sent.clientMsgId}`,
       space,
-      seq: curSeq + 0.5,
+      seq: startSeq + 0.5,
       senderId: myUserId,
       time: new Date(sent.time).toISOString(),
       text: sent.text,
       ex: sent.ex ?? ex ?? null,
     };
-    communityMessagesBySpace.set({
-      ...communityMessagesBySpace(),
-      [space]: mergeCommunityChatMessages(prev, [optimistic]),
-    });
-    await refreshCommunityChat(space, { markAsRead: true, silent: true });
-
-    const shouldInviteLobby =
-      space === "lobby" &&
-      !isReaction &&
-      (/@[^\n]+的助[手理]/.test(trimmed) ||
-        /^obf:1:(?:both|thread):[a-f0-9]{32}$/.test(ex ?? ""));
-
-    const reconcile = async () => {
-      if (!communityStatus().connected) return;
-      await refreshCommunityChat(space, { markAsRead: true, silent: true });
-      if (shouldInviteLobby) {
-        const list = communityMessagesBySpace()["lobby"] ?? [];
-        const matched = [...list].reverse().find(
-          m => m.id.startsWith("im-") && m.senderId === myUserId && m.text.trim() === trimmed,
-        );
-        if (matched) {
-          await inviteCommunityLobbyAssistant(matched.id).catch(() => {});
-          void refreshCommunitySnapshot();
-        }
-      }
-    };
-    setTimeout(() => { void reconcile(); }, 700);
+    // For uploads and reactions the poll can precede the send receipt.
+    const echoed = prev.some(m => !m.id.startsWith("optimistic:") && m.seq > startSeq &&
+      m.senderId === myUserId && m.text === optimistic.text && (m.ex || "") === (optimistic.ex || ""));
+    if (!echoed) {
+      communityMessagesBySpace.set({ ...communityMessagesBySpace(), [space]: [...prev, optimistic] });
+    }
+    void reconcileCommunitySend(optimistic, session);
     return true;
   } catch (err) {
     communityError.set(err instanceof Error ? err.message : String(err));

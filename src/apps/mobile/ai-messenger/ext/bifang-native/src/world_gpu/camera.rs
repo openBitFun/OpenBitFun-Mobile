@@ -31,7 +31,6 @@ pub enum CameraMode {
     Aerial,
     Closeup,
     Focus,
-    Phone,
     Creator,
     CreatorFace,
 }
@@ -245,10 +244,6 @@ impl CameraRig {
         }
         self.mode = mode;
         match (self.scene_space, mode) {
-            (_, CameraMode::Phone) => {
-                self.target_elevation = 0.16;
-                self.target_distance = 2.65;
-            }
             (_, CameraMode::Creator) => {
                 self.target_azimuth = 0.26;
                 self.target_elevation = 0.11;
@@ -327,6 +322,30 @@ impl CameraRig {
             || (self.elevation - self.target_elevation).abs() > 0.002
             || (self.distance - self.target_distance).abs() > 0.01
             || (self.visible_ratio - self.smooth_visible_ratio).abs() > 0.003
+    }
+
+    /// Apply the phone move after the normal rig. The underlying orbit,
+    /// framing and zoom keep running and are intact on the return trip.
+    pub(super) fn phone_view(&mut self, player: Vec3, progress: f32) {
+        use super::motion::smooth;
+        let t = smooth(0.0, 0.38, progress);
+        if t == 0.0 {
+            return;
+        }
+        // Rise over the crown before settling at eye height. Preserve the
+        // viewing direction so the horizon never spins around the player.
+        let forward = (self.smooth_target - self.cam_pos).normalize_or(Vec3::NEG_Z);
+        let flat = Vec3::new(forward.x, 0.0, forward.z).normalize_or(Vec3::NEG_Z);
+        let eye = player + Vec3::Y * 1.00;
+        let travel = t * (1.85 - 0.85 * t);
+        let clearance = smooth(0.0, 0.22, progress) * (1.0 - smooth(0.28, 0.48, progress));
+        self.cam_pos = self.cam_pos.lerp(eye, travel) + Vec3::Y * (0.46 * clearance);
+        let tilt = 0.08 + 0.24 * smooth(0.30, 0.72, progress);
+        let gaze = forward.lerp(flat - tilt * Vec3::Y, t);
+        self.view = Mat4::look_at_rh(self.cam_pos, self.cam_pos + gaze, Vec3::Y);
+        self.proj.z_axis.y *= 1.0 - t;
+        self.vp = self.proj * self.view;
+        self.inv_vp = self.vp.inverse();
     }
 
     pub fn cam_pos(&self) -> Vec3 {
@@ -425,7 +444,6 @@ impl CameraRig {
             self.distance = damp(self.distance, self.target_distance, 9.0, dt);
 
             let desired = match (self.scene_space, self.mode) {
-                (_, CameraMode::Phone) => player + Vec3::new(0.0, 0.68, 0.0),
                 (_, CameraMode::Creator) => player + Vec3::Y * 0.61,
                 (_, CameraMode::CreatorFace) => player + Vec3::Y * 0.985,
                 (SceneSpace::Cabin, CameraMode::Aerial) => Vec3::new(0.25, 0.72, -0.15),
@@ -440,7 +458,7 @@ impl CameraRig {
                 (SceneSpace::Island, CameraMode::Focus) => self.focus_pos + Vec3::new(0.0, 0.56, 0.0),
                 (SceneSpace::Island, CameraMode::Follow) => player + Vec3::new(0.0, 0.45, 0.0),
             };
-            let lerp_k = if matches!(self.mode, CameraMode::Closeup | CameraMode::Phone | CameraMode::Creator | CameraMode::CreatorFace) {
+            let lerp_k = if matches!(self.mode, CameraMode::Closeup | CameraMode::Creator | CameraMode::CreatorFace) {
                 12.5
             } else {
                 7.5
@@ -455,7 +473,7 @@ impl CameraRig {
             48.0_f32
         } else if matches!(self.mode, CameraMode::CreatorFace) {
             34.0_f32
-        } else if matches!(self.mode, CameraMode::Creator | CameraMode::Closeup | CameraMode::Phone) {
+        } else if matches!(self.mode, CameraMode::Creator | CameraMode::Closeup) {
             36.0_f32
         } else {
             42.0_f32
@@ -499,7 +517,7 @@ impl CameraRig {
             let fit = 13.9 / ((fov_deg.to_radians() * 0.5).tan() * aspect.clamp(0.30, 1.0));
             let follow = if aspect < 0.75 { 1.18 } else { 1.0 };
             self.distance * (follow + ((fit / 17.6).max(1.0) - follow) * self.overview_blend)
-        } else if aspect < 0.75 && !matches!(self.mode, CameraMode::Closeup | CameraMode::Phone | CameraMode::Creator | CameraMode::CreatorFace) {
+        } else if aspect < 0.75 && !matches!(self.mode, CameraMode::Closeup | CameraMode::Creator | CameraMode::CreatorFace) {
             self.distance * 1.18
         } else {
             self.distance
@@ -515,7 +533,7 @@ impl CameraRig {
         self.view = Mat4::look_at_rh(self.cam_pos, self.smooth_target, Vec3::Y);
         let mut proj = Mat4::perspective_rh(fov_deg.to_radians(), aspect, 0.2, 160.0);
 
-        if !matches!(self.mode, CameraMode::Closeup | CameraMode::Phone) {
+        if !matches!(self.mode, CameraMode::Closeup) {
             let top_safe = 0.08_f32;
             let center_y = if creator {
                 (creator_top + self.visible_ratio) * 0.5
