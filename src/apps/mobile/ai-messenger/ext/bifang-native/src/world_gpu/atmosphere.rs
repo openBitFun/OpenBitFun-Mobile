@@ -157,7 +157,7 @@ impl MoodState {
                 sun_intensity: 2.0,
                 sun_dir: Vec3::new(12.0, 18.0, 9.0).normalize(),
                 hemi_sky: hex_to_linear(0xD6EDFF),
-                hemi_ground: hex_to_linear(0x76995D),
+                hemi_ground: hex_to_linear(0x948574),
                 hemi_intensity: 0.94,
                 env_intensity: 0.48,
                 exposure: 0.98,
@@ -215,15 +215,15 @@ impl MoodState {
                 sky_bot: hex_to_linear(0x2D416B),
                 fog_color: hex_to_linear(0x1A2947),
                 fog_density: 0.0145,
-                sun_color: hex_to_linear(0xA6C4FF),
-                sun_intensity: 1.05,
+                sun_color: hex_to_linear(0x90ABF0),
+                sun_intensity: 0.83,
                 sun_dir: Vec3::new(-10.0, 14.0, -9.0).normalize(),
                 hemi_sky: hex_to_linear(0x486AA6),
                 hemi_ground: hex_to_linear(0x2E2C36),
                 hemi_intensity: 0.90,
-                env_intensity: 0.26,
-                exposure: 1.06,
-                lamp_color: hex_to_linear(0xFFC66E),
+                env_intensity: 0.17,
+                exposure: 1.01,
+                lamp_color: hex_to_linear(0xFFBF76),
                 lamp_intensity: 3.3,
                 rim_color: hex_to_linear(0x8CC2FF),
                 cloud_color: hex_to_linear(0x4A5F8C),
@@ -380,12 +380,14 @@ pub fn build_material_palette(
     // 5 MetalTrim, 6 RoofTile, 7 FabricAccent, 8 WoodWarm, 9 PlasterWall,
     // 10 Cliff, 11 LanternGlow, 12 Grass, 13 Sand, 14 PlazaStone,
     // 15 MonitorFrame, 16 WindowGlow, 17 GlassTint, 18 HoloAccent, 19 DeskSurface
-    let hexes: [u32; 20] = if is_starlight {
+    // 20 CoralCanvas, 21 IvoryCanvas, 22 GlazedTeal, 23 HoneyOak, 24 Clay, 25 Marigold
+    let hexes: [u32; super::glb::MATERIAL_COUNT] = if is_starlight {
         [
             0x29756B, 0x4A3E3C, 0x429C91, 0x536280, 0x222938,
             0x7DD3FC, 0x465887, 0x2DD4BF, 0x7D5A42, 0xC8D2E3,
             0x30394F, 0xFFD07A, 0x2D615A, 0x5D6578, 0x434F69,
             0x161C28, 0xFFCF70, 0x38BDF8, 0x22D3EE, 0x353F57,
+            0xCC7691, 0xC9D9ED, 0x326883, 0xA7785E, 0xBA6774, 0xF9B967,
         ]
     } else if is_nordic {
         [
@@ -393,32 +395,40 @@ pub fn build_material_palette(
             0xD4A85D, 0x56828F, 0x4A7882, 0xC2AC92, 0xF2E9DC,
             0xB09679, 0xFFE4A8, 0x7EAB8F, 0xE6CFA2, 0xE0E7EA,
             0x333F52, 0xFFDF9E, 0xAEDFF0, 0x38BDF8, 0xE2D0B6,
+            0xCD816F, 0xF5ECDC, 0x416C76, 0xC69875, 0xBC6D54, 0xEAB36D,
         ]
     } else {
         [
-            0x4FA162, 0x825A3C, 0x78BE6D, 0xC9BBA3, 0x6B472F,
-            0xD4A85D, 0xD46B4C, 0x439189, 0xC08A54, 0xF2E9DC,
-            0xB09679, 0xFFE4A8, 0x74BE65, 0xE6CFA2, 0xDCD3C3,
-            0x333F52, 0xFFDF9E, 0xAEDFF0, 0x38BDF8, 0xE2D0B6,
+            0x448867, 0x80573C, 0x84B962, 0xCBBCA4, 0x704934,
+            0xE6AE5A, 0xD46B4C, 0x438E89, 0xC88C54, 0xF2E9DC,
+            0xA99E91, 0xFFE4A8, 0x86B868, 0xE6CFA2, 0xDCD3C3,
+            0x333F52, 0xFFDF9E, 0xAEDFF0, 0x38BDF8, 0xE9B77C,
+            0xE27058, 0xFFF1D8, 0x286C79, 0xBD7D47, 0xBC523B, 0xFFB541,
         ]
     };
 
     let mut out = [MaterialGpu {
         color_emissive: [1.0, 1.0, 1.0, 0.0],
         params: [0.8, 0.0, 0.0, 0.0],
-    }; 20];
+    }; super::glb::MATERIAL_COUNT];
 
     for (i, hex) in hexes.iter().enumerate() {
         let rgb = hex_to_linear(*hex);
         // params = [roughness, metallic, tex_layer, bump_scale]
         let (emissive, rough, metal, layer, bump) = match i {
             0 | 2 => (0.0, 0.82, 0.0, 9.0, 0.045), // foliage
-            1 | 4 | 8 | 19 => (0.0, 0.72, 0.0, 4.0, 0.055), // wood & desk
-            3 | 10 => (0.0, 0.86, 0.0, 3.0, 0.065), // path stone & cliff
+            8 => (0.0, 0.68, 0.0, 4.0, 0.064), // plank flooring
+            1 | 4 => (0.0, 0.64, 0.0, 10.0, 0.075), // continuous grain
+            19 | 23 => (0.0, 0.42, 0.0, 10.0, 0.102), // oiled wood
+            22 => (0.0, 0.29, 0.04, 0.0, 0.0), // glazed ceramic
+            24 => (0.0, 0.59, 0.0, 6.0, 0.035), // terracotta
+            25 => (0.0, 0.52, 0.0, 0.0, 0.0),
+            3 => (0.0, 0.86, 0.0, 3.0, 0.065), // paving
+            10 => (0.0, 0.80, 0.0, super::textures::TEX_SHALE as f32, 0.105),
             14 => (0.0, 0.84, 0.0, 2.0, 0.075), // plaza stone
             5 => (0.0, 0.24, 0.82, 0.0, 0.0), // brass/chrome metal trim
             6 => (0.0, 0.74, 0.0, 5.0, 0.11), // roof tile
-            7 => (0.0, 0.86, 0.0, 8.0, 0.05), // fabric
+            7 | 20 | 21 => (0.0, 0.88, 0.0, 8.0, 0.087), // fabric
             9 => (0.0, 0.88, 0.0, 6.0, 0.04), // plaster
             11 => (if is_dark { 2.5 } else { 0.75 }, 0.28, 0.0, 0.0, 0.0), // lantern glow
             12 => (0.0, 0.90, 0.0, 1.0, 0.045), // grass
@@ -458,4 +468,28 @@ pub fn grass_tuft_color(preset: ScenePreset, theme: IslandTheme) -> Vec3 {
     } else {
         0x6EB860
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::textures::{TEX_FABRIC, TEX_GRAIN, TEX_LAYERS, TEX_SHALE};
+
+    #[test]
+    fn surfaces_keep_their_texture_layers_across_palettes_and_time() {
+        for theme in [IslandTheme::WarmWood, IslandTheme::NordicMist, IslandTheme::MidnightStudio] {
+            for time in [TimeOfDay::Morning, TimeOfDay::Afternoon, TimeOfDay::Evening, TimeOfDay::Night] {
+                let mats = build_material_palette(ScenePreset::WarmCove, theme, time);
+                assert!(mats.iter().all(|m| (0.0..TEX_LAYERS as f32).contains(&m.params[2])));
+                assert_eq!(mats[10].params[2], TEX_SHALE as f32);
+                assert_ne!(mats[3].params[2], mats[10].params[2]);
+                for i in [7, 20, 21] {
+                    assert_eq!(mats[i].params[2], TEX_FABRIC as f32);
+                }
+                for i in [19, 23] {
+                    assert_eq!(mats[i].params[2], TEX_GRAIN as f32);
+                }
+            }
+        }
+    }
 }

@@ -1,10 +1,9 @@
 import { platform, safeArea, View } from "nsh";
 import { Button } from "nsh/base";
+import type { PetActionKind } from "../domain/petReactions.ts";
 import type { WorldSpace } from "../domain/world.ts";
 import { hapticSelection } from "../store";
 import { ControlIcon, Copy } from "../ui";
-
-export type PetActionKind = "pet" | "feed" | "play" | "wave";
 
 export function PetInteractBar(p: {
   open: boolean;

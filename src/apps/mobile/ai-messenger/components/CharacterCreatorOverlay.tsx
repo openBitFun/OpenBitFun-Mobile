@@ -24,10 +24,16 @@ const TABS: readonly { key: CreatorTab; label: string }[] = [
   { key: "accessory", label: "配饰" },
 ];
 
+export function creatorDrawerHeight() {
+  return Math.round(Math.min(415, Math.max(300, windowSize().height * 0.47))) + Math.max(12, safeArea().bottom);
+}
+
 export function CharacterCreatorOverlay(p: {
   open: boolean;
   firstTime: boolean;
   closeup?: boolean;
+  walking?: boolean;
+  onToggleWalk?: () => void;
   onToggleCloseup?: () => void;
   onCameraHint?: (closeup: boolean) => void;
   onConfirm: () => void;
@@ -43,8 +49,6 @@ export function CharacterCreatorOverlay(p: {
     : "bg-card/90 border border-border/70";
 
   if (!p.open) return null;
-
-  const drawerHeight = Math.round(Math.min(415, Math.max(340, windowSize().height * 0.47)));
 
   return <View
     testID="character-creator-overlay"
@@ -95,12 +99,22 @@ export function CharacterCreatorOverlay(p: {
         </View>
       </View>
 
-      <View class="items-center" style={{ pointerEvents: "none" }}>
-        <View
-          class="rounded-full px-3 py-1 border border-white/40"
-          style={isIOS ? { backgroundColor: "rgba(20, 28, 36, 0.30)" } : { backgroundColor: "rgba(20, 28, 36, 0.45)" }}>
-          <Copy size={11} class="text-white">左右滑动可 360° 旋转预览 · 点击挥手</Copy>
+      <View class="flex-row items-center justify-center gap-2" style={{ pointerEvents: "box-none" }}>
+        <View class="rounded-full px-3 py-1 border border-white/40"
+          style={{ pointerEvents: "none", backgroundColor: "rgba(20, 48, 47, 0.46)" }}>
+          <Copy size={11} class="text-white">左右滑动旋转 · 点击挥手</Copy>
         </View>
+        {!p.closeup && p.onToggleWalk ? (
+          <Button
+            testID="creator-walk-toggle"
+            accessibilityLabel={p.walking ? "停止试走" : "预览走路动作"}
+            onPress={() => { hapticSelection(); p.onToggleWalk?.(); }}
+            class="h-9 rounded-full px-3 flex-row items-center gap-1 active:opacity-70"
+            style={{ backgroundColor: p.walking ? "#D1EEE8" : "#FFFFFF" }}>
+            <ControlIcon name={p.walking ? "stop" : "walk"} size={15} tone="link"/>
+            <Copy size={12} bold>{p.walking ? "站好" : "试走"}</Copy>
+          </Button>
+        ) : null}
       </View>
     </View>
 
@@ -109,7 +123,7 @@ export function CharacterCreatorOverlay(p: {
       testID="creator-drawer"
       class="rounded-t-3xl bg-card/95 border-t border-border/80 px-4 pt-3.5"
       style={{
-        height: drawerHeight + Math.max(12, safeArea().bottom),
+        height: creatorDrawerHeight(),
         paddingBottom: Math.max(16, safeArea().bottom + 8),
         boxShadow: "0 -12px 32px rgba(0, 0, 0, 0.14)",
       }}>

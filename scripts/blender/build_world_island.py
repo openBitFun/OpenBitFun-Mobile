@@ -3,7 +3,7 @@
 Build the upgraded stylized designer-toy 3D open-world island ("Bifang World Island")
 with:
   - Architectural craft (eaves, rafters, stone chimney, glowing arched window, knee-braces)
-  - Cached CC0 Kenney furniture (sofa, coffee machine, ergonomic chairs, wide monitors, keyboards)
+  - Built-in reading terrace, two-cup tea setting, studio chairs and keyboards
   - Draped festoon fairy string lights around the central plaza
   - Organic branching trees with multi-puff crowns, bushes, and moored wooden rowboat
   - World-space box-projected UVs (TEXCOORD_0)
@@ -23,7 +23,6 @@ from mathutils.bvhtree import BVHTree
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
-CC0_DIR = SCRIPT_DIR / ".cc0-cache"
 OUT_DIR = REPO_ROOT / "src/apps/mobile/ai-messenger/world-scene/assets"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 OUT_GLB = OUT_DIR / "world_island.glb"
@@ -119,6 +118,12 @@ def init_materials():
     make_mat("M_DeskSurface", "#e6d4ba", roughness=0.58)
     make_mat("M_MonitorFrame", "#333f52", roughness=0.38, metallic=0.45)
     make_mat("M_FabricAccent", "#46948c", roughness=0.88)
+    make_mat("M_CoralCanvas", "#d9583f", roughness=0.92)
+    make_mat("M_IvoryCanvas", "#fff0cc", roughness=0.92)
+    make_mat("M_GlazedTeal", "#206e73", roughness=0.29)
+    make_mat("M_HoneyOak", "#bd7d47", roughness=0.44)
+    make_mat("M_Clay", "#bc523b", roughness=0.59)
+    make_mat("M_Marigold", "#ffb541", roughness=0.52)
     make_mat("M_FoliageA", "#56a868", roughness=0.82)
     make_mat("M_FoliageB", "#7ec472", roughness=0.80)
     make_mat("M_Trunk", "#855d3f", roughness=0.88)
@@ -340,107 +345,6 @@ def join_children_preserve_empty(empty_obj, target_name, pivot_three=None):
     return joined
 
 
-def remap_cc0_material(mat, role_hint=""):
-    if role_hint == "sofa":
-        return MATS["M_FabricAccent"]
-    if role_hint == "chair":
-        low = (mat.name if mat else "").lower()
-        return MATS["M_FabricAccent"] if "blue" in low or "cloth" in low else MATS["M_MonitorFrame"]
-    if role_hint == "desk":
-        return MATS["M_DeskSurface"]
-    if role_hint == "coffee":
-        low = (mat.name if mat else "").lower()
-        return MATS["M_MetalTrim"] if "metal" in low or "grey" in low else MATS["M_MonitorFrame"]
-    if role_hint == "monitor":
-        return MATS["M_MonitorFrame"]
-    if role_hint == "keyboard":
-        return MATS["M_PlasterWall"]
-    if mat is None:
-        return MATS["M_WoodWarm"]
-    low = mat.name.lower()
-    if any(k in low for k in ["wood", "brown", "oak"]):
-        return MATS["M_WoodWarm"]
-    if any(k in low for k in ["carpet", "fabric", "cloth"]):
-        return MATS["M_FabricAccent"]
-    if any(k in low for k in ["metal", "silver", "steel"]):
-        return MATS["M_MetalTrim"]
-    if any(k in low for k in ["white", "cream"]):
-        return MATS["M_PlasterWall"]
-    if any(k in low for k in ["dark", "black"]):
-        return MATS["M_MonitorFrame"]
-    return MATS["M_WoodWarm"]
-
-
-def place_cc0_glb(rel_path: str, tx: float, ty: float, tz: float, target_max=None, target_h=None, rot_y_deg=0.0, role_hint="", parent=None):
-    glb_path = CC0_DIR / rel_path
-    if not glb_path.exists():
-        print(f"[warn] Missing CC0: {rel_path}")
-        return None
-    before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=str(glb_path))
-    imported = [o for o in bpy.data.objects if o not in before]
-    meshes = [o for o in imported if o.type == "MESH"]
-    if not meshes:
-        return None
-
-    # Detach and apply transforms into a single joined mesh
-    bpy.ops.object.select_all(action="DESELECT")
-    for m in meshes:
-        world_m = m.matrix_world.copy()
-        m.parent = None
-        m.matrix_world = world_m
-        m.select_set(True)
-    for o in imported:
-        if o.type != "MESH":
-            bpy.data.objects.remove(o, do_unlink=True)
-
-    bpy.context.view_layer.objects.active = meshes[0]
-    if len(meshes) > 1:
-        bpy.ops.object.join()
-    obj = bpy.context.active_object
-
-    # Clear imported materials cleanly to semantic PBR materials
-    new_mats = []
-    for slot in obj.material_slots:
-        new_mats.append(remap_cc0_material(slot.material, role_hint))
-    if not new_mats:
-        new_mats = [remap_cc0_material(None, role_hint)]
-    for i, nm in enumerate(new_mats):
-        if i < len(obj.material_slots):
-            obj.material_slots[i].material = nm
-        else:
-            obj.data.materials.append(nm)
-
-    # Rotate first
-    obj.rotation_euler = Euler((0.0, 0.0, math.radians(rot_y_deg)), "XYZ")
-    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
-
-    # Compute world bbox and scale uniformly
-    corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
-    xs = [c.x for c in corners]
-    ys = [c.y for c in corners]
-    zs = [c.z for c in corners]
-    sx, sy, sz = max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs)
-    scale = 1.0
-    if target_h and sz > 1e-4:
-        scale = target_h / sz
-    elif target_max and max(sx, sy, sz) > 1e-4:
-        scale = target_max / max(sx, sy, sz)
-    obj.scale = (scale, scale, scale)
-    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-
-    # Recenter X/Y and seat bottom Z cleanly at ty
-    corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
-    cx = 0.5 * (min(c.x for c in corners) + max(c.x for c in corners))
-    cy = 0.5 * (min(c.y for c in corners) + max(c.y for c in corners))
-    min_z = min(c.z for c in corners)
-    target = to_bl(tx, ty, tz)
-    obj.location += Vector((target.x - cx, target.y - cy, target.z - min_z))
-    bpy.ops.object.transform_apply(location=True, rotation=False, scale=False)
-    if parent:
-        obj.parent = parent
-    return obj
-
 
 # ---------------------------------------------------------------------------
 # Terrain mesh
@@ -515,18 +419,60 @@ def build_island_terrain():
 # ---------------------------------------------------------------------------
 # Central Plaza, Terraces, Paths, Coastal Pier & Moored Rowboat
 # ---------------------------------------------------------------------------
+def add_inlay(name, root, vertices, faces, material):
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata([to_bl(*p) for p in vertices], [], faces)
+    mesh.materials.append(MATS[material])
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.parent = root
+    return obj
+
+
+def build_wind_rose(root):
+    """Flush plaza inlay. The four long points mark north, east, south and west."""
+    def point(angle, radius, y):
+        return (radius * math.cos(angle), y, -radius * math.sin(angle))
+
+    def ring(name, inner, outer, y, materials, count=64):
+        for k, material in enumerate(materials):
+            vertices, faces = [], []
+            for i in range(k, count, len(materials)):
+                j = len(vertices)
+                a, b = math.tau * i / count, math.tau * (i + 1) / count
+                vertices.extend([point(a, inner, y), point(a, outer, y),
+                                 point(b, outer, y), point(b, inner, y)])
+                faces.append((j, j+1, j+2, j+3))
+            add_inlay(name, root, vertices, faces, material)
+
+    add_cyl("Plaza_Dial", 0, 0.040, 0, 2.29, 2.29, 0.016, "M_GlazedTeal", segs=64,
+            parent=root, smooth=False, bevel=0)
+    ring("Plaza_Edge", 2.23, 2.29, 0.051, ["M_MetalTrim"])
+    ring("Plaza_Checks", 2.01, 2.18, 0.051, ["M_Clay", "M_PlasterWall"])
+    ring("Plaza_Bead", 1.92, 1.97, 0.051, ["M_DeskSurface"])
+    ring("Plaza_Face", 0.91, 1.88, 0.051, ["M_PlasterWall"])
+    ring("Plaza_Inner", 0.98, 1.02, 0.053, ["M_MetalTrim"])
+    for side, material in [(-1, "M_Marigold"), (1, "M_Clay")]:
+        vertices, faces = [], []
+        for i in range(8):
+            a = i * math.pi / 4
+            tip = 1.78 if i % 2 == 0 else 1.22
+            j = len(vertices)
+            vertices.extend([point(a, 0, 0.056), point(a, tip, 0.056),
+                             point(a + side * math.pi / 8, 0.49, 0.056)])
+            faces.append((j, j + 1, j + 2) if side > 0 else (j, j + 2, j + 1))
+        add_inlay("Plaza_Rose", root, vertices, faces, material)
+    add_cyl("Plaza_Boss", 0, 0.055, 0, 0.24, 0.26, 0.010, "M_MetalTrim",
+            segs=24, parent=root, smooth=False, bevel=0)
+    add_cyl("Plaza_Enamel", 0, 0.060, 0, 0.17, 0.17, 0.006, "M_GlazedTeal",
+            segs=24, parent=root, smooth=False, bevel=0)
+
+
 def build_plaza_and_paths():
     root = make_empty("PlazaAndPaths")
 
     add_cyl("Plaza_Base", 0.0, 0.012, 0.0, 4.95, 5.15, 0.06, "M_PlazaStone", segs=32, parent=root, smooth=False, bevel=0.018)
-    add_cyl("Plaza_InnerRing", 0.0, 0.025, 0.0, 2.25, 2.30, 0.045, "M_PathStone", segs=28, parent=root, smooth=False, bevel=0.01)
-    add_cyl("Plaza_CenterAccent", 0.0, 0.032, 0.0, 0.72, 0.72, 0.04, "M_WoodWarm", segs=28, parent=root, smooth=False, bevel=0.008)
-    # Plaza compass mosaic rim: beveled outer stone border, terracotta inlay ring & brass cardinal ticks
-    add_torus("Plaza_MosaicRim", 0.0, 0.042, 0.0, 2.28, 0.055, "M_PlazaStone", major_segs=28, minor_segs=6, parent=root, smooth=True)
-    add_torus("Plaza_MosaicInnerAccent", 0.0, 0.046, 0.0, 0.79, 0.036, "M_RoofTile", major_segs=24, minor_segs=6, parent=root, smooth=True)
-    for c_idx, c_ang in enumerate((0, 90, 180, 270)):
-        crad = math.radians(c_ang)
-        add_box(f"Plaza_CompassTick_{c_idx}", math.cos(crad) * 1.50, 0.046, math.sin(crad) * 1.50, 0.42, 0.028, 0.09, "M_MetalTrim", bevel=0.0, rot_y_deg=-c_ang, parent=root)
+    build_wind_rose(root)
 
     cy = 0.28
     add_cyl("Cabin_Deck", -4.6, cy - 0.14, -4.0, 3.25, 3.45, 0.32, "M_WoodWarm", segs=28, parent=root, smooth=False, bevel=0.03)
@@ -550,7 +496,7 @@ def build_plaza_and_paths():
     pier_y = 0.14
     for i in range(13):
         pz = 7.82 + i * 0.32
-        add_box(f"Pier_Plank_{i}", 0.0, pier_y - 0.035, pz, 2.34, 0.07, 0.27, "M_WoodWarm" if i % 2 == 0 else "M_WoodDark", bevel=0.0, parent=root)
+        add_box(f"Pier_Plank_{i}", 0.0, pier_y - 0.035, pz, 2.34, 0.07, 0.27, "M_WoodWarm" if i % 2 == 0 else "M_HoneyOak", bevel=0.0, parent=root)
     for sx in (-0.98, 0.98):
         add_box(f"Pier_Beam_{sx:.1f}", sx, pier_y - 0.12, 9.85, 0.16, 0.12, 4.10, "M_WoodDark", bevel=0.01, parent=root)
         for pz in (8.2, 9.8, 11.45):
@@ -563,21 +509,62 @@ def build_plaza_and_paths():
         add_sphere(f"Pier_Lantern_{sx:.1f}", sx, 0.65, 11.45, 0.11, 0.13, 0.11, "M_LanternGlow", segs=10, rings=8, parent=root)
 
     # Stylized moored wooden rowboat next to southern pier (kept as standalone Prop_Rowboat for gentle bobbing)
-    bx, by, bz = 2.45, -0.26, 10.45
-    add_tube_curve("Boat_Rope", [(1.04, 0.32, 10.1), (1.75, 0.05, 10.25), (bx - 0.3, by + 0.22, bz - 0.5)], 0.022, 0.022, "M_Sand", sides=6, parent=root)
+    # The shoreline extends beyond the end of the pier. Moor the hull in the cove.
+    bx, by, bz = 1.53, -0.26, 13.90
+    add_tube_curve("Boat_Rope", [(0.98, 0.32, 11.45), (1.21, 0.08, 12.14),
+                   (bx, by + 0.21, bz - 1.10)], 0.022, 0.022, "M_Sand", sides=6, parent=root)
     join_children_preserve_empty(root, "Env_PlazaAndPaths")
 
     boat_root = make_empty("Prop_Rowboat")
-    add_ico("Boat_Hull", bx, by, bz, 0.62, 0.26, 1.28, "M_WoodWarm", subdiv=2, parent=boat_root, smooth=True)
-    add_box("Boat_Rim", bx, by + 0.18, bz, 0.92, 0.10, 2.05, "M_WoodDark", bevel=0.04, rot_y_deg=18, parent=boat_root)
-    add_box("Boat_BenchA", bx, by + 0.16, bz - 0.35, 0.86, 0.06, 0.24, "M_PlasterWall", bevel=0.015, rot_y_deg=18, parent=boat_root)
-    add_box("Boat_BenchB", bx, by + 0.16, bz + 0.35, 0.86, 0.06, 0.24, "M_PlasterWall", bevel=0.015, rot_y_deg=18, parent=boat_root)
+    add_cyl("Boat_Hull", bx, by - 0.01, bz, 0.59, 0.39, 0.42, "M_GlazedTeal", segs=20,
+            parent=boat_root, smooth=False, bevel=0.04).scale.y = 2.0
+    rim = add_torus("Boat_Rim", bx, by + 0.18, bz, 0.575, 0.055, "M_HoneyOak",
+                    major_segs=24, minor_segs=6, parent=boat_root)
+    rim.scale.y = 2.0
+    # Bake the oval before joining so the pivot and rocking animation remain in meters.
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in boat_root.children:
+        obj.select_set(True)
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    for side in (-1, 1):
+        add_box("Boat_Bench", bx, by + 0.235, bz + side * 0.42, 1.06, 0.06, 0.235,
+                "M_DeskSurface", bevel=0.018, parent=boat_root)
+    add_torus("Boat_Buoy", bx, by + 0.286, bz + 0.44, 0.195, 0.055, "M_Clay",
+              major_segs=16, minor_segs=6, parent=boat_root)
+    for side in (-1, 1):
+        add_box("Boat_Band", bx + side * 0.193, by + 0.287, bz + 0.44,
+                0.12, 0.118, 0.090, "M_PlasterWall", bevel=0.023, parent=boat_root)
     join_children_preserve_empty(boat_root, "Prop_Rowboat", pivot_three=(bx, by, bz))
 
 
 # ---------------------------------------------------------------------------
-# Upgraded Cozy Cabin Pavilion (eaves, rafters, arched window, chimney, CC0 sofa)
+# Upgraded Cozy Cabin Pavilion (eaves, rafters, shutters, chimney, upholstered settle)
 # ---------------------------------------------------------------------------
+def flower_patch(root, x, y, z, radius, seed):
+    """Low groundcover with cupped, five-lobed flowers. Keep paths clear at eye level."""
+    add_puff("Bed_Leaves", x, y, z, radius, 0.46 * radius, radius * 0.87, "M_FoliageA",
+             segs=8, rings=5, warp_seed=seed, parent=root)
+    add_puff("Bed_Tips", x + radius * 0.4, y + radius * 0.14, z, radius * 0.66,
+             radius * 0.43, radius * 0.63, "M_FoliageB", segs=7, rings=4, warp_seed=seed+4, parent=root)
+    for j in range(4):
+        angle = seed + j * 2.4
+        cx = x + math.cos(angle) * radius * 0.53
+        cz = z + math.sin(angle) * radius * 0.48
+        cy = y + radius * (0.48 + 0.13 * math.cos(angle))
+        size = 0.21 * radius
+        verts = [(cx, cy, cz)]
+        for k in range(15):
+            a = angle + math.tau * k / 15
+            r = size * (0.48 if k % 3 == 0 else 1)
+            verts.append((cx + r * math.cos(a), cy + r * (0.26 - 0.56 * math.sin(a)),
+                          cz + r * math.sin(a)))
+        faces = [(0, 1 + (k+1) % 15, k+1) for k in range(15)]
+        mat = ("M_IvoryCanvas", "M_Marigold", "M_CoralCanvas")[(seed+j) % 3]
+        add_inlay("Bed_Blossom", root, verts, faces, mat)
+        add_sphere("Bed_Pollen", cx, cy + 0.012, cz, size * 0.37, size * 0.32, size * 0.37,
+                   "M_Marigold" if mat != "M_Marigold" else "M_Clay", segs=5, rings=3, parent=root)
+
+
 def build_cabin_pavilion():
     root = make_empty("Landmark_CabinPavilion")
     cx, cy, cz = -4.6, 0.28, -4.0
@@ -598,7 +585,7 @@ def build_cabin_pavilion():
         obj.rotation_euler = rot_m.to_euler("XYZ")
         bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
         if bevel > 0.0:
-            apply_bevel(obj, width=min(bevel, min(sx, sy, sz) * 0.28), segments=1)
+            apply_bevel(obj, width=min(bevel, min(sx, sy, sz) * 0.47), segments=3 if bevel > 0.04 else 1)
         obj.data.materials.clear()
         obj.data.materials.append(MATS[mat_name])
         set_smooth(obj, False)
@@ -614,8 +601,9 @@ def build_cabin_pavilion():
     add_local_box("Cab_MullH", 0.0, 0.878, 1.38, 0.94, 0.068, 0.06, "M_WoodDark", bevel=0.005)
     add_local_box("Cab_WinSill", 0.0, 0.85, 0.90, 1.24, 0.28, 0.09, "M_WoodWarm", bevel=0.015)
     add_local_box("Cab_FlowerBox", 0.0, 0.80, 0.98, 0.98, 0.20, 0.14, "M_RoofTile", bevel=0.015)
-    for fx in (-0.30, 0.0, 0.30):
-        add_local_box(f"Cab_Bush_{fx:.1f}", fx, 0.80, 1.10, 0.20, 0.18, 0.14, "M_FoliageB", bevel=0.04)
+    for j, fx in enumerate((-0.31, 0.0, 0.31)):
+        pp = origin + rx * fx + ry * 0.78
+        flower_patch(root, pp.x, cy + 1.065, -pp.y, 0.175, j)
 
     # 4 corner timber columns on carved stone plinths
     for i, (lx, ly) in enumerate([(-1.26, 1.04), (1.26, 1.04), (-1.26, -0.96), (1.26, -0.96)]):
@@ -639,15 +627,59 @@ def build_cabin_pavilion():
     add_local_box("Cab_Chimney", 0.86, 0.82, 3.05, 0.56, 0.56, 1.15, "M_PathStone", bevel=0.03)
     add_local_box("Cab_ChimneyCap", 0.86, 0.82, 3.66, 0.68, 0.68, 0.14, "M_WoodDark", bevel=0.025)
 
-    # Cozy woven rug + imported CC0 sofa & coffee machine + low tea table
+    # Striped scalloped valance, shutters and brass tie-backs on the reading terrace.
+    for side in (-1, 1):
+        add_local_box("Cab_Shutter", side * 0.78, 0.92, 1.39, 0.35, 0.08, 0.91, "M_GlazedTeal")
+        for row in range(5):
+            add_local_box("Cab_Louver", side * 0.78, 0.87, 1.10 + row * 0.14,
+                          0.29, 0.055, 0.075, "M_FabricAccent", pitch_deg=18, bevel=0.009)
+        for level in (0.28, 1.84):
+            pp = origin + side * rx * 1.26 - ry * 0.96
+            add_cyl("Cab_BrassBand", pp.x, cy + level, -pp.y, 0.123, 0.123, 0.061,
+                    "M_MetalTrim", segs=10, bevel=0, parent=root)
+    for i in range(11):
+        mat = "M_IvoryCanvas" if i % 2 else "M_FabricAccent"
+        u = (i - 5) * 0.294
+        add_local_box("Cab_Awning", u, -1.79, 2.20, 0.294, 0.34, 0.062, mat, pitch_deg=19, bevel=0.009)
+        add_local_box("Cab_Valance", u, -1.94, 2.09, 0.294, 0.052, 0.12, mat, bevel=0.004)
+        pp = origin + rx * u - ry * 1.94
+        add_cyl("Cab_Scallop", pp.x, cy + 2.044, -pp.y, 0.144, 0.144, 0.052, mat,
+                segs=16, rot_y_deg=42, rot_x_deg=90, parent=root, smooth=False, bevel=0)
+    for z in (3.15, 3.51):
+        add_local_box("Cab_ChimneyBand", 0.86, 0.82, z, 0.62, 0.62, 0.082, "M_Clay", bevel=0.01)
+
+    # Tea nook. Align the seat with the back wall, keeping both armrests inside the posts.
     add_cyl("Cab_Rug", cx + 0.12, cy + 0.028, cz + 0.22, 1.42, 1.42, 0.032, "M_FabricAccent", segs=28, parent=root, bevel=0.008)
-    sofa = place_cc0_glb("furniture/loungeDesignSofa.glb", cx - 0.55, cy + 0.02, cz - 0.58, target_max=1.78, rot_y_deg=42, role_hint="sofa", parent=root)
-    if sofa is None:
-        add_box("Cab_BenchSeat", cx - 0.55, cy + 0.28, cz - 0.55, 1.65, 0.22, 0.66, "M_WoodWarm", bevel=0.04, rot_y_deg=42, parent=root)
+    add_torus("Cab_Braid", cx + 0.12, cy + 0.043, cz + 0.22, 1.32, 0.020,
+              "M_IvoryCanvas", major_segs=48, minor_segs=5, parent=root)
+    add_local_box("Cab_Settle", 0, 0.13, 0.20, 1.84, 0.78, 0.19, "M_HoneyOak")
+    for side in (-1, 1):
+        add_local_box("Cab_Seat", side * 0.398, 0.09, 0.357, 0.779, 0.72, 0.18, "M_FabricAccent", bevel=0.075)
+        add_local_box("Cab_Cushion", side * 0.398, 0.40, 0.592, 0.78, 0.23, 0.63,
+                      "M_FabricAccent", pitch_deg=-9, bevel=0.095)
+        add_local_box("Cab_Arm", side * 0.88, 0.10, 0.428, 0.18, 0.77, 0.41, "M_FabricAccent", bevel=0.08)
+        add_local_box("Cab_Pillow", side * 0.526, 0.13, 0.64, 0.365, 0.21, 0.36,
+                      "M_CoralCanvas" if side < 0 else "M_IvoryCanvas", pitch_deg=-16, bevel=0.086)
+        add_local_box("Cab_Piping", side * 0.398, -0.271, 0.355, 0.686, 0.014, 0.017,
+                      "M_IvoryCanvas", bevel=0)
+        for y in (-0.15, 0.39):
+            add_local_box("Cab_Foot", side * 0.74, y, 0.082, 0.115, 0.138, 0.161, "M_WoodDark")
     add_cyl("Cab_TeaTable", cx + 0.35, cy + 0.28, cz + 0.35, 0.48, 0.46, 0.08, "M_WoodWarm", segs=20, parent=root, bevel=0.02)
     add_cyl("Cab_TeaLeg", cx + 0.35, cy + 0.14, cz + 0.35, 0.11, 0.18, 0.26, "M_WoodDark", segs=12, parent=root, bevel=0.01)
-    place_cc0_glb("furniture/kitchenCoffeeMachine.glb", cx + 0.36, cy + 0.32, cz + 0.34, target_h=0.34, rot_y_deg=42, role_hint="coffee", parent=root)
+    for side in (-1, 1):
+        x, z = cx + 0.35 + side * 0.153, cz + 0.35 - side * 0.115
+        add_cyl("Tea_Saucer", x, cy + 0.337, z, 0.133, 0.102, 0.026, "M_PlasterWall", parent=root)
+        add_cyl("Tea_Cup", x, cy + 0.415, z, 0.09, 0.064, 0.135,
+                "M_GlazedTeal" if side > 0 else "M_Clay", parent=root)
+        add_cyl("Tea_Brew", x, cy + 0.481, z, 0.073, 0.073, 0.005, "M_WoodDark", parent=root)
+        add_torus("Tea_Handle", x + side * 0.086, cy + 0.422, z, 0.038, 0.012,
+                  "M_MetalTrim", major_segs=10, minor_segs=5, rot_x_deg=90, parent=root)
 
+    for j, offset in enumerate((-1.41, 1.41)):
+        pp = origin + rx * offset - ry * 1.31
+        add_cyl("Cab_Urn", pp.x, cy + 0.24, -pp.y, 0.245, 0.173, 0.44, "M_Clay", parent=root)
+        add_cyl("Cab_UrnRim", pp.x, cy + 0.424, -pp.y, 0.265, 0.265, 0.075, "M_DeskSurface", parent=root)
+        flower_patch(root, pp.x, cy + 0.49, -pp.y, 0.336, j)
     # Hanging lantern
     p_ln = origin + ry * 0.15
     add_cyl("Cab_LanternChain", p_ln.x, cy + 2.52, -p_ln.y, 0.018, 0.018, 0.48, "M_MetalTrim", segs=8, parent=root, bevel=0.0)
@@ -657,7 +689,7 @@ def build_cabin_pavilion():
 
 
 # ---------------------------------------------------------------------------
-# Upgraded Studio Colonnade & Desks (CC0 wide monitors, keyboards, ergo chairs)
+# Upgraded Studio Colonnade & Desks (wide monitors, keyboards, ergo chairs)
 # ---------------------------------------------------------------------------
 def build_studio_colonnade():
     root = make_empty("Landmark_StudioColonnade")
@@ -684,6 +716,11 @@ def build_studio_colonnade():
 
     for i in range(-3, 4):
         add_box(f"Stu_Louver_{i}", sx + i * 0.68, sy + 2.87, sz, 0.10, 0.11, 4.58, "M_WoodWarm", bevel=0.015, parent=root)
+    for side in (-1, 1):
+        add_box("Stu_GlassTrim", sx, sy + 2.96, sz + 2.3 * side, 5.12, 0.095, 0.080,
+                "M_GlazedTeal", bevel=0.014, parent=root)
+        add_box("Stu_GlassTrim", sx + 2.51 * side, sy + 2.96, sz, 0.080, 0.095, 4.64,
+                "M_GlazedTeal", bevel=0.014, parent=root)
     add_box("Stu_GlassRoof", sx, sy + 2.95, sz, 5.02, 0.04, 4.62, "M_GlassTint", bevel=0.01, parent=root)
 
     join_children_preserve_empty(root, "Landmark_StudioColonnade")
@@ -703,16 +740,20 @@ def build_studio_colonnade():
             rx_p = dx + lx * math.cos(rad)
             rz_p = dz - lx * math.sin(rad)
             add_box(f"Desk_{idx}_Leg_{lx:.1f}", rx_p, dy + 0.27, rz_p, 0.09, 0.54, 0.56, "M_WoodDark", bevel=0.015, rot_y_deg=rot, parent=droot)
-        # Wide monitor shell + CC0 keyboard + mug
-        mx = dx + math.sin(rad) * 0.16
-        mz = dz + math.cos(rad) * 0.16
+        # Wide monitor shell + keyboard + mug
+        mx = dx - math.sin(rad) * 0.16
+        mz = dz - math.cos(rad) * 0.16
         add_box(f"Desk_{idx}_MonStand", mx, dy + 0.68, mz, 0.14, 0.20, 0.10, "M_MetalTrim", bevel=0.01, rot_y_deg=rot, parent=droot)
         add_box(f"Desk_{idx}_MonFrame", mx, dy + 0.88, mz, 0.90, 0.46, 0.06, "M_MonitorFrame", bevel=0.018, rot_y_deg=rot, parent=droot)
-        kx = dx - math.sin(rad) * 0.12
-        kz = dz - math.cos(rad) * 0.12
-        kb = place_cc0_glb("furniture/computerKeyboard.glb", kx, dy + 0.60, kz, target_max=0.42, rot_y_deg=rot, role_hint="keyboard", parent=droot)
-        if kb is None:
-            add_box(f"Desk_{idx}_KB", kx, dy + 0.62, kz, 0.38, 0.03, 0.14, "M_PlasterWall", bevel=0.008, rot_y_deg=rot, parent=droot)
+        kx = dx + math.sin(rad) * 0.15
+        kz = dz + math.cos(rad) * 0.15
+        add_box("Desk_Blotter", kx, dy + 0.608, kz, 0.83, 0.014, 0.34, "M_FabricAccent",
+                bevel=0, rot_y_deg=rot, parent=droot)
+        add_box("Desk_Keyboard", kx, dy + 0.636, kz, 0.48, 0.035, 0.17, "M_MonitorFrame",
+                bevel=0.007, rot_y_deg=rot, parent=droot)
+        for off in (-0.05, 0, 0.05):
+            add_box("Desk_Keys", kx + math.sin(rad) * off, dy + 0.66, kz + math.cos(rad) * off,
+                    0.432, 0.014, 0.035, "M_PlasterWall", bevel=0, rot_y_deg=rot, parent=droot)
         # Warm desk lamp & ceramic mug
         lmx = dx + math.cos(rad) * 0.52
         lmz = dz - math.sin(rad) * 0.52
@@ -720,14 +761,25 @@ def build_studio_colonnade():
         add_sphere(f"Desk_{idx}_LampBulb", lmx, dy + 0.77, lmz, 0.075, 0.09, 0.075, "M_LanternGlow", segs=8, rings=6, parent=droot)
         mgx = dx - math.cos(rad) * 0.52
         mgz = dz + math.sin(rad) * 0.52
-        add_cyl(f"Desk_{idx}_Mug", mgx, dy + 0.64, mgz, 0.045, 0.042, 0.09, "M_RoofTile" if idx % 2 == 0 else "M_FabricAccent", segs=10, parent=droot, bevel=0.006)
-        # CC0 Ergonomic chair
-        chx = dx + math.sin(rad) * 0.58
-        chz = dz + math.cos(rad) * 0.58
-        chair = place_cc0_glb("space-station/chair-armrest-headrest.glb", chx, dy, chz, target_h=0.78, rot_y_deg=rot + 180, role_hint="chair", parent=droot)
-        if chair is None:
-            add_cyl(f"Desk_{idx}_ChairSeat", chx, dy + 0.34, chz, 0.26, 0.24, 0.09, "M_FabricAccent", segs=14, parent=droot, bevel=0.02)
-
+        add_cyl(f"Desk_{idx}_Mug", mgx, dy + 0.64, mgz, 0.045, 0.042, 0.09, "M_Clay" if idx % 2 == 0 else "M_GlazedTeal", segs=10, parent=droot, bevel=0.006)
+        # Teak swivel chairs with a contrasting seat and curved back.
+        chx = dx + math.sin(rad) * 0.67
+        chz = dz + math.cos(rad) * 0.67
+        add_cyl("Desk_Foot", chx, dy + 0.061, chz, 0.17, 0.235, 0.07, "M_MonitorFrame",
+                segs=12, parent=droot)
+        add_cyl("Desk_Stem", chx, dy + 0.19, chz, 0.046, 0.06, 0.24, "M_MetalTrim",
+                segs=8, parent=droot)
+        fabric = "M_FabricAccent" if idx % 2 == 0 else "M_CoralCanvas"
+        add_cyl("Desk_Seat", chx, dy + 0.333, chz, 0.263, 0.245, 0.108, fabric,
+                segs=16, parent=droot, bevel=0.025)
+        for side in (-1, 1):
+            x = chx + math.sin(rad) * 0.193 + side * math.cos(rad) * 0.145
+            z = chz + math.cos(rad) * 0.193 - side * math.sin(rad) * 0.145
+            add_cyl("Desk_Stile", x, dy + 0.49, z, 0.024, 0.032, 0.372,
+                    "M_HoneyOak", segs=8, parent=droot, bevel=0)
+        arc = [(chx + math.sin(rad+a) * 0.257, dy + 0.67, chz + math.cos(rad+a) * 0.257)
+               for a in (-1.05, -0.52, 0, 0.52, 1.05)]
+        add_tube_curve("Desk_Rail", arc, 0.059, 0.059, "M_HoneyOak", sides=8, parent=droot)
         join_children_preserve_empty(droot, f"Landmark_StudioDesk_{idx}")
 
 
@@ -786,11 +838,11 @@ def build_interactive_landmarks():
     add_bk_box("Bk_SideR", 0.66, 0.88, 0.0, 0.12, 1.76, 0.44, "M_WoodDark")
     add_bk_box("Bk_Top", 0.0, 1.74, 0.0, 1.52, 0.12, 0.50, "M_WoodWarm")
     add_bk_box("Bk_Bottom", 0.0, 0.08, 0.0, 1.44, 0.16, 0.46, "M_WoodDark")
-    for r_idx, row in enumerate((0.54, 1.00, 1.44)):
+    for r_idx, row in enumerate((0.145, 0.54, 0.94, 1.34)):
         add_bk_box(f"Bk_Shelf_{r_idx}", 0.0, row, 0.0, 1.24, 0.07, 0.42, "M_WoodWarm")
-        for bi, col_mat in enumerate(["M_RoofTile", "M_FabricAccent", "M_MetalTrim", "M_PlasterWall", "M_RoofTile"]):
+        for bi, col_mat in enumerate(["M_Clay", "M_GlazedTeal", "M_Marigold", "M_PlasterWall", "M_CoralCanvas"]):
             ox = -0.44 + bi * 0.22
-            bh = 0.25 + ((bi + r_idx) % 3) * 0.055
+            bh = 0.216 + ((bi + r_idx) % 3) * 0.05
             tilt = -9 if (bi == 4 and r_idx == 1) else 0
             add_bk_box(f"Bk_Book_{r_idx}_{bi}", ox, row + 0.04 + bh * 0.5, -0.04, 0.14, bh, 0.28, col_mat, tilt_y=tilt, bevel=0.0)
     join_children_preserve_empty(bk, "Landmark_Bookshelf")
@@ -846,7 +898,7 @@ def build_interactive_landmarks():
     add_box("Ak_Body", ax, ay + 0.72, az, 0.98, 1.44, 0.78, "M_PlasterWall", bevel=0.05, rot_y_deg=-52, parent=ak)
     add_box("Ak_Bezel", ax, ay + 0.98, az, 0.86, 0.72, 0.82, "M_MonitorFrame", bevel=0.03, rot_y_deg=-52, parent=ak)
     add_box("Ak_TopSign", ax, ay + 1.54, az, 1.04, 0.24, 0.66, "M_RoofTile", bevel=0.04, rot_y_deg=-52, parent=ak)
-    add_box("Ak_Deck", ax - 0.12, ay + 0.56, az + 0.10, 0.88, 0.12, 0.96, "M_FabricAccent", bevel=0.02, rot_y_deg=-52, parent=ak)
+    add_box("Ak_Deck", ax - 0.12, ay + 0.56, az + 0.10, 0.88, 0.12, 0.96, "M_GlazedTeal", bevel=0.02, rot_y_deg=-52, parent=ak)
     join_children_preserve_empty(ak, "Landmark_ArcadeKiosk")
 
     # 8. Hollow Garden Goal Planter
@@ -865,9 +917,15 @@ def build_interactive_landmarks():
     rim = bpy.context.active_object
     rim.name = "Gp_RimTorus"
     rim.data.materials.clear()
-    rim.data.materials.append(MATS["M_WoodWarm"])
+    rim.data.materials.append(MATS["M_HoneyOak"])
     set_smooth(rim, True)
     rim.parent = gp
+    add_cyl("Gp_Trim", gx, gy + 0.237, gz, 1.352, 1.362, 0.044, "M_GlazedTeal", segs=36, parent=gp)
+    add_cyl("Gp_Base", gx, gy + 0.041, gz, 1.309, 1.313, 0.06, "M_Cliff", segs=36, parent=gp)
+    for j in range(12):
+        a = j * math.tau / 12
+        flower_patch(gp, gx + 0.81 * math.cos(a), gy + 0.46, gz + 0.81 * math.sin(a),
+                     0.32 + 0.043 * math.sin(a * 3), j)
     join_children_preserve_empty(gp, "Landmark_GoalPlanter")
 
     # 9. Semi-open Wooden Round-Table Meeting Pavilion (Community Lobby & Threads)
@@ -947,8 +1005,7 @@ def build_interactive_landmarks():
 def build_string_lights():
     root = make_empty("Env_StringLights")
     spans = [
-        ((-2.6, 1.85, -1.2), (2.6, 1.85, -0.8)),
-        ((-2.6, 1.85, -1.2), (-2.8, 1.85, 2.2)),
+        ((-1.32, 1.85, -1.86), (2.6, 1.85, -0.8)),
         ((2.6, 1.85, -0.8), (2.8, 1.85, 2.6)),
         ((-2.8, 1.85, 2.2), (-1.4, 1.85, 6.2)),
         ((2.8, 1.85, 2.6), (2.2, 1.85, 5.4)),
@@ -972,6 +1029,51 @@ def build_string_lights():
 # ---------------------------------------------------------------------------
 # Organic Branching Trees, Bushes, Rocks, Lampposts & Scenic Islets
 # ---------------------------------------------------------------------------
+def build_shore_outcrop(root, idx, x, z, width, height):
+    # Eroded planes with a rolled lip. Keep the footprint inside the
+    # original obstacle. Only ankle-height shingle extends onto the sand.
+    phase = 1.27 * (idx + 1)
+    mat = "M_Cliff"
+    base = sample_terrain_y(x, z)
+    rock = add_ico(f"Rock_{idx}", x, base + height * 0.14, z, width, height, width * 0.82,
+                   mat, subdiv=3, warp_seed=phase, warp_amp=0.103, parent=root)
+    for vertex in rock.data.vertices:
+        p = vertex.co
+        top = height * (0.81 + 0.09 * math.sin(phase)) + 0.12 * p.x - 0.05 * p.y
+        p.z = min(p.z, top)
+        p.x += 0.14 * p.z * math.sin(phase)
+    rock.data.update()
+    set_smooth(rock, True)
+
+    # A short shelf of stone, loose pebbles and sea pinks on the inland side.
+    for j, (u, v, size) in enumerate(((0.70, 0.38, 0.48), (-0.68, 0.26, 0.32),
+                                     (0.28, 0.72, 0.21), (0.02, 0.87, 0.105),
+                                     (-0.67, 0.56, 0.12), (0.62, -0.61, 0.20))):
+        px, pz = x + width * u, z + width * v
+        radius = width * size
+        add_puff("Shore_Pebble", px, sample_terrain_y(px, pz) + radius * 0.10, pz,
+                 radius, radius * 0.56, radius * 0.82, ("M_Cliff", "M_Cliff", "M_Sand")[j % 3],
+                 segs=9, rings=6, warp_seed=phase + j, warp_amp=0.14, parent=root)
+    for side in (-1, 1):
+        px, pz = x + side * 0.91*width, z + (0.57 if side == -1 else -0.30)*width
+        flower_patch(root, px, sample_terrain_y(px, pz) + 0.088, pz, width * 0.31, idx + side)
+    for j in range(5):
+        a = j * math.tau / 5 + phase
+        px, pz = x + width * 1.03 * math.cos(a), z + width * 0.91 * math.sin(a)
+        py = sample_terrain_y(px, pz) - 0.03
+        for k in range(5):
+            b = k * 2.4 + a
+            reach = 0.12 + (k % 4) * 0.032
+            vx, vz = math.cos(b), math.sin(b)
+            h = (0.22 + 0.067 * (k % 3)) * width
+            verts = [(px, py, pz), (px + vx*reach*0.48 + vz*0.036, py+h*0.68, pz + vz*reach*0.48 - vx*0.036),
+                     (px + vx*reach, py+h, pz + vz*reach),
+                     (px + vx*reach*0.48 - vz*0.036, py+h*0.68, pz + vz*reach*0.48 + vx*0.036),
+                     (px + vx*reach*0.32, py+h*0.65, pz + vz*reach*0.32)]
+            add_inlay("Sea_Grass", root, verts, [((i+1)%4, i, 4) for i in range(4)],
+                      "M_FoliageA" if k % 3 == 0 else "M_FoliageB")
+
+
 def build_nature_and_surroundings():
     root = make_empty("Env_Nature")
 
@@ -1011,7 +1113,7 @@ def build_nature_and_surroundings():
         ]
         for p_i, (ox, oy, oz, rx_p, ry_p, rz_p, mat_n) in enumerate(puffs):
             add_puff(f"Tree_P_{idx}_{p_i}", cx_t + ox * sc, cy_t + oy * sc, cz_t + oz * sc,
-                     rx_p * sc, ry_p * sc, rz_p * sc, mat_n, segs=8, rings=5, warp_seed=idx * 3.1 + p_i * 1.4, warp_amp=0.09, parent=root, smooth=True)
+                     rx_p * sc, ry_p * sc, rz_p * sc, mat_n, segs=10, rings=6, warp_seed=idx * 3.1 + p_i * 1.4, warp_amp=0.115, parent=root, smooth=True)
 
     # Low sculpted garden & cabin bushes
     bushes = [
@@ -1024,24 +1126,27 @@ def build_nature_and_surroundings():
         add_puff(f"BushA_{idx}", bx, by + 0.24 * sc, bz, 0.48 * sc, 0.34 * sc, 0.44 * sc, "M_FoliageA", segs=7, rings=4, warp_seed=idx * 2.3, warp_amp=0.09, parent=root, smooth=True)
         add_puff(f"BushB_{idx}", bx + 0.26 * sc, by + 0.18 * sc, bz + 0.14 * sc, 0.32 * sc, 0.24 * sc, 0.30 * sc, "M_FoliageB", segs=7, rings=4, warp_seed=idx * 4.1, warp_amp=0.09, parent=root, smooth=True)
 
-    # Wooden crossroads signpost at (-1.6, y, -0.8) pointing to Cabin, Studio & Garden
-    sp_x, sp_z = -1.6, -0.8
+    # Wooden crossroads signpost pointing to Cabin, Studio & Garden
+    sp_x, sp_z = -3.37, -0.28
     sp_y = sample_terrain_y(sp_x, sp_z)
     add_cyl("Sign_Plinth", sp_x, sp_y + 0.08, sp_z, 0.14, 0.18, 0.16, "M_PathStone", segs=8, parent=root, bevel=0.015)
     add_cyl("Sign_Post", sp_x, sp_y + 0.82, sp_z, 0.055, 0.068, 1.56, "M_WoodDark", segs=8, parent=root, bevel=0.0)
     add_sphere("Sign_Finial", sp_x, sp_y + 1.64, sp_z, 0.075, 0.085, 0.075, "M_MetalTrim", segs=6, rings=4, parent=root)
-    sign_arms = [
-        ((-4.6, -4.0), 1.42, "M_RoofTile"),   # Cabin (NW)
-        ((4.8, -3.6), 1.24, "M_FabricAccent"),  # Studio (NE)
-        ((0.4, 5.2), 1.06, "M_WoodWarm"),     # Garden (S)
-    ]
-    for a_idx, ((tx_t, tz_t), h_off, board_mat) in enumerate(sign_arms):
-        ddx, ddz = tx_t - sp_x, tz_t - sp_z
-        dlen = max(0.01, math.hypot(ddx, ddz))
-        ux, uz = ddx / dlen, ddz / dlen
-        ang_deg = math.degrees(math.atan2(-ddz, ddx))
-        add_box(f"Sign_Arm_{a_idx}", sp_x + ux * 0.28, sp_y + h_off, sp_z + uz * 0.28, 0.56, 0.13, 0.045, board_mat, bevel=0.0, rot_y_deg=ang_deg, parent=root)
-        add_cyl(f"Sign_Tip_{a_idx}", sp_x + ux * 0.60, sp_y + h_off, sp_z + uz * 0.60, 0.01, 0.095, 0.14, board_mat, segs=4, rot_x_deg=0.0, rot_y_deg=ang_deg, rot_z_deg=90, parent=root, bevel=0.0)
+    # Broad faces read from the plaza. Tips are in the same vertical plane as the boards.
+    for j, (yaw, height, direction, mat) in enumerate([
+        (34, 1.42, -1, "M_Clay"), (17, 1.22, 1, "M_GlazedTeal"), (54, 1.02, 1, "M_HoneyOak"),
+    ]):
+        a = math.radians(yaw)
+        pts = []
+        for d in (0.068, 0.123):
+            for x, y in [(-0.23, -0.077), (0.32, -0.077), (0.444, 0), (0.32, 0.077), (-0.23, 0.077)]:
+                pts.append((sp_x + x * direction * math.cos(a) + d * math.sin(a), sp_y + height + y,
+                            sp_z - x * direction * math.sin(a) + d * math.cos(a)))
+        faces = [(4, 3, 2, 1, 0), (5, 6, 7, 8, 9)]
+        faces += [(k, (k+1) % 5, (k+1) % 5+5, k+5) for k in range(5)]
+        add_inlay(f"Sign_Arm_{j}", root, pts, faces if direction > 0 else [f[::-1] for f in faces], mat)
+        add_sphere("Sign_Stud", sp_x + 0.123 * math.sin(a), sp_y + height,
+                   sp_z + 0.123 * math.cos(a), 0.025, 0.025, 0.025, "M_MetalTrim", segs=6, rings=4, parent=root)
 
     # Stylized red-cap garden mushrooms near meeting pavilion & tree roots
     mush_clusters = [
@@ -1081,19 +1186,40 @@ def build_nature_and_surroundings():
         (2.8, 9.2, 0.88, 0.50), (-3.3, -9.6, 1.10, 0.62),
     ]
     for idx, (rx_r, rz_r, rw, rh) in enumerate(rocks):
-        ry_r = sample_terrain_y(rx_r, rz_r)
-        add_ico(f"Rock_{idx}", rx_r, ry_r + rh * 0.25, rz_r, rw, rh, rw * 0.82, "M_PathStone" if idx % 2 == 0 else "M_Cliff", subdiv=1, warp_seed=idx * 1.9, parent=root, smooth=False)
+        build_shore_outcrop(root, idx, rx_r, rz_r, rw, rh)
 
+    # Daisies at the foot of the trees break up the bright lawn.
+    for idx, (x, z, sc) in enumerate(trees):
+        for j in range(1 + idx % 2):
+            a = 1.8 * idx + j * 2.6
+            px, pz = x + sc*0.37*math.cos(a), z + sc*0.37*math.sin(a)
+            flower_patch(root, px, sample_terrain_y(px, pz) + 0.105, pz, 0.30*sc, idx+j)
     # 6 Island Lampposts
-    lamps = [(-2.6, -1.2), (2.6, -0.8), (-2.8, 2.2), (2.8, 2.6), (-1.4, 6.2), (2.2, 5.4)]
+    lamps = [(-1.32, -1.86), (2.6, -0.8), (-2.8, 2.2), (2.8, 2.6), (-1.4, 6.2), (2.2, 5.4)]
     for idx, (lx, lz) in enumerate(lamps):
         ly = sample_terrain_y(lx, lz)
         add_cyl(f"Lamp_Plinth_{idx}", lx, ly + 0.10, lz, 0.12, 0.16, 0.20, "M_PathStone", segs=8, parent=root, bevel=0.015)
         add_cyl(f"Lamp_Pole_{idx}", lx, ly + 0.96, lz, 0.05, 0.075, 1.66, "M_WoodDark", segs=8, parent=root, bevel=0.008)
         add_box(f"Lamp_Arm_{idx}", lx + 0.14, ly + 1.76, lz, 0.36, 0.07, 0.07, "M_WoodDark", bevel=0.01, parent=root)
         add_cyl(f"Lamp_Cap_{idx}", lx + 0.24, ly + 1.71, lz, 0.05, 0.16, 0.08, "M_MetalTrim", segs=8, parent=root, bevel=0.008)
-        add_sphere(f"Lamp_Globe_{idx}", lx + 0.24, ly + 1.56, lz, 0.14, 0.16, 0.14, "M_LanternGlow", segs=10, rings=8, parent=root)
+        add_sphere(f"Lamp_Globe_{idx}", lx + 0.24, ly + 1.56, lz, 0.14, 0.16, 0.14,
+                   "M_LanternGlow", segs=14, rings=10, parent=root)
+        for y, r in ((0.31, 0.082), (1.59, 0.067), (1.84, 0.084)):
+            add_cyl("Lamp_Band", lx, ly + y, lz, r, r, 0.046, "M_MetalTrim", segs=12, parent=root)
+        add_cyl("Lamp_Foot", lx+0.24, ly+1.428, lz, 0.052, 0.103, 0.063, "M_MetalTrim", segs=12, parent=root)
+        add_puff("Lamp_Tip", lx+0.24, ly+1.39, lz, 0.035, 0.054, 0.035, "M_WoodDark", parent=root)
+        for dx in (-0.126, 0.126):
+            add_tube_curve("Lamp_Rib", [(lx+0.24+dx*0.62, ly+1.44, lz),
+                                        (lx+0.24+dx*1.13, ly+1.56, lz),
+                                        (lx+0.24+dx*0.79, ly+1.68, lz)],
+                           0.012, 0.014, "M_WoodDark", sides=5, parent=root)
 
+    # Low beds around existing obstacles keep the walkway and gathering spots clear.
+    for j, (x, z) in enumerate(lamps + [(sp_x, sp_z)]):
+        flower_patch(root, x, sample_terrain_y(x, z) + 0.125, z, 0.335, j + 2)
+    for j, (x, z) in enumerate([(-5.55, -0.72), (-5.98, -0.91), (-6.51, -1.06),
+                                (-1.31, -3.79), (-1.46, -4.37), (2.45, -1.45), (7.15, -1.45)]):
+        flower_patch(root, x, sample_terrain_y(x, z) + 0.125, z, 0.40, j)
     # Distant scenic islets + lighthouse
     islets = [(20.5, -14.5, 4.6, 2.2), (-21.5, -11.0, 4.2, 1.9), (-16.0, 17.5, 3.8, 1.5)]
     for idx, (ix, iz, ir, ih) in enumerate(islets):
@@ -1131,11 +1257,13 @@ def generate_world_box_uvs():
             mat = mats[poly.material_index] if poly.material_index < len(mats) else None
             mname = mat.name if mat else ""
             scale = 0.62 if mname in ("M_RoofTile", "M_PlasterWall") else 0.38
-            if mname == "M_Grass":
+            if mname in ("M_FabricAccent", "M_CoralCanvas", "M_IvoryCanvas"):
+                scale = 0.96
+            elif mname == "M_Grass":
                 scale = 0.28
             elif mname in ("M_PlazaStone", "M_PathStone"):
                 scale = 0.44
-            if mname in ("M_FoliageA", "M_FoliageB"):
+            if mname in ("M_FoliageA", "M_FoliageB", "M_Cliff"):
                 for li in poly.loop_indices:
                     v_idx = mesh.loops[li].vertex_index
                     wp = mw @ mesh.vertices[v_idx].co
@@ -1152,6 +1280,15 @@ def generate_world_box_uvs():
                     u, v = wp.y * scale, wp.z * scale
                 else:
                     u, v = wp.x * scale, wp.z * scale
+                # Orient roof rows parallel to each eave. Posts get vertical grain.
+                if mname == "M_RoofTile" and obj.name == "Landmark_CabinPavilion":
+                    a = math.radians(42)
+                    u = (wp.x * math.cos(a) + wp.y * math.sin(a)) * scale
+                    v = (wp.y * math.cos(a) - wp.x * math.sin(a)) * scale
+                    if wn.y > 0:
+                        v = -v
+                elif mname in ("M_Trunk", "M_WoodDark") and az < 0.5:
+                    u, v = v, u
                 uv_layer.data[li].uv = (u, v)
 
 

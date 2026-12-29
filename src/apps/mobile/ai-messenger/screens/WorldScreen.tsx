@@ -18,16 +18,17 @@ import { Button } from "nsh/base";
 import { cartridgeArt } from "../world/cartridges";
 import { CabinPins } from "../components/CabinPins";
 import { BifangAvatar } from "../components/BifangCompanion";
-import { CharacterCreatorOverlay } from "../components/CharacterCreatorOverlay";
+import { CharacterCreatorOverlay, creatorDrawerHeight } from "../components/CharacterCreatorOverlay";
 import { CommunityNpcCard } from "../components/CommunityNpcCard";
 import { CommunitySheet, type CommunityTabKey } from "../components/CommunitySheet";
 import { NativeIslandView } from "../components/NativeIslandView";
-import { PetInteractBar, type PetActionKind } from "../components/PetInteractBar";
+import { PetInteractBar } from "../components/PetInteractBar";
 import { PhoneNotificationBanner } from "../components/PhoneNotificationBanner";
 import { PhoneOverlay, type PhonePhase } from "../components/PhoneOverlay";
 import { WorldHubSheet } from "../components/WorldHubSheet";
 import { WorldInteractSheet } from "../components/WorldInteractSheets";
 import { WorldSplashOverlay } from "../components/WorldSplashOverlay";
+import { createPetReplies, type PetActionKind } from "../domain/petReactions.ts";
 import { pendingApprovals } from "../domain/attention";
 import {
   activeCommunityMilestone,
@@ -100,13 +101,6 @@ const ROOMS: readonly { key: RoomId; label: string }[] = [
   { key: "garden", label: "花园" },
 ];
 
-const PET_SPEECHES = [
-  "充能完毕！点右下角「手机」随时找我聊～",
-  "天线球亮着呢，电脑那边我也帮你盯着",
-  "揉揉头！今天也会顺顺利利",
-  "小屋、工作室和花园都为你留着状态呢",
-] as const;
-
 export function WorldScreen() {
   let webViewRef: WebViewRef | undefined;
   const webReady = signal(false);
@@ -119,7 +113,7 @@ export function WorldScreen() {
   const selectedCommunityNpc = signal<string | null>(null);
   const focusAgentSeq = signal({ id: "", seq: 0 });
   const attentionClock = signal(Date.now());
-  let petIdx = 0;
+  const replyToPet = createPetReplies();
   const markers = signal<{ positions: CabinMarkers; aspect?: number } | null>(null);
   const traveling = signal(false);
   const nativeFailed = signal(false);
@@ -135,6 +129,11 @@ export function WorldScreen() {
   const creatorOpen = signal(false);
   const creatorFirstTime = signal(false);
   const creatorCloseup = signal(true);
+  const creatorWalk = signal(false);
+  function setCreatorCloseup(closeup: boolean) {
+    creatorCloseup.set(closeup);
+    if (closeup) creatorWalk.set(false);
+  }
   const creatorBackup = signal<PlayerCharacter | null>(null);
   let firstTimeCreatorTriggered = false;
   const spaceTransition = signal<"to-island" | "to-cabin" | null>(null);
@@ -145,6 +144,7 @@ export function WorldScreen() {
   let transitionTimer: ReturnType<typeof setTimeout> | undefined;
   let phoneTimer: ReturnType<typeof setTimeout> | undefined;
   const closeUp = signal(false);
+  const islandOverview = signal(false);
   const nativePet = signal(0);
   const nativeCue = signal<CabinCue | null>(null);
   const nativeAgentMarkers = signal<NativeAgentMarker[]>([]);
@@ -181,7 +181,7 @@ export function WorldScreen() {
     }
     firstTimeCreatorTriggered = true;
     creatorFirstTime.set(true);
-    creatorCloseup.set(true);
+    setCreatorCloseup(true);
     creatorBackup.set({ ...playerCharacter() });
     creatorOpen.set(true);
   });
@@ -193,9 +193,10 @@ export function WorldScreen() {
     petBarOpen.set(false);
     selectedCommunityNpc.set(null);
     closeUp.set(false);
+    islandOverview.set(false);
     photoMode.set(false);
     creatorFirstTime.set(firstTime);
-    creatorCloseup.set(true);
+    setCreatorCloseup(true);
     creatorBackup.set({ ...playerCharacter() });
     creatorOpen.set(true);
   }
@@ -363,7 +364,7 @@ export function WorldScreen() {
   }
 
   function targetVisibleRatio(): number {
-    if (creatorOpen()) return 0.53;
+    if (creatorOpen()) return Math.max(0.32, 1 - creatorDrawerHeight() / Math.max(1, windowSize().height));
     if (isLandscape()) return 0.96;
     if ((!activeSheet() && keyboardFrame().height > 0) || worldDialogueMode() === "veil") return 0.34;
     return useCabin() ? 0.94 : 0.92;
@@ -503,6 +504,7 @@ export function WorldScreen() {
   }
 
   function focusIslandAgent(agentId: string) {
+    islandOverview.set(false);
     focusAgentSeq.set({ id: agentId, seq: focusAgentSeq().seq + 1 });
   }
 
@@ -534,25 +536,23 @@ export function WorldScreen() {
     openChat(thread?.id ?? "primary");
   }
 
-  function triggerPet(customSpeech?: string): string {
-    petBifangInWorld();
-    const speech = customSpeech ?? PET_SPEECHES[petIdx % PET_SPEECHES.length];
-    if (!customSpeech) petIdx++;
-    sendToWorld({ type: "trigger_pet", speech });
-    return speech;
+  function interactionSpeech(kind: PetActionKind) {
+    const { environment, bifang } = snap();
+    return replyToPet(kind, environment.timeOfDay, bifang.mood);
   }
 
-  function performPetAction(kind: PetActionKind) {
+  function triggerPet(customSpeech?: string) {
+    const speech = customSpeech ?? interactionSpeech("pet");
+    petBifangInWorld();
+    sendToWorld({ type: "trigger_pet", speech });
+  }
+
+  function performPetAction(kind: PetActionKind, greeting?: string) {
+    const speech = greeting ?? interactionSpeech(kind);
     petBifangInWorld();
     nextPetActionSeq += 1;
     petActionSeq.set({ seq: nextPetActionSeq, kind });
-    const lines: Record<PetActionKind, string> = {
-      pet: "呼噜呼噜～最喜欢被摸头啦",
-      feed: "啊呜！小饼干好香，元气满满～",
-      play: "转圈圈接球！再来一次呀～",
-      wave: "嗨～附近的伙伴都看到啦！",
-    };
-    bubble.set(lines[kind]);
+    bubble.set(speech);
   }
 
   function transitionToSpace(next: WorldSpace) {
@@ -562,6 +562,7 @@ export function WorldScreen() {
     petBarOpen.set(false);
     photoMode.set(false);
     closeUp.set(false);
+    islandOverview.set(false);
     bubble.set("");
     if (keyboardFrame().height > 0) Keyboard.dismiss();
     if (worldDialogueMode() === "veil") setWorldDialogueMode("ambient");
@@ -832,8 +833,10 @@ export function WorldScreen() {
           paused={hubOpen() || !!activeSheet() || communityOpen() || phonePhase() === "open"}
           cameraMode={creatorOpen()
             ? (creatorCloseup() ? "creator-face" : "creator")
-            : (closeUp() || photoMode()) && targetVisibleRatio() > 0.34 ? "closeup" : "follow"}
+            : (closeUp() || photoMode()) && targetVisibleRatio() > 0.34 ? "closeup"
+            : worldSpace() === "island" && islandOverview() ? "aerial" : "follow"}
           phoneRaised={phonePhase() === "raising" || phonePhase() === "open"}
+          creatorWalk={creatorOpen() && creatorWalk()}
           playerStyle={resolvePlayerStylePayload(playerCharacter())}
           petSeq={petSeq()}
           petActionSeq={petActionSeq()}
@@ -851,8 +854,7 @@ export function WorldScreen() {
           onPet={() => {
             if (visitingHost()) {
               const vh = visitingHost()!;
-              performPetAction("wave");
-              bubble.set(
+              performPetAction("wave",
                 vh.online
                   ? `你好呀，我是 ${vh.name} 的毕方！欢迎来串门～`
                   : `${vh.name} 暂时不在，我替 TA 招呼你，点茶几留言本留个章吧～`,
@@ -864,7 +866,9 @@ export function WorldScreen() {
           }}
           onPlayerInteract={() => {
             hapticSelection();
-            bubble.set("点右下角「手机」随时看消息，或点木门去小岛逛逛～");
+            bubble.set(worldSpace() === "island"
+              ? "点地面走过去，拖动画面可以环顾小岛。"
+              : "点右下角「手机」随时看消息，或点木门去小岛逛逛～");
           }}
           onAgentInteract={openAgent}
           onInteract={target => {
@@ -1127,8 +1131,8 @@ export function WorldScreen() {
           {((useCabin() && nativeReady()) || (useNativeIsland() && gpuReady())) && !traveling() && targetVisibleRatio() > 0.34 ? (
             <Button
               testID="world-camera"
-              accessibilityLabel={closeUp() ? "看小屋" : "看毕方"}
-              onPress={() => { hapticSelection(); closeUp.set(!closeUp()); }}
+              accessibilityLabel={closeUp() ? (worldSpace() === "island" ? "看小岛" : "看小屋") : "看毕方"}
+              onPress={() => { hapticSelection(); islandOverview.set(false); closeUp.set(!closeUp()); }}
               class="h-9 w-9 rounded-full items-center justify-center active:opacity-55">
               <ControlIcon name={closeUp() ? "zoomOut" : "zoomIn"} size={18}/>
             </Button>
@@ -1167,16 +1171,35 @@ export function WorldScreen() {
       </View>
     </View>
 
-    {/* Ultra-clean World + Phone floating button (replaces old permanent "说一句" dock!) */}
+    {/* Island overview and phone controls */}
     {!creatorOpen() && !isLandscape() && !photoMode() && phonePhase() === "closed" && !hubOpen() && !activeSheet() && !communityOpen() ? (
       <View
         style={{
           position: "absolute",
+          left: Math.max(18, safeArea().left + 12),
           right: Math.max(18, safeArea().right + 12),
+          flexDirection: "row",
+          justifyContent: "space-between",
           bottom: Math.max(22, safeArea().bottom + 14),
           pointerEvents: introChromeReady() ? "box-none" : "none",
           opacity: introChromeReady() ? 1 : 0,
         }}>
+        {useNativeIsland() && worldSpace() === "island" && gpuReady() && !spaceTransition() ? (
+          <Button
+            testID="world-island-overview"
+            accessibilityLabel={islandOverview() ? "跟随人物" : "俯瞰全岛"}
+            onPress={() => {
+              hapticSelection();
+              petBarOpen.set(false);
+              closeUp.set(false);
+              islandOverview.set(!islandOverview());
+            }}
+            class={`h-12 rounded-full px-4 flex-row items-center gap-2 border border-border/70 active:opacity-75 ${glassFallbackClass}`}
+            style={glassStyle}>
+            <ControlIcon name={islandOverview() ? "person" : "map"} size={18}/>
+            <Copy size={14} bold>{islandOverview() ? "跟随" : "全岛"}</Copy>
+          </Button>
+        ) : <View/>}
         <Button
           testID="world-phone-button"
           accessibilityLabel="拿起手机"
@@ -1259,8 +1282,10 @@ export function WorldScreen() {
         open
         firstTime={creatorFirstTime()}
         closeup={creatorCloseup()}
-        onToggleCloseup={() => creatorCloseup.set(!creatorCloseup())}
-        onCameraHint={isClose => creatorCloseup.set(isClose)}
+        walking={creatorWalk()}
+        onToggleWalk={useNativeIsland() ? () => creatorWalk.set(!creatorWalk()) : undefined}
+        onToggleCloseup={() => setCreatorCloseup(!creatorCloseup())}
+        onCameraHint={setCreatorCloseup}
         onConfirm={confirmCharacterCreator}
         onCancel={cancelCharacterCreator}
       />

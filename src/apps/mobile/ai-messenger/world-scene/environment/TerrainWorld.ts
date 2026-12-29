@@ -20,6 +20,12 @@ interface ThemeColors {
   M_DeskSurface: number;
   M_MonitorFrame: number;
   M_FabricAccent: number;
+  M_CoralCanvas: number;
+  M_IvoryCanvas: number;
+  M_GlazedTeal: number;
+  M_HoneyOak: number;
+  M_Clay: number;
+  M_Marigold: number;
   M_FoliageA: number;
   M_FoliageB: number;
   M_Trunk: number;
@@ -29,7 +35,7 @@ interface ThemeColors {
 }
 
 const WARM_COVE_THEME: ThemeColors = {
-  M_Grass: 0x74be65,
+  M_Grass: 0x79b965,
   M_Sand: 0xe6cfa2,
   M_Cliff: 0xb09679,
   M_PlazaStone: 0xdcd3c3,
@@ -42,9 +48,15 @@ const WARM_COVE_THEME: ThemeColors = {
   M_GlassTint: 0xaedff0,
   M_DeskSurface: 0xe2d0b6,
   M_MonitorFrame: 0x333f52,
-  M_FabricAccent: 0x439189,
-  M_FoliageA: 0x4fa162,
-  M_FoliageB: 0x78be6d,
+  M_FabricAccent: 0x378882,
+  M_CoralCanvas: 0xd9583f,
+  M_IvoryCanvas: 0xfff0cc,
+  M_GlazedTeal: 0x206e73,
+  M_HoneyOak: 0xbd7d47,
+  M_Clay: 0xbc523b,
+  M_Marigold: 0xffb541,
+  M_FoliageA: 0x398d63,
+  M_FoliageB: 0x79b760,
   M_Trunk: 0x825a3c,
   M_LanternGlow: 0xffe4a8,
   M_HoloAccent: 0x38bdf8,
@@ -60,6 +72,12 @@ const NORDIC_COVE_THEME: ThemeColors = {
   M_WoodDark: 0x586670,
   M_RoofTile: 0x56828f,
   M_FabricAccent: 0x4a7882,
+  M_CoralCanvas: 0xcd816f,
+  M_IvoryCanvas: 0xf5ecdc,
+  M_GlazedTeal: 0x416c76,
+  M_HoneyOak: 0xc69875,
+  M_Clay: 0xbc6d54,
+  M_Marigold: 0xeab36d,
   M_FoliageA: 0x5b8f78,
   M_FoliageB: 0x7ea893,
 };
@@ -79,6 +97,12 @@ const STARLIGHT_FOUNDRY_THEME: ThemeColors = {
   M_DeskSurface: 0x353f57,
   M_MonitorFrame: 0x161c28,
   M_FabricAccent: 0x2dd4bf,
+  M_CoralCanvas: 0xcc7691,
+  M_IvoryCanvas: 0xc9d9ed,
+  M_GlazedTeal: 0x326883,
+  M_HoneyOak: 0xa7785e,
+  M_Clay: 0xba6774,
+  M_Marigold: 0xf9b967,
   M_FoliageA: 0x29756b,
   M_FoliageB: 0x429c91,
   M_Trunk: 0x4a3e3c,
@@ -102,6 +126,7 @@ function textureForMaterial(name: string, lib: StylizedTextureLibrary): { pair: 
       return { pair: lib.pathStone, bump: 0.065 };
     case "M_PlazaStone":
       return { pair: lib.plazaStone, bump: 0.075 };
+    case "M_HoneyOak":
     case "M_WoodWarm":
     case "M_WoodDark":
     case "M_DeskSurface":
@@ -111,6 +136,8 @@ function textureForMaterial(name: string, lib: StylizedTextureLibrary): { pair: 
       return { pair: lib.roofTile, bump: 0.11 };
     case "M_PlasterWall":
       return { pair: lib.plaster, bump: 0.04 };
+    case "M_CoralCanvas":
+    case "M_IvoryCanvas":
     case "M_FabricAccent":
       return { pair: lib.fabric, bump: 0.05 };
     case "M_FoliageA":

@@ -7,7 +7,7 @@ use std::f32::consts::PI;
 use nsh_gpu::wgpu::{self as gpu};
 
 pub const TEX_SIZE: u32 = 256;
-pub const TEX_LAYERS: u32 = 10;
+pub const TEX_LAYERS: u32 = 12;
 pub const TEX_MIPS: u32 = 9;
 
 pub const TEX_NEUTRAL: u32 = 0;
@@ -20,6 +20,8 @@ pub const TEX_PLASTER: u32 = 6;
 pub const TEX_SAND: u32 = 7;
 pub const TEX_FABRIC: u32 = 8;
 pub const TEX_FOLIAGE: u32 = 9;
+pub const TEX_GRAIN: u32 = 10;
+pub const TEX_SHALE: u32 = 11;
 
 pub const SCREEN_W: u32 = 512;
 pub const SCREEN_H: u32 = 256;
@@ -743,26 +745,80 @@ fn build_layer_pair(layer: u32) -> (Vec<u8>, Vec<u8>) {
             (c.albedo_rgba(), c.normal_rgba(2.2))
         }
         TEX_FABRIC => {
-            let mut c = TileCanvas::new(s, rgb(0xEC, 0xEB, 0xE6), gray(0x80));
-            for y in (0..s).step_by(8) {
-                let col = if y % 16 == 0 {
-                    rgba(0, 0, 0, 0.06)
-                } else {
-                    rgba(255, 255, 255, 0.10)
-                };
-                let hv = if y % 16 == 0 { gray(0x6C) } else { gray(0x98) };
-                c.fill_rect_col(0, y as i32, s as i32, 4, col);
-                c.fill_rect_h(0, y as i32, s as i32, 4, hv);
+            // Herringbone twill. Bake the crossing yarns into the mip chain so the
+            // pattern resolves to a quiet solid color in a wide shot.
+            let mut c = TileCanvas::new(s, rgb(242, 240, 235), 0.5);
+            let mut rnd = Seeded::new(717);
+            for y in 0..s {
+                for x in 0..s {
+                    let yarn = |k: usize| [0.0, 0.68, 1.0, 0.68][k % 4];
+                    let lane = (x / 4 % 8).abs_diff(4);
+                    let over = (lane + y / 4) % 4 < 2;
+                    let h = if over { yarn(x) } else { yarn(y) };
+                    // Faint bands of dyed warp yarn survive the first few mip levels.
+                    let warp = if x % 32 < 3 { 9.0 } else { 0.0 };
+                    let slub = 3.5 * (x as f32 * PI / 16.0).cos() + 2.5 * (y as f32 * PI / 8.0).sin();
+                    let v = 216.0 + 17.0 * h + if over { 10.0 } else { 0.0 } + rnd.next() * 16.0 + slub - warp;
+                    let i = y * s + x;
+                    c.color[i] = rgb(v as u8, v as u8, (v - 3.0) as u8);
+                    c.height[i] = 0.37 + 0.24 * h - warp * 0.004;
+                }
             }
-            for x in (0..s).step_by(8) {
-                let col = if x % 16 == 0 {
-                    rgba(255, 255, 255, 0.07)
-                } else {
-                    rgba(0, 0, 0, 0.05)
-                };
-                c.fill_rect_col(x as i32, 0, 4, s as i32, col);
+            (c.albedo_rgba(), c.normal_rgba(1.65))
+        }
+        TEX_GRAIN => {
+            // Continuous grain for furniture. Periodic bends match at both tile edges.
+            let mut c = TileCanvas::new(s, rgb(242, 234, 224), 0.5);
+            let mut rnd = Seeded::new(808);
+            for y in 0..s {
+                let v = 2.0 * PI * y as f32 / sf;
+                for x in 0..s {
+                    let u = 2.0 * PI * x as f32 / sf;
+                    // Bend the latewood around a pair of eyes. Using periodic
+                    // distances prevents visible joins across long rails.
+                    let knot = (1.0 - u.cos()) * 1.6 + (1.0 - (v * 2.0 + u.sin()).cos()) * 2.2;
+                    let curl = (-1.8 * knot).exp();
+                    let grain = v + 0.076 * (u + 2.0 * v).sin() + 0.030 * (2.0 * u - 3.0 * v).sin()
+                        + 0.32 * curl;
+                    let broad = (grain * 6.0).sin();
+                    let ring = (grain * 19.0 + 2.0 * broad).sin();
+                    let pore = (grain * 43.0 + ring).cos().max(0.0);
+                    let shade = 227.0 + 10.0 * broad + 9.0 * ring - pore * pore * 19.0
+                        + 7.0 * rnd.next() - 23.0 * curl;
+                    let i = y * s + x;
+                    c.color[i] = rgb((shade + 1.0) as u8, (shade - 6.0 + 5.0*broad) as u8, (shade - 12.0 + 7.0*broad) as u8);
+                    c.height[i] = 0.54 + 0.07 * ring - 0.09 * pore;
+                }
             }
-            (c.albedo_rgba(), c.normal_rgba(2.0))
+            (c.albedo_rgba(), c.normal_rgba(2.1))
+        }
+        TEX_SHALE => {
+            // Clouded mineral bands and a sparse scatter of quartz inclusions.
+            // The paving texture has mortar lines which do not belong on boulders.
+            let mut c = TileCanvas::new(s, rgb(240, 240, 239), 0.5);
+            let mut rnd = Seeded::new(909);
+            for y in 0..s {
+                for x in 0..s {
+                    let u = 2.0 * PI * x as f32 / sf;
+                    let v = 2.0 * PI * y as f32 / sf;
+                    let warp = (u * 3.0 + v.sin()).cos() + 0.64 * (v * 4.0 - u * 2.0).sin();
+                    let strata = (v * 7.0 + 2.4 * u.cos() + warp * 0.8).sin();
+                    let vein = (1.0 - 10.0 * strata.abs()).max(0.0);
+                    let grain = rnd.next() - 0.5;
+                    let shade = 226.0 + 9.0 * warp + 6.0 * strata + 22.0 * vein + 12.0 * grain;
+                    let i = y * s + x;
+                    c.color[i] = rgb(shade as u8, shade as u8, (shade - 1.0 - 4.0 * warp) as u8);
+                    c.height[i] = 0.50 + 0.06 * warp + 0.08 * grain - 0.04 * vein;
+                }
+            }
+            for i in 0..240 {
+                let x = rnd.next() * sf;
+                let y = rnd.next() * sf;
+                let r = 0.65 + rnd.next() * 1.8;
+                let fleck = if i % 3 == 0 { rgba(95, 92, 113, 0.32) } else { rgba(255, 254, 242, 0.77) };
+                c.fill_ellipse_col(x, y, r * 1.7, r, rnd.next() * PI, fleck);
+            }
+            (c.albedo_rgba(), c.normal_rgba(1.65))
         }
         TEX_FOLIAGE | _ => {
             let mut c = TileCanvas::new(s, rgb(0xE6, 0xEC, 0xE4), gray(0x80));
@@ -785,7 +841,7 @@ fn build_layer_pair(layer: u32) -> (Vec<u8>, Vec<u8>) {
     }
 }
 
-/// Builds and uploads the 10-layer 256x256 mipmapped albedo & tangent-space normal arrays.
+/// Builds and uploads the 256x256 mipmapped albedo & tangent-space normal arrays.
 pub fn build_stylized_texture_arrays(
     device: &gpu::Device,
     queue: &gpu::Queue,

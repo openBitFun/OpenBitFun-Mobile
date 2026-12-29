@@ -6,9 +6,9 @@ export type CompanionModelSeries = "plush" | "chibi";
 export type PlayerAvatarId = "female-a" | "female-b" | "female-e" | "male-a" | "male-c" | "male-f";
 
 export type HairStyleId = "bob" | "fluffy" | "buns" | "ponytail" | "parted" | "long" | "twintails" | "wolf";
-export type FaceStyleId = "classic" | "sparkle" | "gentle" | "sleepy" | "button";
-export type OutfitStyleId = "cardigan" | "hoodie" | "overalls" | "sailor" | "vest" | "dress" | "jacket";
-export type AccessoryId = "none" | "glasses" | "beret" | "sunhat" | "hairpin" | "catears" | "headphones";
+export type FaceStyleId = "classic" | "sparkle" | "gentle" | "sleepy" | "button" | "freckles";
+export type OutfitStyleId = "cardigan" | "hoodie" | "overalls" | "sailor" | "vest" | "dress" | "jacket" | "postman";
+export type AccessoryId = "none" | "glasses" | "beret" | "sunhat" | "hairpin" | "catears" | "headphones" | "postcap";
 
 export interface NamedChoice<T extends string> {
   id: T;
@@ -47,6 +47,7 @@ export const FACE_STYLES: readonly NamedChoice<FaceStyleId>[] = [
   { id: "gentle", name: "弯弯笑眼" },
   { id: "sleepy", name: "慵懒萌眼" },
   { id: "button", name: "豆豆简眼" },
+  { id: "freckles", name: "雀斑笑脸" },
 ];
 
 export const OUTFIT_STYLES: readonly NamedChoice<OutfitStyleId>[] = [
@@ -57,6 +58,7 @@ export const OUTFIT_STYLES: readonly NamedChoice<OutfitStyleId>[] = [
   { id: "vest", name: "毛衣背心" },
   { id: "dress", name: "泡泡袖连衣裙" },
   { id: "jacket", name: "海风棒球服" },
+  { id: "postman", name: "小岛邮差" },
 ];
 
 export const ACCESSORY_STYLES: readonly NamedChoice<AccessoryId>[] = [
@@ -67,6 +69,7 @@ export const ACCESSORY_STYLES: readonly NamedChoice<AccessoryId>[] = [
   { id: "hairpin", name: "星芒发夹" },
   { id: "catears", name: "星绒猫耳" },
   { id: "headphones", name: "复古耳机" },
+  { id: "postcap", name: "飞信邮差帽" },
 ];
 
 export const SKIN_TONES: readonly ColorSwatch[] = [
@@ -100,6 +103,7 @@ export const EYE_COLORS: readonly ColorSwatch[] = [
 
 export const OUTFIT_PALETTES: readonly OutfitPalette[] = [
   { id: "seasalt", name: "海盐青", topHex: "#3E9C94", bottomHex: "#465B72", accentHex: "#F4C55E", shoeHex: "#694633" },
+  { id: "harbor", name: "港湾蓝", topHex: "#437C99", bottomHex: "#364261", accentHex: "#EB694A", shoeHex: "#93583D" },
   { id: "butter", name: "奶油黄", topHex: "#E8BD5B", bottomHex: "#5B6F88", accentHex: "#FBF7EC", shoeHex: "#7A523B" },
   { id: "coral", name: "珊瑚桃", topHex: "#E68478", bottomHex: "#E7DFD2", accentHex: "#F7D388", shoeHex: "#7C4C3D" },
   { id: "denim", name: "雾蓝牛仔", topHex: "#F5F2EA", bottomHex: "#5A80A8", accentHex: "#D9665B", shoeHex: "#594132" },
@@ -140,8 +144,8 @@ export const defaultPlayerCharacter: PlayerCharacter = {
   hairColor: HAIR_COLORS[0].hex,
   faceStyle: "sparkle",
   eyeColor: EYE_COLORS[1].hex,
-  outfitStyle: "cardigan",
-  outfitPaletteId: OUTFIT_PALETTES[0].id,
+  outfitStyle: "dress",
+  outfitPaletteId: "oat",
   accessory: "hairpin",
 };
 

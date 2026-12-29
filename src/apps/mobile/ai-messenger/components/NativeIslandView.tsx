@@ -1,6 +1,7 @@
 import { effect, gpuView, lifecycle, signal, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PlayerStylePayload } from "../domain/appearance.ts";
+import type { PetActionKind } from "../domain/petReactions.ts";
 import type { PeerPresence } from "../domain/worldPresence.ts";
 import { defaultPlayerCharacter, resolvePlayerStylePayload } from "../domain/appearance.ts";
 import type { WorldInteractTarget, WorldSpace, WorldSnapshot } from "../domain/world.ts";
@@ -18,7 +19,7 @@ export type NativeIslandAgentMarker = {
 type SeqPoint = { x: number; y: number; seq: number };
 type SeqOrbit = { dx: number; dy: number; seq: number };
 type SeqPet = { seq: number; celebrate: boolean };
-type SeqPetAction = { seq: number; kind: "pet" | "feed" | "play" | "wave" };
+type SeqPetAction = { seq: number; kind: PetActionKind };
 type SeqIntro = { seq: number; immediate: boolean };
 type SeqFocusAgent = { id: string; seq: number };
 
@@ -28,6 +29,7 @@ const IslandSurface = gpuView<{
   ratio: number;
   paused: boolean;
   cameraMode: "follow" | "closeup" | "aerial" | "creator" | "creator-face";
+  creatorWalk: boolean;
   phoneRaised: boolean;
   playerStyle: PlayerStylePayload;
   pet: SeqPet;
@@ -51,6 +53,7 @@ const IslandSurface = gpuView<{
     "ratio",
     "paused",
     "cameraMode",
+    "creatorWalk",
     "phoneRaised",
     "playerStyle",
     "pet",
@@ -79,6 +82,7 @@ export function NativeIslandView(p: {
   ratio: number;
   paused?: boolean;
   cameraMode: "follow" | "closeup" | "aerial" | "creator" | "creator-face";
+  creatorWalk?: boolean;
   phoneRaised?: boolean;
   playerStyle?: PlayerStylePayload;
   petSeq: SeqPet;
@@ -122,12 +126,14 @@ export function NativeIslandView(p: {
     style={{ position: "relative" }}
     onLayout={e => { size = e.bounds.size; }}>
     <IslandSurface
+      testID="bifang-island-surface"
       style={{ flex: 1 }}
       snapshot={p.snapshot}
       sceneSpace={p.sceneSpace}
       ratio={p.ratio}
       paused={lifecycle() !== "active" || !!p.paused}
       cameraMode={p.cameraMode}
+      creatorWalk={!!p.creatorWalk}
       phoneRaised={!!p.phoneRaised}
       playerStyle={p.playerStyle ?? resolvePlayerStylePayload(defaultPlayerCharacter)}
       pet={p.petSeq}

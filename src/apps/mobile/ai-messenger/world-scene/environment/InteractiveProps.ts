@@ -242,7 +242,7 @@ export class InteractiveProps {
         new THREE.PlaneGeometry(0.80, 0.38),
         new THREE.MeshBasicMaterial({ map: tex }),
       );
-      screen.position.set(desk.x + Math.sin(rad) * 0.196, dy + 0.88, desk.z + Math.cos(rad) * 0.196);
+      screen.position.set(desk.x - Math.sin(rad) * 0.124, dy + 0.88, desk.z - Math.cos(rad) * 0.124);
       screen.rotation.y = rad;
       this.group.add(screen);
       this.deskScreens.push({ canvas, tex, active: false });
@@ -292,7 +292,7 @@ export class InteractiveProps {
 
     // 9. Soft additive light halos on lampposts, pier lanterns, cabin lantern & campfire
     const haloDefs: Array<[number, number, number, number, number]> = [
-      [-2.36, sampleTerrainY(-2.6, -1.2) + 1.56, -1.2, 0xffd480, 1.35],
+      [-1.08, sampleTerrainY(-1.32, -1.86) + 1.56, -1.86, 0xffd480, 1.35],
       [2.84, sampleTerrainY(2.6, -0.8) + 1.56, -0.8, 0xffd480, 1.35],
       [-2.56, sampleTerrainY(-2.8, 2.2) + 1.56, 2.2, 0xffd480, 1.35],
       [3.04, sampleTerrainY(2.8, 2.6) + 1.56, 2.6, 0xffd480, 1.35],

@@ -73,7 +73,7 @@ export function sampleWalkY(x: number, z: number): number {
   const base = sampleTerrainY(x, z);
   const r = Math.hypot(x, z);
   if (r <= 5.05) {
-    return Math.max(base, 0.04);
+    return Math.max(base, r <= 2.29 ? 0.057 : 0.042);
   }
   if (Math.hypot(x - -4.6, z - -4.0) <= 3.35) {
     return Math.max(base, 0.29);
@@ -190,14 +190,14 @@ export const OBSTACLES: readonly ObstacleCircle[] = [
   { x: 2.8, z: 9.2, r: 0.92, name: "rock-6" },
   { x: -3.3, z: -9.6, r: 1.12, name: "rock-7" },
   // Island lampposts
-  { x: -2.6, z: -1.2, r: 0.26, name: "lamp-0" },
+  { x: -1.32, z: -1.86, r: 0.26, name: "lamp-0" },
   { x: 2.6, z: -0.8, r: 0.26, name: "lamp-1" },
   { x: -2.8, z: 2.2, r: 0.26, name: "lamp-2" },
   { x: 2.8, z: 2.6, r: 0.26, name: "lamp-3" },
   { x: -1.4, z: 6.2, r: 0.26, name: "lamp-4" },
   { x: 2.2, z: 5.4, r: 0.26, name: "lamp-5" },
   // Crossroads signpost
-  { x: -1.6, z: -0.8, r: 0.26, name: "signpost" },
+  { x: -3.37, z: -0.28, r: 0.26, name: "signpost" },
   // Low sculpted bushes
   { x: -7.4, z: -3.5, r: 0.52 },
   { x: -7.0, z: -4.6, r: 0.45 },

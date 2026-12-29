@@ -8,6 +8,7 @@ pub const PIER_HALF_WIDTH: f32 = 0.92;
 pub const PIER_Z_START: f32 = 7.4;
 pub const PIER_Z_END: f32 = 11.35;
 
+pub const CABIN_PLAYER_SPAWN: Vec3 = Vec3::new(0.68, 0.02, 1.03);
 pub const CABIN_WALK_MIN_X: f32 = -2.35;
 pub const CABIN_WALK_MAX_X: f32 = 2.38;
 pub const CABIN_WALK_MIN_Z: f32 = -2.05;
@@ -111,6 +112,42 @@ pub const LANDMARK_ANCHORS: &[LandmarkAnchor] = &[
     LandmarkAnchor { target: "window", x: 0.0, z: 11.0, hit_radius: 0.75, hit_height: 1.6 },
 ];
 
+// Shared with ground-contact rendering, in Rock_0..Rock_7 export order.
+pub const BOULDERS: &[ObstacleCircle] = &[
+    ObstacleCircle { x: -10.2, z: 0.5, r: 0.98 },
+    ObstacleCircle { x: 10.4, z: 1.0, r: 1.08 },
+    ObstacleCircle { x: -5.8, z: 8.5, r: 1.18 },
+    ObstacleCircle { x: 7.1, z: 7.1, r: 0.95 },
+    ObstacleCircle { x: -9.6, z: -4.4, r: 0.88 },
+    ObstacleCircle { x: 9.8, z: -4.2, r: 1.05 },
+    ObstacleCircle { x: 2.8, z: 9.2, r: 0.92 },
+    ObstacleCircle { x: -3.3, z: -9.6, r: 1.12 },
+];
+
+pub const TREES: &[ObstacleCircle] = &[
+    ObstacleCircle { x: -8.9, z: -2.4, r: 0.55 },
+    ObstacleCircle { x: -8.2, z: -5.8, r: 0.55 },
+    ObstacleCircle { x: -5.2, z: -8.8, r: 0.6 },
+    ObstacleCircle { x: -1.2, z: -9.2, r: 0.55 },
+    ObstacleCircle { x: 2.4, z: -8.9, r: 0.55 },
+    ObstacleCircle { x: 8.4, z: -6.2, r: 0.6 },
+    ObstacleCircle { x: 9.2, z: -1.6, r: 0.55 },
+    ObstacleCircle { x: 8.6, z: 3.8, r: 0.52 },
+    ObstacleCircle { x: 5.2, z: 7.6, r: 0.55 },
+    ObstacleCircle { x: -6.8, z: 6.2, r: 0.58 },
+    ObstacleCircle { x: -8.8, z: 3.8, r: 0.52 },
+    ObstacleCircle { x: -3.0, z: 8.2, r: 0.52 },
+];
+
+pub const LAMPS: &[ObstacleCircle] = &[
+    ObstacleCircle { x: -1.32, z: -1.86, r: 0.26 },
+    ObstacleCircle { x: 2.6, z: -0.8, r: 0.26 },
+    ObstacleCircle { x: -2.8, z: 2.2, r: 0.26 },
+    ObstacleCircle { x: 2.8, z: 2.6, r: 0.26 },
+    ObstacleCircle { x: -1.4, z: 6.2, r: 0.26 },
+    ObstacleCircle { x: 2.2, z: 5.4, r: 0.26 },
+];
+
 pub const OBSTACLES: &[ObstacleCircle] = &[
     ObstacleCircle { x: 1.6, z: -1.6, r: 1.05 },
     ObstacleCircle { x: 0.4, z: 5.2, r: 1.48 },
@@ -137,36 +174,16 @@ pub const OBSTACLES: &[ObstacleCircle] = &[
     ObstacleCircle { x: 3.7, z: -2.4, r: 0.72 },
     ObstacleCircle { x: 6.1, z: -2.4, r: 0.72 },
     ObstacleCircle { x: 0.0, z: 11.0, r: 0.56 },
-    ObstacleCircle { x: -8.9, z: -2.4, r: 0.55 },
-    ObstacleCircle { x: -8.2, z: -5.8, r: 0.55 },
-    ObstacleCircle { x: -5.2, z: -8.8, r: 0.6 },
-    ObstacleCircle { x: -1.2, z: -9.2, r: 0.55 },
-    ObstacleCircle { x: 2.4, z: -8.9, r: 0.55 },
-    ObstacleCircle { x: 8.4, z: -6.2, r: 0.6 },
-    ObstacleCircle { x: 9.2, z: -1.6, r: 0.55 },
-    ObstacleCircle { x: 8.6, z: 3.8, r: 0.52 },
-    ObstacleCircle { x: 5.2, z: 7.6, r: 0.55 },
-    ObstacleCircle { x: -6.8, z: 6.2, r: 0.58 },
-    ObstacleCircle { x: -8.8, z: 3.8, r: 0.52 },
-    ObstacleCircle { x: -3.0, z: 8.2, r: 0.52 },
-    // Island boulders (Rock_0..Rock_7)
-    ObstacleCircle { x: -10.2, z: 0.5, r: 0.98 },
-    ObstacleCircle { x: 10.4, z: 1.0, r: 1.08 },
-    ObstacleCircle { x: -5.8, z: 8.5, r: 1.18 },
-    ObstacleCircle { x: 7.1, z: 7.1, r: 0.95 },
-    ObstacleCircle { x: -9.6, z: -4.4, r: 0.88 },
-    ObstacleCircle { x: 9.8, z: -4.2, r: 1.05 },
-    ObstacleCircle { x: 2.8, z: 9.2, r: 0.92 },
-    ObstacleCircle { x: -3.3, z: -9.6, r: 1.12 },
+    TREES[0], TREES[1], TREES[2], TREES[3],
+    TREES[4], TREES[5], TREES[6], TREES[7],
+    TREES[8], TREES[9], TREES[10], TREES[11],
+    BOULDERS[0], BOULDERS[1], BOULDERS[2], BOULDERS[3],
+    BOULDERS[4], BOULDERS[5], BOULDERS[6], BOULDERS[7],
     // Island lampposts
-    ObstacleCircle { x: -2.6, z: -1.2, r: 0.26 },
-    ObstacleCircle { x: 2.6, z: -0.8, r: 0.26 },
-    ObstacleCircle { x: -2.8, z: 2.2, r: 0.26 },
-    ObstacleCircle { x: 2.8, z: 2.6, r: 0.26 },
-    ObstacleCircle { x: -1.4, z: 6.2, r: 0.26 },
-    ObstacleCircle { x: 2.2, z: 5.4, r: 0.26 },
+    LAMPS[0], LAMPS[1], LAMPS[2], LAMPS[3],
+    LAMPS[4], LAMPS[5],
     // Crossroads signpost
-    ObstacleCircle { x: -1.6, z: -0.8, r: 0.26 },
+    ObstacleCircle { x: -3.37, z: -0.28, r: 0.26 },
     // Low sculpted bushes
     ObstacleCircle { x: -7.4, z: -3.5, r: 0.52 },
     ObstacleCircle { x: -7.0, z: -4.6, r: 0.45 },
@@ -276,7 +293,7 @@ pub fn sample_walk_y(x: f32, z: f32) -> f32 {
     let base = sample_terrain_y(x, z);
     let r = x.hypot(z);
     if r <= 5.05 {
-        return base.max(0.04);
+        return base.max(if r <= 2.29 { 0.057 } else { 0.042 });
     }
     if (x + 4.6).hypot(z + 4.0) <= 3.35 {
         return base.max(0.29);
@@ -416,7 +433,12 @@ fn ray_sphere(origin: Vec3, dir: Vec3, center: Vec3, radius: f32) -> Option<f32>
 
 pub fn sample_walk_y_in(space: SceneSpace, x: f32, z: f32) -> f32 {
     match space {
-        SceneSpace::Cabin => 0.0,
+        SceneSpace::Cabin => {
+            let radius = (x - 0.05).hypot(z - 0.35);
+            let rug = 0.020 * (1.0 - smoothstep(1.43, 1.61, radius));
+            let mat = (x - 2.42).abs().max((z - 0.95).abs() * 0.65);
+            rug.max(0.028 * (1.0 - smoothstep(0.28, 0.36, mat)))
+        }
         SceneSpace::Island => sample_walk_y(x, z),
     }
 }
@@ -580,11 +602,24 @@ pub fn pick_world_with_player(
         SceneSpace::Island => LANDMARK_ANCHORS,
     };
     for anchor in anchors {
+        // The panoramic window is a plane behind the furniture. A sphere this
+        // wide extends through the plant and steals taps from its leaves.
+        if space == SceneSpace::Cabin && anchor.target == "window" {
+            if dir.z < -1e-5 {
+                let t = (anchor.z - cam_pos.z) / dir.z;
+                let point = cam_pos + t * dir;
+                if t > 0.05 && t < best_t && point.x.abs() <= 1.65
+                    && (0.44..=2.62).contains(&point.y)
+                {
+                    best_t = t;
+                    best_hit = PickHit::Landmark(anchor.target);
+                }
+            }
+            continue;
+        }
         let base_y = sample_walk_y_in(space, anchor.x, anchor.z);
         let center_y = if space == SceneSpace::Cabin && anchor.target == "doorplate" {
             2.02
-        } else if space == SceneSpace::Cabin && anchor.target == "window" {
-            1.58
         } else {
             base_y + anchor.hit_height * 0.48
         };
@@ -627,7 +662,9 @@ pub fn pick_world_with_player(
     // Ray-march against walkable island height field
     if dir.y < -0.02 {
         let mut t = 1.0f32;
-        while t < 48.0 {
+        // The portrait overview can be farther than 48 m from the far shore.
+        let march_limit = cam_pos.length() + PIER_Z_END + 1.0;
+        while t < march_limit {
             let p = cam_pos + dir * t;
             let ground = sample_walk_y(p.x, p.z);
             if p.y <= ground {
@@ -663,7 +700,7 @@ mod tests {
     #[test]
     fn cabin_spawn_and_landmarks_are_valid() {
         let bifang_r = 0.42;
-        for (px, pz) in [(0.25_f32, 0.98_f32), (-0.78_f32, 0.58_f32)] {
+        for (px, pz) in [(CABIN_PLAYER_SPAWN.x, CABIN_PLAYER_SPAWN.z), (-0.78_f32, 0.58_f32)] {
             for obs in CABIN_OBSTACLES {
                 let d = (px - obs.x).hypot(pz - obs.z);
                 assert!(
@@ -710,7 +747,7 @@ mod tests {
             (9.8, -4.2, 1.05),
             (2.8, 9.2, 0.92),
             (-3.3, -9.6, 1.12),
-            (-2.6, -1.2, 0.26),
+            (-1.32, -1.86, 0.26),
             (2.6, -0.8, 0.26),
             (-2.8, 2.2, 0.26),
             (2.8, 2.6, 0.26),
