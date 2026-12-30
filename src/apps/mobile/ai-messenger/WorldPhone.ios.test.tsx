@@ -27,6 +27,38 @@ test("Cold launch opens the message list and only starts the world on request", 
   expect(app.value("id:chat-message-input")).toBe("周五的计划");
 });
 
+test("A slow first frame keeps the island alive and hands off to the creator without a splash", async () => {
+  const app = await open("./testing/SlowIslandApp.tsx");
+  await app.waitFor("id:im-conversations", { timeout: 15000 });
+  await app.press("id:phone-put-down");
+  await app.waitFor("id:world-use-light-scene", { timeout: 10000 });
+  expect(app.shows("id:slow-island")).toBe(true);
+  expect(app.shows("id:world-splash-overlay")).toBe(true);
+  expect(app.shows("id:character-creator-overlay")).toBe(false);
+  expect(app.shows("id:world-web-loading")).toBe(false);
+  await app.press("id:render-first-frame");
+  await app.waitFor("id:creator-confirm", { timeout: 10000 });
+  expect(app.shows("id:world-splash-overlay")).toBe(false);
+  expect(app.shows("id:world-use-light-scene")).toBe(false);
+  await app.press("id:world-back-to-messages");
+  await app.waitFor("id:im-conversations", { timeout: 6000 });
+}, 45000);
+
+test("Light mode is optional while waiting for the first frame and still leads back to messages", async () => {
+  const app = await open("./testing/SlowIslandApp.tsx");
+  await app.waitFor("id:im-conversations", { timeout: 15000 });
+  await app.press("id:phone-put-down");
+  await app.waitFor("id:world-use-light-scene", { timeout: 10000 });
+  await app.press("id:world-use-light-scene");
+  expect(app.shows("id:slow-island")).toBe(false);
+  await app.waitFor("id:world-web-ready", { timeout: 18000 });
+  // The temporary back button stays on top until the opening camera move ends.
+  await app.waitUntil(() => !app.shows("id:world-back-to-messages"), { timeout: 7000 });
+  await app.waitFor("id:world-phone-button", { timeout: 5000 });
+  await app.press("id:world-phone-button");
+  await app.waitFor("id:im-conversations", { timeout: 7000 });
+}, 60000);
+
 test("The phone waits for rendered frames and switches tabs after reopening", async () => {
   const app = await open("./testing/WorldPhoneApp.tsx");
   await app.press("id:open-phone");

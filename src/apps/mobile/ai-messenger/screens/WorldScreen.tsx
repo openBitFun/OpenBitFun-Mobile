@@ -105,7 +105,8 @@ const ROOMS: readonly { key: RoomId; label: string }[] = [
   { key: "garden", label: "花园" },
 ];
 
-export function WorldScreen() {
+export function WorldScreen(p: { islandView?: typeof NativeIslandView } = {}) {
+  const IslandView = p.islandView ?? NativeIslandView;
   let webViewRef: WebViewRef | undefined;
   const webReady = signal(false);
   const webError = signal<string | null>(null);
@@ -122,8 +123,8 @@ export function WorldScreen() {
   const traveling = signal(false);
   const nativeFailed = signal(false);
   const nativeReady = signal(false);
-  const gpuFailed = signal(false);
-  const gpuReady = signal(false);
+  const islandStage = signal<"loading" | "slow" | "ready" | "web">("loading");
+  const gpuReady = () => islandStage() === "ready";
   const petSeq = signal({ seq: 0, celebrate: false });
   const petActionSeq = signal<{ seq: number; kind: PetActionKind }>({ seq: 0, kind: "pet" });
   const petBarOpen = signal(false);
@@ -143,7 +144,8 @@ export function WorldScreen() {
     if (closeup) creatorWalk.set(false);
   }
   const creatorBackup = signal<PlayerCharacter | null>(null);
-  let firstTimeCreatorTriggered = false;
+  const firstTimeCreatorTriggered = signal(false);
+  const splashDismissed = signal(false);
   const spaceTransition = signal<"to-island" | "to-cabin" | null>(null);
   const introSeq = signal({ seq: 0, immediate: false });
   let nextPetSeq = 0;
@@ -157,7 +159,10 @@ export function WorldScreen() {
   const nativeAgentMarkers = signal<NativeAgentMarker[]>([]);
   const bubble = signal("");
   const useCabin = computed(() => nativeCabinEnabled && !nativeFailed());
-  const useNativeIsland = computed(() => !useCabin() && platform.os !== "web" && !gpuFailed());
+  const useNativeIsland = computed(() => !useCabin() && platform.os !== "web" && islandStage() !== "web");
+  // Frame the avatar behind the opaque splash, before the first GPU draw.
+  const firstAvatar = computed(() => useNativeIsland() && archiveReady() && !firstTimeCreatorTriggered() && !avatarCreated());
+  const creatorCamera = () => creatorOpen() || firstAvatar();
   const sceneReady = () => useCabin() ? nativeReady() : useNativeIsland() ? gpuReady() : webReady() && !webError();
   const splashHoldDone = signal(reduceMotion());
   const covered = computed(() =>
@@ -176,22 +181,12 @@ export function WorldScreen() {
 
   // First-launch game-like 3D Character Creator (one-shot until confirmed).
   effect(() => {
-    if (
-      !worldStarted() || phonePhase() !== "closed" ||
-      firstTimeCreatorTriggered ||
-      !useNativeIsland() ||
-      !archiveReady() ||
-      avatarCreated() ||
-      covered() ||
-      creatorOpen()
-    ) {
-      return;
-    }
-    firstTimeCreatorTriggered = true;
+    if (!worldStarted() || phonePhase() !== "closed" || !firstAvatar() || !splashDismissed() || covered() || creatorOpen()) return;
     creatorFirstTime.set(true);
     setCreatorCloseup(true);
     creatorBackup.set({ ...playerCharacter() });
     creatorOpen.set(true);
+    firstTimeCreatorTriggered.set(true);
   });
 
   function openCharacterCreator(firstTime = false) {
@@ -227,19 +222,20 @@ export function WorldScreen() {
     creatorBackup.set(null);
   }
 
-  // A failed WebGL startup may never post world_ready. Keep a way home.
-  effect(() => {
-    if (!worldStarted() || useCabin() || useNativeIsland() || webError() || markers() || lifecycle() !== "active") return;
-    const timer = setTimeout(() => webError.set("场景加载超时"), 15000);
-    return () => clearTimeout(timer);
-  });
+  function islandFrameSubmitted() {
+    if (useNativeIsland()) islandStage.set("ready");
+  }
 
-  // Fall back to WebView if the native wgpu Metal/Vulkan surface doesn't signal ready in time.
-  effect(() => {
-    if (!worldStarted() || !useNativeIsland() || gpuReady() || lifecycle() !== "active") return;
-    const timer = setTimeout(() => gpuFailed.set(true), 5000);
-    return () => clearTimeout(timer);
-  });
+  function useLightScene() {
+    if (islandStage() === "slow") islandStage.set("web");
+  }
+
+  function retryScene() {
+    webReady.set(false);
+    markers.set(null);
+    webError.set(null);
+    if (islandStage() === "web") islandStage.set("loading");
+  }
 
   effect(() => {
     if (webError()) traveling.set(false);
@@ -384,7 +380,7 @@ export function WorldScreen() {
   }
 
   function targetVisibleRatio(): number {
-    if (creatorOpen()) return Math.max(0.32, 1 - creatorDrawerHeight() / Math.max(1, windowSize().height));
+    if (creatorCamera()) return Math.max(0.32, 1 - creatorDrawerHeight() / Math.max(1, windowSize().height));
     if (isLandscape()) return 0.96;
     if ((!activeSheet() && keyboardFrame().height > 0) || worldDialogueMode() === "veil") return 0.34;
     return useCabin() ? 0.94 : 0.92;
@@ -425,9 +421,11 @@ export function WorldScreen() {
     () => (platform.os === "ios" || platform.os === "android") && windowSize().width > windowSize().height,
   );
   const inWorld = () => worldStarted() && phonePhase() === "closed" && !communityOpen();
-  const islandAvailable = () => inWorld() && !creatorOpen() && !photoMode() && !hubOpen() && !activeSheet() && !isLandscape();
+  const sceneVisible = () => inWorld() && !covered() && !webError() && !creatorCamera();
+  const islandAvailable = () => sceneVisible() && !photoMode() && !hubOpen() && !activeSheet() && !isLandscape();
   const quick = createIslandChat(islandAvailable, space => openPhone("im", space));
   const worldControls = () => islandAvailable() && !quick.current();
+  const topControls = () => sceneVisible() && introChromeReady() && !quick.current() && !photoMode() && !hubOpen() && !activeSheet();
   function openQuick(space: string, replyId?: string, mentionId?: string) {
     hapticSelection();
     selectedCommunityNpc.set(null);
@@ -439,6 +437,23 @@ export function WorldScreen() {
   const worldPaused = computed(() => lifecycle() !== "active" ||
     navigation.routes().at(-1)?.name !== "home" ||
     hubOpen() || !!activeSheet() || communityOpen() || !!quick.current() || phonePhase() === "open");
+
+  // A cold Metal surface may still be compiling shaders after five seconds.
+  // Keep it mounted so a late first frame can complete the same visit.
+  effect(() => {
+    if (!worldStarted() || worldPaused() || !useNativeIsland() || islandStage() !== "loading") return;
+    const timer = setTimeout(() => {
+      if (!worldPaused() && islandStage() === "loading") {
+        islandStage.set(platform.os === "ios" ? "slow" : "web");
+      }
+    }, 5000);
+    return () => clearTimeout(timer);
+  });
+  effect(() => {
+    if (!worldStarted() || worldPaused() || useCabin() || useNativeIsland() || webError() || markers()) return;
+    const timer = setTimeout(() => webError.set("场景加载超时"), 15000);
+    return () => clearTimeout(timer);
+  });
   effect(() => {
     if (!webReady()) return;
     sendToWorld({ type: "set_paused", paused: worldPaused() });
@@ -641,7 +656,7 @@ export function WorldScreen() {
   effect(() => {
     if (!worldStarted() || covered() || webError() || introTriggered) return;
     introTriggered = true;
-    if (!reduceMotion() && !useCabin()) {
+    if (!reduceMotion() && !useCabin() && !creatorCamera()) {
       queueMicrotask(() => {
         sendToWorld({ type: "play_intro" });
       });
@@ -671,7 +686,7 @@ export function WorldScreen() {
   });
 
   effect(() => {
-    if (phonePhase() !== "closed" || !sceneReady() || !introChromeReady() || !worldGreetingDue()) return;
+    if (phonePhase() !== "closed" || !sceneReady() || creatorCamera() || !introChromeReady() || !worldGreetingDue()) return;
     const timer = setTimeout(() => {
       worldGreetingDue.set(false);
       const greeting = greetingForTime(resolveTimeOfDay(worldState().timeOverride));
@@ -681,7 +696,7 @@ export function WorldScreen() {
   });
 
   function handleWorldMessage(raw: string) {
-    if (useCabin()) return;
+    if (useCabin() || useNativeIsland()) return;
     let msg: WorldToAppMessage;
     try {
       msg = JSON.parse(raw) as WorldToAppMessage;
@@ -820,12 +835,12 @@ export function WorldScreen() {
           }}
         />
       ) : useNativeIsland() ? (
-        <NativeIslandView
+        <IslandView
           snapshot={snap()}
           sceneSpace={worldSpace()}
           ratio={targetVisibleRatio()}
           paused={worldPaused()}
-          cameraMode={creatorOpen()
+          cameraMode={creatorCamera()
             ? (creatorCloseup() ? "creator-face" : "creator")
             : (closeUp() || photoMode()) && targetVisibleRatio() > 0.34 ? "closeup"
             : worldSpace() === "island" && islandOverview() ? "aerial" : "follow"}
@@ -848,8 +863,8 @@ export function WorldScreen() {
           onReply={id => openQuick("lobby", id)}
           peerPresences={peerPresences()}
           speech={bubble()}
-          showOverlays={!quick.current() && !creatorOpen() && !photoMode() && phonePhase() === "closed" && !hubOpen() && !activeSheet() && !communityOpen() && !keyboardFrame().height}
-          onReady={() => gpuReady.set(true)}
+          showOverlays={sceneVisible() && !quick.current() && !photoMode() && !hubOpen() && !activeSheet() && !keyboardFrame().height}
+          onReady={islandFrameSubmitted}
           onPet={() => {
             if (visitingHost()) {
               const vh = visitingHost()!;
@@ -924,10 +939,7 @@ export function WorldScreen() {
           <Button testID="world-recover" class="min-h-11 px-4 justify-center rounded-full bg-card"
             onPress={() => {
               if (activeRoom() !== "cabin") handleRoomSelect("cabin");
-              else {
-                webReady.set(false);
-                webError.set(null);
-              }
+              retryScene();
             }}>
             <Copy bold>{activeRoom() === "cabin" ? "重新加载" : "回小屋"}</Copy>
           </Button>
@@ -940,7 +952,7 @@ export function WorldScreen() {
             scrollable={false}
             zoomable={false}
             onMessage={e => handleWorldMessage(e.data)}
-            onError={e => webError.set(e.message || e.code || "WebView unavailable")}
+            onError={e => { if (!useNativeIsland()) webError.set(e.message || e.code || "WebView unavailable"); }}
             style={{ flex: 1 }}
           />
         </View>
@@ -985,16 +997,20 @@ export function WorldScreen() {
       </View>
     ) : null}
 
-    <WorldSplashOverlay
+    {/* Never blend splash artwork over the first character editor frame. */}
+    {!creatorOpen() && !webError() ? <WorldSplashOverlay
       visible={covered()}
-      subtitle={traveling()
-        ? `前往${ROOMS.find(room => room.key === activeRoom())?.label ?? "小岛"}…`
+      revealingAvatar={firstAvatar()}
+      onHidden={() => splashDismissed.set(true)}
+      onLightScene={islandStage() === "slow" ? useLightScene : undefined}
+      subtitle={islandStage() === "slow" ? "正在准备 3D 场景，首次加载可能稍久…"
+        : traveling() ? `前往${ROOMS.find(room => room.key === activeRoom())?.label ?? "小岛"}…`
         : worldSpace() === "cabin"
           ? "正在推开你的海景小屋…"
           : "正在唤醒你的海湾小岛…"}
       timeOfDay={snap().environment.timeOfDay}
       isStarlight={(worldState().scenePreset ?? "cozy-cabin") === "ai-office"}
-    />
+    /> : null}
 
     {spaceTransition() ? (
       <View
@@ -1036,8 +1052,8 @@ export function WorldScreen() {
         top: Math.max(12, safeArea().top + 8),
         paddingLeft: Math.max(16, safeArea().left + 8),
         paddingRight: Math.max(16, safeArea().right + 8),
-        pointerEvents: introChromeReady() && !quick.current() && !creatorOpen() && !photoMode() && phonePhase() === "closed" && !communityOpen() && !hubOpen() && !activeSheet() ? "box-none" : "none",
-        opacity: introChromeReady() && !quick.current() && !creatorOpen() && !photoMode() && phonePhase() === "closed" && !communityOpen() && !hubOpen() && !activeSheet() ? 1 : 0,
+        pointerEvents: topControls() ? "box-none" : "none",
+        opacity: topControls() ? 1 : 0,
         transform: introChromeReady() || reduceMotion() ? "translateY(0px)" : "translateY(-14px)",
         transitionProperty: reduceMotion() ? "none" : "opacity, transform",
         transitionTimingFunction: "spring(260, 26)",
@@ -1301,7 +1317,7 @@ export function WorldScreen() {
 
     {/* A slow or failed renderer and landscape mode must still offer a way back. */}
     {phonePhase() === "closed" && !photoMode() && !hubOpen() && !activeSheet() && !communityOpen() &&
-      !creatorOpen() && (isLandscape() || !introChromeReady()) ? (
+      !creatorOpen() && (covered() || !!webError() || isLandscape() || !introChromeReady()) ? (
       <Button testID="world-back-to-messages" accessibilityLabel="返回消息"
         onPress={() => openPhone()}
         class="absolute rounded-full bg-card px-3 h-11 flex-row items-center gap-1 active:opacity-70"
@@ -1339,7 +1355,7 @@ export function WorldScreen() {
     <MessageNotifications
       inWorld={inWorld()}
       onWorldChat={openQuick}
-      hidden={creatorOpen() || photoMode() || !!activeSheet() || hubOpen()}
+      hidden={creatorOpen() || (inWorld() && covered()) || photoMode() || !!activeSheet() || hubOpen()}
       current={quick.reading() ? { source: "community", space: quick.reading()! }
         : phonePhase() === "open" && phoneTab() === "assistant"
         ? { source: "direct", space: activeConversationId() }
