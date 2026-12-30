@@ -1,7 +1,8 @@
-import { Image, platform, safeArea, signal, View } from "nsh";
+import { Image, Keyboard, keyboardFrame, platform, safeArea, signal, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { avatarIdForCharacter, COMPANION_AVATARS, type CompanionAvatarId } from "../domain/appearance.ts";
 import { dmSpaceForUser, roleLabel, skinForUser, type CommunitySnapshot } from "../domain/communityWorld.ts";
+import type { IslandPeerBadge, IslandSpeech } from "../domain/islandChat.ts";
 import { deriveHouseNumber, type RoomId, type VisitingCabinHost } from "../domain/world.ts";
 import { communityAvatarMap, companionSkinFor, hapticSelection, sendWorldRelay, setCompanionSkin } from "../store";
 import { ControlIcon, Copy } from "../ui";
@@ -11,7 +12,10 @@ export function CommunityNpcCard(p: {
   agentId: string | null;
   snapshot: CommunitySnapshot | null;
   activeRoom: RoomId;
-  latestQuote?: string | null;
+  latestQuote?: IslandSpeech;
+  badge?: IslandPeerBadge;
+  onMention: (userId: string) => void;
+  onReply: (messageId: string) => void;
   onClose: () => void;
   onGreet: (agentId: string, speech: string) => void;
   onGoToRoom: (room: RoomId, agentId: string) => void;
@@ -27,18 +31,18 @@ export function CommunityNpcCard(p: {
   const cardClass = isIOS
     ? "rounded-3xl border border-border/70 bg-card/85 p-4 gap-3"
     : "rounded-3xl border border-border/70 bg-card/95 p-4 gap-3";
-  const cardStyle = {
+  const cardStyle = () => ({
     position: "absolute" as const,
     left: 16,
     right: 16,
-    bottom: Math.max(16, safeArea().bottom + 78),
+    bottom: keyboardFrame().height ? keyboardFrame().height + 6 : Math.max(16, safeArea().bottom + 78),
     ...(isIOS ? { glassEffect: "regular" as const } : { boxShadow: "0 12px 28px rgba(0,0,0,0.16)" }),
-  };
+  });
 
   if (id === "community:staff") {
     const d = s.lobbyDigest;
     const highlight = s.digestItems[0];
-    return <View testID="community-npc-card" class={cardClass} style={cardStyle}>
+    return <View testID="community-npc-card" class={cardClass} style={cardStyle()}>
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <View class="h-2.5 w-2.5 rounded-full bg-obf-link"/>
@@ -102,7 +106,7 @@ export function CommunityNpcCard(p: {
   if (id.startsWith("community:job:")) {
     const jobId = id.slice("community:job:".length);
     const job = s.jobs.find(j => j.id === jobId);
-    return <View testID="community-npc-card" class={cardClass} style={cardStyle}>
+    return <View testID="community-npc-card" class={cardClass} style={cardStyle()}>
       <View class="flex-row items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <View class="h-2.5 w-2.5 rounded-full bg-obf-warning-ink"/>
@@ -152,21 +156,25 @@ export function CommunityNpcCard(p: {
   const relayDraft = signal("");
   const relayNeedsApproval = signal(false);
   const relaySending = signal(false);
+  const relayError = signal(false);
 
   async function submitRelay() {
     const text = relayDraft().trim();
     if (!text || relaySending()) return;
     relaySending.set(true);
+    relayError.set(false);
     const ok = await sendWorldRelay(user!.id, text, relayNeedsApproval());
     relaySending.set(false);
+    relayError.set(!ok);
     if (ok) {
+      Keyboard.dismiss();
       relayDraft.set("");
       relayOpen.set(false);
       p.onGreet(id!, `已托 ${user!.name} 的助理${relayNeedsApproval() ? "请示" : "转告"}啦～`);
     }
   }
 
-  return <View testID="community-npc-card" class={cardClass} style={cardStyle}>
+  return <View testID="community-npc-card" class={cardClass} style={cardStyle()}>
     <View class="flex-row items-center justify-between gap-2">
       <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
         {avatarUri ? (
@@ -182,7 +190,7 @@ export function CommunityNpcCard(p: {
         ) : (
           <View class={`h-2.5 w-2.5 rounded-full ${user.online ? "bg-obf-success" : "bg-border"}`}/>
         )}
-        <Copy size={15} bold lines={1}>{user.name}</Copy>
+        <Copy size={15} bold lines={1} class="flex-1 min-w-0">{user.name}</Copy>
         <View class="rounded-full bg-secondary px-2 py-0.5">
           <Copy size={10} muted>{roleLabel(user.role)}</Copy>
         </View>
@@ -196,23 +204,29 @@ export function CommunityNpcCard(p: {
       </Button>
     </View>
 
-    <View class="gap-1">
-      <Copy size={12} muted>
-        {user.connected ? "个人助理在线 · 正在工作室协作" : user.online ? "在线 · 正在圆桌会议室" : "当前离线"}
-      </Copy>
-      {p.latestQuote ? (
-        <View class="rounded-xl bg-secondary/70 px-2.5 py-1.5">
-          <Copy size={12} lines={2}>{`「${p.latestQuote}」`}</Copy>
-        </View>
+    {!relayOpen() ? <View class="gap-1">
+      <View class="flex-row items-center gap-2">
+        <Copy size={12} muted class="flex-1">{(user.online ? "在线" : "离线") + (user.connected ? " · 助理在线" : " · 助理未连接")}</Copy>
+        <Button testID="island-mention" class="rounded-full px-3 min-h-10 bg-accent justify-center active:opacity-70"
+          onPress={() => p.onMention(user.id)}>
+          <Copy size={12} bold class="text-obf-link">大厅 @TA</Copy>
+        </Button>
+      </View>
+      {p.latestQuote || p.badge?.mentioned ? (
+        <Button testID="island-actor-reply" class="rounded-xl bg-secondary/70 px-2.5 min-h-11 flex-row items-center gap-2 active:opacity-70"
+          onPress={() => p.latestQuote ? p.onReply(p.latestQuote.id) : p.onOpenChat?.("lobby")}>
+          <Copy size={12} lines={2} class="flex-1">{p.latestQuote?.text ?? "在大厅提到了你"}</Copy>
+          <Copy size={12} bold class="text-obf-link">{p.latestQuote ? "回复" : "去大厅"}</Copy>
+        </Button>
       ) : null}
       {assignedIssue ? (
         <Copy size={12} lines={1}>
           {assignedIssue.number ? `负责中：#${assignedIssue.number} ${assignedIssue.title}` : `负责中：${assignedIssue.title}`}
         </Copy>
       ) : null}
-    </View>
+    </View> : null}
 
-    <View class="gap-1.5 rounded-2xl bg-secondary/50 p-2">
+    {!relayOpen() ? <View class="gap-1.5 rounded-2xl bg-secondary/50 p-2">
       <Copy size={10} bold muted>TA 的团子皮肤</Copy>
       <View class="flex-row gap-1.5">
         {COMPANION_AVATARS.filter(a => a.id !== "bifang").map(opt => {
@@ -224,12 +238,13 @@ export function CommunityNpcCard(p: {
           </Button>;
         })}
       </View>
-    </View>
+    </View> : null}
 
     <View class="flex-row gap-2">
-      <Button
+      <Button testID="island-actor-relay"
         onPress={() => {
           hapticSelection();
+          if (relayOpen()) Keyboard.dismiss();
           relayOpen.set(!relayOpen());
         }}
         class={`flex-1 min-h-9 rounded-full items-center justify-center active:opacity-75 ${
@@ -238,14 +253,13 @@ export function CommunityNpcCard(p: {
         <Copy size={12} bold>{relayOpen() ? "收起传话" : "托助理传话"}</Copy>
       </Button>
       {p.onOpenChat ? (
-        <Button
+        <Button testID="island-actor-dm"
           onPress={() => {
-            hapticSelection();
-            p.onClose();
+            if (relayOpen()) Keyboard.dismiss();
             p.onOpenChat?.(dmSpaceForUser(user.id));
           }}
           class="flex-1 min-h-9 rounded-full bg-primary items-center justify-center active:opacity-80">
-          <Copy size={12} bold class="text-primary-foreground">发私信</Copy>
+          <Copy size={12} bold class="text-primary-foreground">{p.badge?.unread ? "私信 " + Math.min(99, p.badge.unread) : "发私信"}</Copy>
         </Button>
       ) : null}
       {p.onVisitCabin ? (
@@ -289,14 +303,15 @@ export function CommunityNpcCard(p: {
 
     {relayOpen() ? (
       <View class="rounded-2xl border border-border/70 bg-secondary/50 p-2.5 gap-2">
-        <Input
+        <Input testID="island-actor-relay-input" autoFocus
           value={relayDraft()}
           placeholder={`托 ${user.name} 的助理带一句话…`}
-          onChange={({ value }) => relayDraft.set(value)}
+          onChange={({ value }) => { relayDraft.set(value); relayError.set(false); }}
           class="min-h-9 px-2.5 rounded-xl bg-card border border-border/60 text-foreground text-sm"
         />
+        {relayError() ? <Copy size={12} class="text-obf-warning-ink">传话未确认，请先查看私信</Copy> : null}
         <View class="flex-row items-center justify-between gap-2">
-          <Button
+          <Button testID="island-actor-relay-confirm"
             onPress={() => { hapticSelection(); relayNeedsApproval.set(!relayNeedsApproval()); }}
             class={`rounded-full px-2.5 py-1 border active:opacity-75 ${
               relayNeedsApproval() ? "border-obf-warning-ink/50 bg-obf-warning" : "border-border/60 bg-card"
@@ -305,7 +320,7 @@ export function CommunityNpcCard(p: {
               {relayNeedsApproval() ? "需要对方确认 ✓" : "需要对方确认"}
             </Copy>
           </Button>
-          <Button
+          <Button testID="island-actor-relay-send"
             disabled={!relayDraft().trim() || relaySending()}
             onPress={() => void submitRelay()}
             class="min-h-8 rounded-full bg-primary px-3.5 items-center justify-center disabled:opacity-40">

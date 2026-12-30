@@ -1,9 +1,10 @@
 import { computed, effect, lifecycle, platform, signal } from "nsh";
+import { parseCommunityEx } from "../domain/communityWorld.ts";
 import { resolvePress, type MessageTarget, type PostedMessage } from "../domain/messageNotifications.ts";
 import { navigation } from "../navigation";
 import {
   acknowledgeMessages, activeConversationId, activeTab, appState, communityRestore, dismissPhoneBanner,
-  communityStatus, messageAccount, refreshCommunityChat, totalPhoneBadgeCount, type PhoneTabKey,
+  communityMessagesBySpace, communityStatus, messageAccount, refreshCommunityChat, totalPhoneBadgeCount, type PhoneTabKey,
 } from "../store";
 import {
   checkNotifications, closePosted, notificationPermission, notificationPreferences,
@@ -49,6 +50,8 @@ export function openNotification(target: MessageTarget, navigate: Navigate) {
 
 export function MessageNotifications(p: {
   hidden?: boolean;
+  inWorld?: boolean;
+  onWorldChat?: (space: string) => void;
   current: MessageTarget | null;
   navigate: Navigate;
 }) {
@@ -98,6 +101,15 @@ export function MessageNotifications(p: {
       if (target && messageAccount(row.source) === row.account) openNotification(target, p.navigate);
     });
   });
-  return <PhoneNotificationBanner hidden={p.hidden || navigation.routes().length !== 1}
-    onOpenAlert={alert => openNotification(alert, p.navigate)}/>;
+  return <PhoneNotificationBanner hidden={p.hidden || navigation.routes().length !== 1} inWorld={p.inWorld}
+    onOpenAlert={alert => {
+      if (p.inWorld && p.onWorldChat && alert.source === "community" &&
+          (alert.space === "lobby" || alert.space.startsWith("dm:")) &&
+          (alert.kind === "dm" || alert.kind === "mention" || alert.kind === "assistant")) {
+        // Thread-only replies are deliberately absent from the compact timeline.
+        const message = communityMessagesBySpace()[alert.space]?.find(m => "im:" + m.id === alert.id);
+        if (parseCommunityEx(message?.ex)?.kind !== "thread") return p.onWorldChat(alert.space);
+      }
+      openNotification(alert, p.navigate);
+    }}/>;
 }

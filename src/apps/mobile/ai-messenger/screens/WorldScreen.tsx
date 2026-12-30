@@ -24,6 +24,8 @@ import { CommunitySheet, type CommunityTabKey } from "../components/CommunityShe
 import { NativeIslandView } from "../components/NativeIslandView";
 import { PetInteractBar } from "../components/PetInteractBar";
 import { MessageNotifications } from "../components/MessageNotifications";
+import { IslandQuickChat } from "../components/IslandQuickChat";
+import { createIslandChat } from "./islandChat";
 import { MessengerScreen } from "./MessengerScreen";
 import { createPhoneTransition } from "../components/PhoneOverlay";
 import { WorldHubSheet } from "../components/WorldHubSheet";
@@ -34,7 +36,6 @@ import { pendingApprovals } from "../domain/attention";
 import {
   activeCommunityMilestone,
   pendingCommunityProposals,
-  recentPeerLobbyQuotes,
   totalCommunityUnread,
 } from "../domain/communityWorld.ts";
 import { resolvePeerPresences } from "../domain/worldPresence.ts";
@@ -60,7 +61,6 @@ import {
   changeActiveRoom,
   chatReady,
   communityImIndex,
-  communityMessagesBySpace,
   communitySnapshot,
   communityStatus,
   loadCommunityIssues,
@@ -421,10 +421,24 @@ export function WorldScreen() {
     if (phonePhase() === "closed" && isLandscape() && keyboardFrame().height > 0) Keyboard.dismiss();
   });
 
+  const isLandscape = computed(
+    () => (platform.os === "ios" || platform.os === "android") && windowSize().width > windowSize().height,
+  );
+  const inWorld = () => worldStarted() && phonePhase() === "closed" && !communityOpen();
+  const islandAvailable = () => inWorld() && !creatorOpen() && !photoMode() && !hubOpen() && !activeSheet() && !isLandscape();
+  const quick = createIslandChat(islandAvailable, space => openPhone("im", space));
+  const worldControls = () => islandAvailable() && !quick.current();
+  function openQuick(space: string, replyId?: string, mentionId?: string) {
+    hapticSelection();
+    selectedCommunityNpc.set(null);
+    petBarOpen.set(false);
+    quick.open(space, replyId, mentionId);
+  }
+
   // A pushed full-screen route can leave the home surface mounted.
   const worldPaused = computed(() => lifecycle() !== "active" ||
     navigation.routes().at(-1)?.name !== "home" ||
-    hubOpen() || !!activeSheet() || communityOpen() || phonePhase() === "open");
+    hubOpen() || !!activeSheet() || communityOpen() || !!quick.current() || phonePhase() === "open");
   effect(() => {
     if (!webReady()) return;
     sendToWorld({ type: "set_paused", paused: worldPaused() });
@@ -445,6 +459,7 @@ export function WorldScreen() {
   const animatePhone = () => useNativeIsland() && gpuReady() && !reduceMotion();
 
   function openPhone(tab: PhoneTabKey = "im", chatSpace?: string) {
+    quick.close();
     hapticSelection();
     selectedCommunityNpc.set(null);
     petBarOpen.set(false);
@@ -466,6 +481,8 @@ export function WorldScreen() {
   if (platform.os === "android") {
     BackHandler.on("press", () => {
       if (phonePhase() !== "closed" || navigation.routes().length !== 1) return false;
+      if (quick.current()) { quick.close(); return true; }
+      if (selectedCommunityNpc()) { selectedCommunityNpc.set(null); return true; }
       if (creatorOpen()) cancelCharacterCreator();
       openPhone();
       return true;
@@ -737,9 +754,6 @@ export function WorldScreen() {
   });
   const activeRoom = () => worldState().activeRoom;
   const isIOS = platform.os === "ios";
-  const isLandscape = computed(
-    () => (platform.os === "ios" || platform.os === "android") && windowSize().width > windowSize().height,
-  );
   const glassFallbackClass = isIOS ? "bg-card/75" : "bg-card/85 border border-border/70";
   const glassStyle = isIOS ? { glassEffect: "regular" as const, overflow: "hidden" as const } : undefined;
   const moodDotClass = () => {
@@ -764,26 +778,10 @@ export function WorldScreen() {
   const communityOnlineCount = () =>
     communitySnapshot()?.users.filter(u => u.online && !u.removed).length ?? 0;
   const communityUnread = () => totalCommunityUnread(communityImIndex());
-  const communityQuotesByUser = computed(() =>
-    recentPeerLobbyQuotes(communityMessagesBySpace()["lobby"] ?? []),
-  );
   const peerPresences = computed(() =>
-    resolvePeerPresences(communitySnapshot(), communityQuotesByUser(), Math.max(Date.now(), attentionClock())),
+    resolvePeerPresences(communitySnapshot(), quick.activity().speech, Math.max(Date.now(), attentionClock())),
   );
-  const islandAgentQuotes = computed(() => {
-    const out: Record<string, string> = {};
-    for (const [uid, q] of Object.entries(communityQuotesByUser())) {
-      out[`community:${uid}`] = q.text;
-    }
-    return out;
-  });
-  const selectedNpcQuote = () => {
-    const id = selectedCommunityNpc();
-    if (!id || !id.startsWith("community:") || id === "community:staff" || id.startsWith("community:job:")) {
-      return null;
-    }
-    return communityQuotesByUser()[id.slice("community:".length)]?.text ?? null;
-  };
+  const selectedPeerId = () => selectedCommunityNpc()?.slice("community:".length) ?? "";
   const hasAttentionDot = () =>
     approvals().length > 0 || unreadDirectCount() > 0 || hasCommunityApproval() || pendingAdminProposalCount() > 0 || communityUnread() > 0;
 
@@ -845,10 +843,12 @@ export function WorldScreen() {
           introSeq={introSeq()}
           focusAgentSeq={focusAgentSeq()}
           selectedAgentId={selectedCommunityNpc()}
-          agentQuotes={islandAgentQuotes()}
+          peerSpeech={quick.activity().speech}
+          peerBadges={quick.activity().badges}
+          onReply={id => openQuick("lobby", id)}
           peerPresences={peerPresences()}
           speech={bubble()}
-          showOverlays={!creatorOpen() && !photoMode() && phonePhase() === "closed" && !hubOpen() && !activeSheet() && !communityOpen() && !keyboardFrame().height}
+          showOverlays={!quick.current() && !creatorOpen() && !photoMode() && phonePhase() === "closed" && !hubOpen() && !activeSheet() && !communityOpen() && !keyboardFrame().height}
           onReady={() => gpuReady.set(true)}
           onPet={() => {
             if (visitingHost()) {
@@ -886,8 +886,7 @@ export function WorldScreen() {
               return;
             }
             if (target === "meeting") {
-              hapticSelection();
-              openCommunity("lobby", "lobby");
+              openQuick("lobby");
               return;
             }
             if (target === "corkboard" && communityStatus().connected) {
@@ -908,8 +907,7 @@ export function WorldScreen() {
                 item => item.space.startsWith("dm:") && item.newest > item.read,
               );
               if (unreadDm) {
-                hapticSelection();
-                openCommunity("lobby", unreadDm.space);
+                openQuick(unreadDm.space);
                 return;
               }
             }
@@ -1038,8 +1036,8 @@ export function WorldScreen() {
         top: Math.max(12, safeArea().top + 8),
         paddingLeft: Math.max(16, safeArea().left + 8),
         paddingRight: Math.max(16, safeArea().right + 8),
-        pointerEvents: introChromeReady() && !creatorOpen() && !photoMode() && phonePhase() === "closed" && !communityOpen() && !hubOpen() && !activeSheet() ? "box-none" : "none",
-        opacity: introChromeReady() && !creatorOpen() && !photoMode() && phonePhase() === "closed" && !communityOpen() && !hubOpen() && !activeSheet() ? 1 : 0,
+        pointerEvents: introChromeReady() && !quick.current() && !creatorOpen() && !photoMode() && phonePhase() === "closed" && !communityOpen() && !hubOpen() && !activeSheet() ? "box-none" : "none",
+        opacity: introChromeReady() && !quick.current() && !creatorOpen() && !photoMode() && phonePhase() === "closed" && !communityOpen() && !hubOpen() && !activeSheet() ? 1 : 0,
         transform: introChromeReady() || reduceMotion() ? "translateY(0px)" : "translateY(-14px)",
         transitionProperty: reduceMotion() ? "none" : "opacity, transform",
         transitionTimingFunction: "spring(260, 26)",
@@ -1171,7 +1169,7 @@ export function WorldScreen() {
     </View>
 
     {/* Island overview and phone controls */}
-    {!creatorOpen() && !isLandscape() && !photoMode() && phonePhase() === "closed" && !hubOpen() && !activeSheet() && !communityOpen() ? (
+    {worldControls() && !keyboardFrame().height ? (
       <View
         style={{
           position: "absolute",
@@ -1199,6 +1197,12 @@ export function WorldScreen() {
             <Copy size={14} bold>{islandOverview() ? "跟随" : "全岛"}</Copy>
           </Button>
         ) : <View/>}
+        <Button testID="world-quick-chat" accessibilityLabel="打开小岛聊天" onPress={() => openQuick("lobby")}
+          class={`h-12 rounded-full px-3.5 flex-row items-center gap-1.5 border border-border/70 active:opacity-75 ${glassFallbackClass}`}
+          style={glassStyle}>
+          <ControlIcon name="people" size={18} tone="link"/>
+          <Copy size={14} bold>聊天</Copy>
+        </Button>
         <Button
           testID="world-phone-button"
           accessibilityLabel="返回消息"
@@ -1218,7 +1222,7 @@ export function WorldScreen() {
       </View>
     ) : null}
 
-    {!creatorOpen() && !isLandscape() && !photoMode() && phonePhase() === "closed" && !hubOpen() && !activeSheet() && !communityOpen() && !keyboardFrame().height ? (
+    {worldControls() && !keyboardFrame().height ? (
       <PetInteractBar
         open={petBarOpen() && !selectedCommunityNpc()}
         space={worldSpace()}
@@ -1232,12 +1236,15 @@ export function WorldScreen() {
       />
     ) : null}
 
-    {!creatorOpen() && !isLandscape() && !photoMode() && phonePhase() === "closed" && !hubOpen() && !activeSheet() && !communityOpen() && !keyboardFrame().height ? (
+    {worldControls() && selectedCommunityNpc() && communitySnapshot() ? (
       <CommunityNpcCard
         agentId={selectedCommunityNpc()}
         snapshot={communitySnapshot()}
         activeRoom={activeRoom()}
-        latestQuote={selectedNpcQuote()}
+        latestQuote={quick.activity().speech[selectedPeerId()]}
+        badge={quick.activity().badges[selectedPeerId()]}
+        onReply={id => openQuick("lobby", id)}
+        onMention={id => openQuick("lobby", undefined, id)}
         onClose={() => selectedCommunityNpc.set(null)}
         onGreet={(id, speech) => {
           focusIslandAgent(id);
@@ -1252,7 +1259,7 @@ export function WorldScreen() {
               : `${host.name} 暂时不在，TA 的毕方替主人招待你～`,
           );
         }}
-        onOpenChat={space => openCommunity("lobby", space)}
+        onOpenChat={space => openQuick(space)}
         onOpenCommunity={tab => openCommunity(tab)}
       />
     ) : null}
@@ -1328,9 +1335,13 @@ export function WorldScreen() {
       onOpenGuestbook={() => activeSheet.set("guestbook")}
     />
 
+    <IslandQuickChat chat={quick}/>
     <MessageNotifications
+      inWorld={inWorld()}
+      onWorldChat={openQuick}
       hidden={creatorOpen() || photoMode() || !!activeSheet() || hubOpen()}
-      current={phonePhase() === "open" && phoneTab() === "assistant"
+      current={quick.reading() ? { source: "community", space: quick.reading()! }
+        : phonePhase() === "open" && phoneTab() === "assistant"
         ? { source: "direct", space: activeConversationId() }
         : phonePhase() === "open" && phoneTab() === "im" && phoneSpace()
           ? { source: "community", space: phoneSpace()! }

@@ -17,6 +17,7 @@ function badgeLabel(kind: PhoneAlert["kind"]): string {
 
 export function PhoneNotificationBanner(p: {
   hidden?: boolean;
+  inWorld?: boolean;
   onOpenAlert: (alert: PhoneAlert) => void;
 }) {
   return <>{!p.hidden && activePhoneBanner() ? banner(activePhoneBanner()!) : null}</>;
@@ -34,7 +35,7 @@ export function PhoneNotificationBanner(p: {
         right: 14,
         pointerEvents: "box-none",
       }}>
-      <Button testID="im-notification-open" accessibilityLabel={"查看" + a.title}
+      <Button testID="im-notification-open" accessibilityLabel={"查看" + (p.inWorld ? badgeLabel(a.kind) : a.title)}
         onPress={() => {
           hapticSelection();
           dismissPhoneBanner();
@@ -53,7 +54,11 @@ export function PhoneNotificationBanner(p: {
         }`}>
           <ControlIcon name={a.kind === "mail" ? "mail" : "chat"} size={15} tone={isUrgent ? "warning" : "link"}/>
         </View>
-        <View class="flex-1 min-w-0 gap-0.5">
+        {p.inWorld ? <View class="flex-1 min-w-0 flex-row items-center gap-2">
+          <Copy size={14} bold lines={1} class="flex-1">{a.kind === "mention" ? "有人提到了你" : "收到新的" + badgeLabel(a.kind)}</Copy>
+          <Copy size={13} bold class="text-obf-link">查看</Copy>
+          <ControlIcon name="chevron" size={14} tone="link"/>
+        </View> : <View class="flex-1 min-w-0 gap-0.5">
           <View class="flex-row items-center gap-1.5">
             <Copy size={15} bold lines={1} class="flex-1">{a.title}</Copy>
             <View class="rounded-full bg-secondary px-1.5 py-0.5">
@@ -61,7 +66,7 @@ export function PhoneNotificationBanner(p: {
             </View>
           </View>
           <Copy size={14} muted lines={1}>{a.body}</Copy>
-        </View>
+        </View>}
       </Button>
     </View>;
   }

@@ -48,6 +48,16 @@ const SHADOW_SIZE: u32 = 2048;
 const MSAA_SAMPLES: u32 = 4;
 const MAX_ACTOR_SLOTS: usize = 8;
 
+// A resident and their plush share an IM identity but stand next to one another.
+// Keep drawing, speech anchors and picking on the same terrain sample.
+fn resident_position(id: &str, plush: Vec3) -> Option<Vec3> {
+    if !id.starts_with("community:") || id == "community:staff" || id.starts_with("community:job:") {
+        return None;
+    }
+    let (x, z) = (plush.x + 0.56, plush.z + 0.22);
+    Some(Vec3::new(x, nav::sample_walk_y(x, z), z))
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameUniforms {
@@ -1215,6 +1225,7 @@ pub struct IslandWorld {
     last_zoom_seq: i64,
     last_tap_seq: i64,
     last_focus_seq: u64,
+    speaking_peers: Vec<String>,
     had_agent_markers: bool,
     show_markers: bool,
     show_speech: bool,
@@ -1266,6 +1277,7 @@ impl Default for IslandWorld {
             last_zoom_seq: 0,
             last_tap_seq: 0,
             last_focus_seq: 0,
+            speaking_peers: Vec::new(),
             had_agent_markers: false,
             show_markers: true,
             show_speech: false,
@@ -1389,6 +1401,15 @@ impl GpuRenderer for IslandWorld {
             }
             "creatorWalk" => {
                 self.player.preview_walk = value.and_then(JsonValue::as_bool).unwrap_or(false);
+            }
+            "speakingPeers" => {
+                self.speaking_peers = value
+                    .and_then(JsonValue::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(JsonValue::as_str)
+                    .map(str::to_owned)
+                    .collect();
             }
             "phoneRaised" => {
                 let raised = value.and_then(JsonValue::as_bool).unwrap_or(false);
@@ -1730,12 +1751,17 @@ impl GpuRenderer for IslandWorld {
             let agent_pts: Vec<(String, Vec3)> = if in_cabin {
                 Vec::new()
             } else {
-                self.bifang
-                    .agents
-                    .iter()
-                    .filter(|a| !a.is_subagent)
-                    .map(|a| (a.id.clone(), a.pos))
-                    .collect()
+                let mut points = Vec::new();
+                for a in self.bifang.agents.iter().filter(|a| !a.is_subagent) {
+                    points.push((a.id.clone(), a.pos));
+                    if self.player_avatars.is_some()
+                        && let Some(pos) = resident_position(&a.id, a.pos)
+                    {
+                        // The picker centers every plush sphere 0.15 above its origin.
+                        points.push((a.id.clone(), pos + Vec3::Y * 0.35));
+                    }
+                }
+                points
             };
             match pick_world_with_player(
                 self.scene_space,
@@ -1926,19 +1952,10 @@ impl GpuRenderer for IslandWorld {
         // Keep the plush details between the two avatar ranges out of the ink pass.
         let peers_start = self.mb.indices.len() as u32;
         if !in_creator && !in_cabin {
-            for a in &self.bifang.agents {
-                if a.is_subagent
-                    || !a.id.starts_with("community:")
-                    || a.id == "community:staff"
-                    || a.id.starts_with("community:job:")
-                {
-                    continue;
-                }
-                let px = a.pos.x + 0.56;
-                let pz = a.pos.z + 0.22;
-                let py = nav::sample_walk_y(px, pz);
-                let peer_pos = Vec3::new(px, py, pz);
-                let phone_raised = a.activity == "working" || a.activity == "delegating";
+            for a in self.bifang.agents.iter().filter(|a| !a.is_subagent) {
+                let Some(peer_pos) = resident_position(&a.id, a.pos) else { continue };
+                let phone_raised = a.activity == "working" || a.activity == "delegating"
+                    || self.speaking_peers.contains(&a.id);
                 let facing = (self.camera.cam_pos().x - peer_pos.x).atan2(self.camera.cam_pos().z - peer_pos.z);
                 player::build_peer_chibi(
                     peer_pos,
@@ -2384,7 +2401,10 @@ impl GpuRenderer for IslandWorld {
                     .iter()
                     .filter(|a| !a.is_subagent)
                     .filter_map(|a| {
-                        let (ax, ay) = self.camera.project_screen(a.pos + Vec3::new(0.0, 0.78, 0.0))?;
+                        let anchor = self.player_avatars.as_ref()
+                            .and_then(|_| resident_position(&a.id, a.pos))
+                            .map_or(a.pos + Vec3::Y * 0.78, |pos| pos + Vec3::Y * 1.05);
+                        let (ax, ay) = self.camera.project_screen(anchor)?;
                         if !(0.03..=0.97).contains(&ax) || !(0.06..=0.96).contains(&ay) {
                             return None;
                         }
@@ -2410,6 +2430,16 @@ impl GpuRenderer for IslandWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_community_members_have_a_second_touch_target() {
+        let plush = Vec3::new(0.0, 0.0, 0.0);
+        for id in ["bifang", "community:staff", "community:job:1"] {
+            assert!(resident_position(id, plush).is_none());
+        }
+        let pos = resident_position("community:alice", plush).unwrap();
+        assert_eq!(pos, Vec3::new(0.56, nav::sample_walk_y(0.56, 0.22), 0.22));
+    }
 
     #[test]
     fn wgsl_shader_parses_cleanly() {
