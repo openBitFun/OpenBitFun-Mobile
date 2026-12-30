@@ -49,6 +49,8 @@ mod world_gpu;
 /// What `bifang-native` exports to TSX (`import { Agent, Auth, Calendar, Devices, Im, Memory, ModelSettings, Reminders } from "bifang-native"`).
 #[native_module("bifang-native")]
 fn native(registry: &mut Registry) {
+    #[cfg(target_os = "ios")]
+    community::push::apple::install();
     registry
         .module::<ModelSettings>()
         .module::<Agent>()
@@ -1462,7 +1464,10 @@ impl Community {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let client = bridge::community()?;
-            bridge::run_on_tokio(async move { client.status_json() }).await
+            bridge::run_on_tokio(async move {
+                client.resume_revocations();
+                client.status_json()
+            }).await
         }
     }
 
@@ -1524,8 +1529,21 @@ impl Community {
         }
     }
 
-    /// Fetches and projects a bounded `CommunitySnapshot` JSON from `/api/state`.
-    pub async fn fetch_snapshot() -> Result<String, String> {
+    /// Reconnect only when the user explicitly chooses to move IM to this device.
+    pub async fn reconnect_im() -> Result<bool, String> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            Err("web_unsupported".to_string())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            bridge::run_on_tokio(async move { client.reconnect_im().await }).await
+        }
+    }
+
+    /// Include full issue detail only on surfaces that display it.
+    pub async fn fetch_snapshot(include_issues: Option<bool>) -> Result<String, String> {
         #[cfg(target_arch = "wasm32")]
         {
             return Err("web_unsupported".to_string());
@@ -1533,7 +1551,7 @@ impl Community {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let client = bridge::community()?;
-            bridge::run_on_tokio(async move { client.fetch_snapshot().await }).await
+            bridge::run_on_tokio(async move { client.fetch_snapshot(include_issues.unwrap_or(false)).await }).await
         }
     }
 
@@ -1548,9 +1566,39 @@ impl Community {
             let client = bridge::community()?;
             bridge::run_on_tokio(async move {
                 client.logout().await?;
+                client.resume_revocations();
                 Ok(true)
             })
             .await
+        }
+    }
+
+    /// Forget locally saved chat history without signing the user out.
+    pub async fn clear_inbox() -> Result<bool, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            return bridge::run_on_tokio(async move {
+                client.clear_inbox()?;
+                Ok(true)
+            }).await;
+        }
+        #[cfg(target_arch = "wasm32")]
+        Ok(false)
+    }
+
+    /// Device tokens stay in the native host. TS receives only state and opaque event references.
+    pub async fn remote_push(operation: String, payload: String) -> Result<String, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let client = bridge::community()?;
+            let dir = nsh_core::element::data_dir().map(|path| path.join("push"));
+            bridge::run_on_tokio(async move { client.remote_push(&operation, &payload, dir).await }).await
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (operation, payload);
+            Ok("{}".to_string())
         }
     }
 

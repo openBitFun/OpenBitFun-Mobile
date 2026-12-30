@@ -1,8 +1,10 @@
+import { imDisplaced, mergeCommunitySnapshot, recentDmUpdates, restoreInbox, type CachedInbox, type ChatDirectory } from "./domain/communityInbox.ts";
 import {
   DEFAULT_COMMUNITY_URL,
   dmSpaceForUser,
   mergeCommunityChatMessages,
   mergeCommunityIntoWorldSnapshot,
+  totalCommunityUnread,
   type CommunityChatMessage,
   type CommunityImIndexItem,
   type CommunitySnapshot,
@@ -13,10 +15,10 @@ import {
   encodeAssistantRelay,
   encodeWorldGuestbook,
   encodeWorldMail,
-  parseWorldProtocolMessage,
 } from "./domain/worldProtocol.ts";
 import {
   cancelCommunityLogin,
+  clearCommunityInbox,
   createCommunityIssue,
   decideCommunityProposal,
   defaultCommunityStatus,
@@ -30,6 +32,7 @@ import {
   logoutCommunity,
   markCommunitySpaceRead,
   pollCommunityLogin,
+  reconnectCommunityIm,
   revokeCommunityMessage,
   sendCommunityMessage,
   signInCommunityLocalPersona,
@@ -40,7 +43,12 @@ import {
 } from "./runtime/communityBridge";
 import { hostSession } from "./runtime/host";
 import { needsDecision } from "./domain/recovery";
-import { computed, lifecycle, Notifications, platform, signal, Storage } from "nsh";
+import { computed, lifecycle, platform, signal, Storage } from "nsh";
+import {
+  communityEvent, deliveryFor, MessageCursor, sameTarget, type MessageKind, type MessageSource, type MessageTarget,
+} from "./domain/messageNotifications.ts";
+import { remoteBound, remoteReceipt } from "./runtime/remotePush";
+import { closePosted, notificationPermission, notificationPreferences, postMessage, visibleChat } from "./runtime/messageNotifications";
 import { Haptics, isAvailable } from "nsh/mobile";
 import { actionable } from "./domain/attention";
 import { createCleanState, reduce, withoutChatRecords, type Action } from "./domain/model.ts";
@@ -352,6 +360,7 @@ export const directTransport = { send: sendDirectImMessage, open: openImDirectTh
 let chatSession = 0;
 function clearChatSession() {
   chatSession++;
+  forgetNotifications("direct");
   hostSession.disconnect();
   stopVoiceInput();
   imagePreviews.clear();
@@ -447,6 +456,9 @@ const archive = liveArchive(Storage, message => archiveNotice.set(message));
 const worldStoreArchive = worldArchive(Storage, message => {
   if (message) archiveNotice.set(message);
 });
+// Start the protected local read alongside the personal archives. Neither
+// the network nor the desktop relay gates the first frame.
+queueMicrotask(() => { void restoreCommunity(); });
 void Promise.all([archive.load(), readingArchive.load(), worldStoreArchive.load()]).then(([saved, readingPositions, savedWorld]) => {
   for (const [threadId, position] of readingPositions) chatReadingPositions.set(threadId, position);
   if (saved) {
@@ -462,8 +474,6 @@ void Promise.all([archive.load(), readingArchive.load(), worldStoreArchive.load(
   archiveReady.set(true);
   worldStoreArchive.save(recorded);
   void initNativeRuntime();
-  // Restoring the community is independent of connecting the desktop relay.
-  void restoreCommunity();
 });
 
 async function initNativeRuntime() {
@@ -768,6 +778,8 @@ function handleNativeEvent(ev: NativeEvent) {
     }
     case "im_message_received": {
       const myUid = authState().userId ?? "user";
+      if (!authState().signedIn) return;
+      const before = appState().conversations.find(t => t.id === ev.thread_id);
       dispatch({
         type: "receive_live_im_message",
         threadId: ev.thread_id,
@@ -781,6 +793,23 @@ function handleNativeEvent(ev: NativeEvent) {
         createdAt: ev.created_at,
         isMine: ev.sender_user_id === myUid || ev.sender_user_id === "user",
       });
+      if (!before && ev.sender_user_id !== myUid && ev.sender_user_id !== "user") {
+        // A peer can initiate a brand new thread. Require server membership
+        // before creating a route, and never notify for the rest of the pull.
+        const current = currentImSession();
+        void syncLiveImState().then(() => {
+          if (!current()) return;
+          const thread = appState().conversations.find(t => t.id === ev.thread_id);
+          if (!thread?.unreadCount || thread.peerUserId !== ev.sender_user_id) return;
+          pushPhoneAlert({ source: "direct", space: ev.thread_id, id: ev.message_id, kind: "dm",
+            title: thread.title + " 发来私信", body: ev.body, createdAt: ev.created_at, seq: ev.seq });
+        });
+      }
+      const after = appState().conversations.find(t => t.id === ev.thread_id);
+      if (after && before && after.unreadCount > before.unreadCount) {
+        pushPhoneAlert({ source: "direct", space: ev.thread_id, id: ev.message_id, kind: "dm",
+          title: after.title + " 发来私信", body: ev.body, createdAt: ev.created_at, seq: ev.seq });
+      }
       return;
     }
     case "speech_state":
@@ -798,6 +827,11 @@ export function dispatch(action: Action) {
   if (next === previous) return;
   void archive.save(next, wardrobe());
   appState.set(next);
+  if (action.type === "stream_finish" && action.status === "completed") {
+    const reply = next.messages.find(m => m.id === action.messageId);
+    if (reply?.text) pushPhoneAlert({ source: "direct", space: reply.conversationId, id: reply.id,
+      kind: "assistant", title: "毕方回复了你", body: reply.text, createdAt: Date.now() });
+  }
   if (next.artifacts.length > previous.artifacts.length) {
     cabinCue.set({ seq: ++cabinSequence, kind: "deliver" });
   }
@@ -980,6 +1014,10 @@ export async function recoverInterruptedTurn(
 
 export async function handleAppBackgrounded(): Promise<void> {
   stopVoiceInput();
+  dismissPhoneBanner();
+  const prefs = notificationPreferences();
+  if (prefs.system && !prefs.quiet && notificationPermission() === "granted" &&
+      communityStatus().connected && !communityImPaused()) void refreshCommunitySnapshot({ silent: true });
   updateWorldState(current => recordWorldVisit(current, Date.now()));
   await Promise.all([flushChatReadingPositions(), worldStoreArchive.flush()]);
   await notifyAgentBackground().catch(() => {});
@@ -1432,7 +1470,7 @@ export function chatClearBlocker() {
   if (recovering() || recoveryItems().some(item => appState().conversations.some(thread => thread.kind !== "direct" && thread.id === item.conversationId))) return "请先在「此刻」核对中断的操作。";
   if (anyActiveTurn() || startingRequests() || appState().messages.some(m => m.streaming || actionable(m.liveApproval, Date.now())))
     return "请等毕方处理完当前请求，或先在对话中停止。";
-  if (Object.values(directSendState()).includes("sending") ||
+  if (communitySending() || communityUploadingFile() || textQueues.size > 0 || Object.values(directSendState()).includes("sending") ||
       Object.values(previewEdits()).some(edit => edit?.status === "sending") ||
       Object.values(memoryWrites()).includes("pending")) return "请等发送或保存完成后再清除。";
   return "";
@@ -1441,6 +1479,12 @@ export function chatClearBlocker() {
 export function clearLocalChatCache() {
   if (chatClearBlocker()) return;
   const fresh = withoutChatRecords(appState());
+  if (platform.os !== "web") {
+    resetCommunityInbox();
+    const snap = communitySnapshot();
+    if (snap) communitySnapshot.set({ ...snap, lobbyAgentMessages: [], dmAgentMessages: [] });
+    void clearCommunityInbox().catch(() => communityError.set("社区消息缓存清除失败，请重试"));
+  }
   clearChatSession();
   void archive.save(fresh, wardrobe());
   cabinCue.set(null);
@@ -1836,75 +1880,144 @@ export function markAllMailboxRead() {
   hapticSelection();
 }
 
-export type PhoneTabKey = "assistant" | "im" | "inbox" | "community";
+export type PhoneTabKey = "assistant" | "im" | "inbox" | "community" | "now" | "me";
 
-export interface PhoneAlert {
+export interface PhoneAlert extends MessageTarget {
   id: string;
-  kind: "mention" | "dm" | "mail" | "guestbook" | "relay" | "relay_approval";
+  kind: MessageKind;
   title: string;
   body: string;
-  space?: string;
-  tab: PhoneTabKey;
+  seq?: number;
   createdAt: number;
   read: boolean;
 }
 
 export const activePhoneBanner = signal<PhoneAlert | null>(null);
 export const phoneInboxAlerts = signal<PhoneAlert[]>([]);
-export const pendingPhoneRoute = signal<{ tab: PhoneTabKey; space?: string } | null>(null);
-
 let bannerTimer: ReturnType<typeof setTimeout> | undefined;
-const seenProtocolMessageIds = new Set<string>();
+let communityCursor = new MessageCursor();
+
+export function messageAccount(source: MessageSource) {
+  if (source === "direct") {
+    const auth = authState();
+    if (!auth.signedIn) return "local";
+    return auth.userId ? JSON.stringify([auth.relayUrl.split(/[?#]/)[0], auth.userId]) : "";
+  }
+  const status = communityStatus();
+  const id = status.currentUserId || communityChatDirectory()?.currentUserId;
+  return status.connected && id ? JSON.stringify([status.baseUrl.split(/[?#]/)[0], id]) : "";
+}
 
 export function dismissPhoneBanner() {
-  if (bannerTimer) {
-    clearTimeout(bannerTimer);
-    bannerTimer = undefined;
-  }
+  if (bannerTimer) clearTimeout(bannerTimer);
+  bannerTimer = undefined;
   activePhoneBanner.set(null);
 }
 
-export function markAllPhoneAlertsRead() {
+function forgetNotifications(source: MessageSource) {
+  if (activePhoneBanner()?.source === source) dismissPhoneBanner();
+  phoneInboxAlerts.set(phoneInboxAlerts().filter(a => a.source !== source));
+  closePosted(row => row.source === source);
+}
+
+export function acknowledgeMessages(target: MessageTarget, through?: number) {
+  const matches = (a: MessageTarget & { seq?: number }) => sameTarget(a, target) &&
+    (through === undefined || (a.seq !== undefined && a.seq <= through));
+  const banner = activePhoneBanner();
+  if (banner && matches(banner)) dismissPhoneBanner();
+  const alerts = phoneInboxAlerts();
+  if (target.source === "community" && through === undefined) {
+    const snap = communitySnapshot();
+    const agents = target.space === "lobby" ? snap?.lobbyAgentMessages : snap?.dmAgentMessages;
+    for (const row of (agents || []).filter(row => row.space === target.space).slice(-16)) {
+      remoteReceipt(communityStatus().currentUserId || "", "im:" + row.id, true);
+    }
+    for (const row of alerts) {
+      if (!row.read && matches(row)) remoteReceipt(communityStatus().currentUserId || "", row.id, true);
+    }
+  }
+  if (alerts.some(a => !a.read && matches(a))) {
+    phoneInboxAlerts.set(alerts.map(a => matches(a) ? { ...a, read: true } : a));
+  }
+  closePosted(matches);
+}
+
+export function markInboxRead() {
+  hapticSelection();
+  updateWorldState(current => markMailboxRead(markGuestbookRead(current)));
+  dismissPhoneBanner();
   phoneInboxAlerts.set(phoneInboxAlerts().map(a => (a.read ? a : { ...a, read: true })));
-  try {
-    void Notifications.setBadge(totalPhoneBadgeCount());
-  } catch {
-    // Ignore on headless/unsupported hosts
+  closePosted(() => true);
+}
+
+export function pushPhoneAlert(input: Omit<PhoneAlert, "read">) {
+  const account = messageAccount(input.source);
+  if (!account || phoneInboxAlerts().some(a => a.source === input.source && a.id === input.id && a.space === input.space)) return;
+  const active = lifecycle() === "active";
+  if (active && input.source === "community") {
+    remoteReceipt(communityStatus().currentUserId || "", input.id, sameTarget(visibleChat(), input));
+  }
+  if (active && sameTarget(visibleChat(), input)) return;
+  const alert: PhoneAlert = { ...input, read: false };
+  phoneInboxAlerts.set([alert, ...phoneInboxAlerts()].slice(0, 40));
+  const mode = deliveryFor(notificationPreferences(), alert, active, visibleChat(), notificationPermission() === "granted");
+  if (mode === "banner") {
+    dismissPhoneBanner();
+    activePhoneBanner.set(alert);
+    bannerTimer = setTimeout(dismissPhoneBanner, 5500);
+    if (isAvailable) Haptics.impact("light");
+  } else if (mode === "system") {
+    if (input.source === "community" && remoteBound(communityStatus().currentUserId || "")) return;
+    postMessage(alert, account, () => messageAccount(alert.source) === account && phoneInboxAlerts().includes(alert), totalPhoneBadgeCount);
   }
 }
 
-export function pushPhoneAlert(input: Omit<PhoneAlert, "read"> & { notifySystem?: boolean }) {
-  const alert: PhoneAlert = { ...input, read: false };
-  phoneInboxAlerts.set([alert, ...phoneInboxAlerts()].slice(0, 40));
-  if (lifecycle() === "active") {
-    activePhoneBanner.set(alert);
-    if (bannerTimer) clearTimeout(bannerTimer);
-    bannerTimer = setTimeout(() => {
-      activePhoneBanner.set(null);
-      bannerTimer = undefined;
-    }, 5500);
-    if (isAvailable) Haptics.impact("light");
-  } else if (input.notifySystem !== false && platform.os !== "web") {
-    try {
-      void Notifications.show({ id: alert.id, title: alert.title, body: alert.body });
-    } catch {
-      // Ignore if notification permission unavailable
+function receiveCommunityAlerts(rows: readonly CommunityChatMessage[]) {
+  if (communityImPaused()) return;
+  const status = communityStatus();
+  const directory = communityChatDirectory();
+  for (const msg of rows) {
+    const event = communityEvent(msg, status.currentUserId || directory?.currentUserId || "",
+      status.currentUserName || directory?.currentUserName || "");
+    if (!event) continue;
+    const { kind, body } = event;
+    const sender = directory?.users.find(u => u.id === msg.senderId)?.name || "社区伙伴";
+    const createdAt = Date.parse(msg.time) || Date.now();
+    const title = {
+      dm: sender + " 发来私信", mention: sender + " @了你", assistant: msg.space === "lobby" ? "大厅助理发来新消息" : sender + " 的助理回复了你",
+      relay: sender + " 托助理转告", relay_approval: sender + " 发起助理请示",
+      mail: sender + " 投递了信箱纸条", guestbook: sender + " 在留言本签了名",
+    }[kind];
+    // The world copy is a second view of the same IM, never a second badge.
+    const id = "im:" + msg.id;
+    if (kind === "guestbook") {
+      updateWorldState(w => addGuestbookEntry(w, sender, event.stamp ?? "flower", body, createdAt, id));
+    } else if (kind === "mail" || kind === "relay" || kind === "relay_approval") {
+      updateWorldState(w => addMailboxNote(w, kind === "mail" ? sender : sender + " 的助理", body,
+        kind === "mail" ? "note" : "relay", createdAt, id));
     }
+    pushPhoneAlert({ source: "community", space: msg.space, id, kind, title, body, createdAt,
+      seq: kind === "assistant" ? undefined : msg.seq });
   }
-  try {
-    void Notifications.setBadge(totalPhoneBadgeCount());
-  } catch {
-    // Ignore on headless/unsupported hosts
-  }
+}
+
+export function unreadPhoneNotifications(): number {
+  const entries = [...(worldState().guestbook ?? []), ...(worldState().mailboxNotes ?? [])];
+  const unread = entries.filter(n => !n.read);
+  return unread.length + phoneInboxAlerts().filter(a => !a.read && !unread.some(n => n.id === a.id)).length;
+}
+
+export function unreadMessengerCount(): number {
+  const threads = appState().conversations.reduce((n, thread) => n + thread.unreadCount, 0);
+  const local = [...(worldState().guestbook ?? []), ...(worldState().mailboxNotes ?? [])]
+    .filter(n => !n.read && !n.id.startsWith("im:")).length;
+  const agents = phoneInboxAlerts().filter(a => !a.read && a.source === "community" && a.kind === "assistant").length;
+  return totalCommunityUnread(communityImIndex()) + threads + local + agents;
 }
 
 export function totalPhoneBadgeCount(): number {
-  const dmUnread = communityImIndex().filter(i => i.space.startsWith("dm:") && i.newest > i.read).length;
-  const lobbyUnread = communityImIndex().filter(i => i.space === "lobby" && i.newest > i.read).length;
-  const mailUnread = (worldState().mailboxNotes ?? []).filter(n => !n.read).length;
-  const alertUnread = phoneInboxAlerts().filter(a => !a.read).length;
   const approvalCount = appState().approvals.filter(a => a.status === "pending").length;
-  return dmUnread + lobbyUnread + mailUnread + alertUnread + approvalCount;
+  return unreadMessengerCount() + approvalCount;
 }
 
 export async function sendWorldRelay(
@@ -1972,9 +2085,14 @@ export function worldDeviceDirectory() {
 
 export const communityStatus = signal<CommunityStatus>(defaultCommunityStatus);
 export const communitySnapshot = signal<CommunitySnapshot | null>(null);
+const cachedDirectory = signal<ChatDirectory | null>(null);
+export const communityChatDirectory = computed(() => communitySnapshot() ?? cachedDirectory());
 export const communityBusy = signal(false);
 export const communityRestore = signal<"loading" | "ready" | "unavailable">(platform.os === "web" ? "ready" : "loading");
 export const communitySyncing = signal(false);
+export const communityImState = signal<"ready" | "offline" | "elsewhere" | "connecting">("ready");
+export const communityImPaused = computed(() => communityImState() === "elsewhere" || communityImState() === "connecting");
+export const communityInboxLoading = signal(false);
 let communitySession = 0;
 let communitySync: Promise<CommunitySnapshot | null> | null = null;
 let communityPolling = false;
@@ -1982,6 +2100,8 @@ let reconnectAttempted = false;
 export const communityError = signal<string | null>(null);
 export const communityLocalPersonas = signal<{ baseUrl: string; personas: CommunityPersona[] } | null>(null);
 export const communityImIndex = signal<CommunityImIndexItem[]>([]);
+// Session-only text drafts stay with the space when the list replaces a chat.
+export const communityDrafts = signal<Record<string, string>>({});
 export const communityMessagesBySpace = signal<Record<string, CommunityChatMessage[]>>({});
 export const communityNewestSeqBySpace = signal<Record<string, number>>({});
 export const communityChatLoading = signal(false);
@@ -1998,14 +2118,31 @@ export const communityUploadingFile = signal(false);
 const inFlightAvatars = new Set<string>();
 const inFlightFilePreviews = new Set<string>();
 
+function resetCommunityInbox() {
+  communityCursor = new MessageCursor();
+  forgetNotifications("community");
+  updateWorldState(w => ({
+    ...w, mailboxNotes: w.mailboxNotes?.filter(n => !n.id.startsWith("im:")),
+    guestbook: w.guestbook?.filter(n => !n.id.startsWith("im:")),
+  }));
+  cachedDirectory.set(null);
+  communityImIndex.set([]);
+  communityMessagesBySpace.set({});
+  communityDrafts.set({});
+  communityNewestSeqBySpace.set({});
+  inFlightChatSpaces.clear();
+  pendingIndex = null;
+  communityChatLoading.set(false);
+}
+
 function clearCommunityStateData(): void {
   communitySession++;
   communitySync = null;
   communitySyncing.set(false);
+  communityImState.set("ready");
+  communityInboxLoading.set(false);
   communitySnapshot.set(null);
-  communityImIndex.set([]);
-  communityMessagesBySpace.set({});
-  communityNewestSeqBySpace.set({});
+  resetCommunityInbox();
   textQueues.clear();
   communityRevokeOffsetMs.set(120_000);
   communityAvatarMap.set({});
@@ -2033,20 +2170,21 @@ export function ensureCommunityAvatars(users: readonly CommunityUser[]): void {
     versions.push(v);
   }
   if (versions.length === 0) return;
+  const session = communitySession;
+  // Display avatars in small batches so one slow profile cannot hold up the entire directory.
   void (async () => {
-    const updates: Record<string, string> = {};
-    for (const v of versions) {
-      try {
-        const uri = await fetchCommunityAvatar(v);
+    for (let i = 0; i < versions.length && session === communitySession; i += 3) {
+      const batch = versions.slice(i, i + 3);
+      const updates: Record<string, string> = {};
+      await Promise.all(batch.map(async v => {
+        const uri = await fetchCommunityAvatar(v).catch(() => null);
         if (uri) updates[v] = uri;
-      } catch {
-        // Leave monogram fallback on transient failure
-      } finally {
-        inFlightAvatars.delete(v);
+      }));
+      if (session !== communitySession) return;
+      for (const v of batch) inFlightAvatars.delete(v);
+      if (Object.keys(updates).length > 0) {
+        communityAvatarMap.set({ ...communityAvatarMap(), ...updates });
       }
-    }
-    if (Object.keys(updates).length > 0 && communityStatus().connected) {
-      communityAvatarMap.set({ ...communityAvatarMap(), ...updates });
     }
   })();
 }
@@ -2070,7 +2208,62 @@ export function ensureCommunityFilePreview(fileId: string, name: string): void {
   })();
 }
 
-const inFlightChatSpaces = new Set<string>();
+const inFlightChatSpaces = new Map<string, { markAsRead: boolean }>();
+let pendingIndex: Promise<boolean> | null = null;
+
+// A new connection can suspend another active client. This is only called
+// from an explicit confirmation, never on a timer or a failed request.
+export async function moveCommunityImHere() {
+  if (communityImState() !== "elsewhere" || !communityStatus().connected) return;
+  const session = communitySession;
+  communityImState.set("connecting");
+  try {
+    if (!await reconnectCommunityIm()) throw new Error("无法切换消息连接");
+    if (session !== communitySession) return;
+    inFlightChatSpaces.clear();
+    communityChatLoading.set(false);
+    pendingIndex = null;
+    communityNewestSeqBySpace.set({});
+    communityImState.set("ready");
+    if (communitySync) await communitySync;
+    if (session === communitySession) await refreshCommunitySnapshot();
+  } catch {
+    if (session !== communitySession) return;
+    communityImState.set("elsewhere");
+    communityError.set("暂时无法切换消息连接，请稍后重试");
+  }
+}
+
+// The index is shared by all spaces. Publish it independently so slow history
+// requests don't delay the inbox, and a failed poll keeps the last good counts.
+function refreshImIndex() {
+  if (communityImPaused()) return Promise.resolve(false);
+  if (pendingIndex) return pendingIndex;
+  const request: Promise<boolean> = fetchCommunityImIndex().then(items => {
+    if (pendingIndex !== request || communityImPaused()) return false;
+    communityCursor.observeIndex(items);
+    const previous = communityImIndex();
+    if (!sameImIndex(previous, items)) {
+      communityImIndex.set(items);
+      for (const item of items) {
+        if (item.read > 0 && item.read !== previous.find(old => old.space === item.space)?.read) {
+          acknowledgeMessages({ source: "community", space: item.space }, item.read);
+        }
+      }
+    }
+    if (communityImState() === "offline") communityImState.set("ready");
+    return true;
+  }).catch(err => {
+    if (pendingIndex === request && !communityImPaused()) {
+      communityImState.set(imDisplaced(err) ? "elsewhere" : "offline");
+    }
+    return false;
+  }).finally(() => {
+    if (pendingIndex === request) pendingIndex = null;
+  });
+  pendingIndex = request;
+  return request;
+}
 
 function sameChatList(a: readonly CommunityChatMessage[], b: readonly CommunityChatMessage[]): boolean {
   if (a.length !== b.length) return false;
@@ -2084,114 +2277,47 @@ function sameImIndex(a: readonly CommunityImIndexItem[], b: readonly CommunityIm
   for (let i = 0; i < a.length; i++) {
     const x = a[i]!;
     const y = b[i]!;
-    if (x.space !== y.space || x.newest !== y.newest || x.read !== y.read) return false;
+    if (x.space !== y.space || x.newest !== y.newest || x.read !== y.read || x.time !== y.time) return false;
   }
   return true;
 }
 
 export async function refreshCommunityChat(
   space = "lobby",
-  options: boolean | { markAsRead?: boolean; silent?: boolean; forceFull?: boolean } = false,
+  options: boolean | { markAsRead?: boolean; silent?: boolean; forceFull?: boolean; historyOnly?: boolean } = false,
 ): Promise<void> {
-  if (platform.os === "web" || !communityStatus().connected) return;
-  if (inFlightChatSpaces.has(space)) return;
+  if (platform.os === "web" || !communityStatus().connected || communityImPaused()) return;
   const session = communitySession;
   const opts = typeof options === "boolean" ? { markAsRead: options, silent: false, forceFull: false } : options;
-  const markAsRead = !!opts.markAsRead;
+  const existingRequest = inFlightChatSpaces.get(space);
+  if (existingRequest) {
+    // A user can open a chat while the inbox is prefetching it.
+    if (opts.markAsRead) existingRequest.markAsRead = true;
+    return;
+  }
+  const request = { markAsRead: !!opts.markAsRead };
   const prevList = communityMessagesBySpace()[space] ?? [];
   const prevSeq = communityNewestSeqBySpace()[space] ?? 0;
   const shouldSpin = !opts.silent && prevList.length === 0;
-  inFlightChatSpaces.add(space);
+  inFlightChatSpaces.set(space, request);
   if (shouldSpin) communityChatLoading.set(true);
   try {
-    const after = !opts.forceFull && prevList.length > 0 && prevSeq > 0 ? prevSeq : undefined;
-    let [res, items] = await Promise.all([
-      fetchCommunityMessages(space, undefined, after),
-      fetchCommunityImIndex(),
-    ]);
-    if (session !== communitySession) return;
+    let after = !opts.forceFull && prevList.length > 0 && prevSeq > 0 ? prevSeq : undefined;
+    const index = opts.historyOnly ? pendingIndex : refreshImIndex();
+    let res = await fetchCommunityMessages(space, undefined, after).catch(err => {
+      if (after === undefined || !String(err).includes("invalid_cursor:") ||
+          inFlightChatSpaces.get(space) !== request) throw err;
+      after = undefined;
+      return fetchCommunityMessages(space);
+    });
+    if (session !== communitySession || inFlightChatSpaces.get(space) !== request) return;
     if (typeof res.revokeBefore === "number" && Number.isFinite(res.revokeBefore)) {
       communityRevokeOffsetMs.set(Math.max(0, Date.now() - res.revokeBefore));
     }
     const full = after === undefined || res.newest < prevSeq;
     if (after !== undefined && full) {
       res = await fetchCommunityMessages(space, undefined, undefined);
-      if (session !== communitySession) return;
-    } else if (after !== undefined) {
-      if (res.messages.length > 0) {
-        const myId = communityStatus().currentUserId ?? "";
-        const myName = communityStatus().currentUserName ?? "";
-        const users = communitySnapshot()?.users ?? [];
-        for (const msg of res.messages) {
-          if (!msg.id || seenProtocolMessageIds.has(msg.id)) continue;
-          seenProtocolMessageIds.add(msg.id);
-          if (msg.senderId === myId) continue;
-          const ev = parseWorldProtocolMessage({
-            text: msg.text,
-            ex: msg.ex,
-            space,
-            currentUserName: myName,
-            currentUserId: myId,
-          });
-          if (!ev) continue;
-          const msgTs = Number.isFinite(Date.parse(msg.time)) ? Date.parse(msg.time) : Date.now();
-          const sender = users.find(u => u.id === msg.senderId)?.name || "社区伙伴";
-          if (ev.kind === "mail") {
-            addLocalMailboxNote(sender, ev.body, "note");
-            pushPhoneAlert({
-              id: `mail-${msg.id}`,
-              kind: "mail",
-              title: `${sender} 投递了信箱纸条`,
-              body: ev.body,
-              space,
-              tab: "inbox",
-              createdAt: msgTs,
-            });
-          } else if (ev.kind === "guestbook") {
-            postGuestbookEntry(sender, ev.stamp ?? "flower", ev.body);
-            pushPhoneAlert({
-              id: `gb-${msg.id}`,
-              kind: "guestbook",
-              title: `${sender} 在留言本签了名`,
-              body: ev.body,
-              space,
-              tab: "inbox",
-              createdAt: msgTs,
-            });
-          } else if (ev.kind === "relay" || ev.kind === "relay_approval") {
-            addLocalMailboxNote(`${sender} 的助理`, ev.body, "relay");
-            pushPhoneAlert({
-              id: `relay-${msg.id}`,
-              kind: ev.kind,
-              title: ev.kind === "relay_approval" ? `${sender} 发起助理请示` : `${sender} 托助理转告`,
-              body: ev.body,
-              space,
-              tab: "inbox",
-              createdAt: msgTs,
-            });
-          } else if (ev.kind === "mention") {
-            pushPhoneAlert({
-              id: `mention-${msg.id}`,
-              kind: "mention",
-              title: `${sender} @了你`,
-              body: ev.body,
-              space,
-              tab: "im",
-              createdAt: msgTs,
-            });
-          } else if (ev.kind === "dm") {
-            pushPhoneAlert({
-              id: `dm-${msg.id}`,
-              kind: "dm",
-              title: `${sender} 发来私信`,
-              body: ev.body,
-              space,
-              tab: "im",
-              createdAt: msgTs,
-            });
-          }
-        }
-      }
+      if (session !== communitySession || inFlightChatSpaces.get(space) !== request) return;
     }
     if (full || res.messages.length) {
       const latest = communityMessagesBySpace()[space] ?? [];
@@ -2200,36 +2326,44 @@ export async function refreshCommunityChat(
         communityMessagesBySpace.set({ ...communityMessagesBySpace(), [space]: merged });
       }
     }
-    if (res.newest !== prevSeq) {
+    // An incremental history page ends at most 60 messages after its cursor.
+    // Never notify or mark read through a page we have not received.
+    const through = Math.min(res.end, res.newest);
+    if (through !== communityNewestSeqBySpace()[space]) {
       communityNewestSeqBySpace.set({
         ...communityNewestSeqBySpace(),
-        [space]: res.newest,
+        [space]: through,
       });
     }
-    let nextItems = items;
-    if (markAsRead && res.newest > 0) {
-      const existing = nextItems.find(it => it.space === space);
-      if (!existing || existing.read < res.newest) {
-        const ok = await markCommunitySpaceRead(space, res.newest);
-        if (session !== communitySession) return;
-        if (ok) {
-          nextItems = existing
-            ? nextItems.map(it => (it.space === space ? { ...it, newest: Math.max(it.newest, res.newest), read: res.newest } : it))
-            : [...nextItems, { space, newest: res.newest, read: res.newest, time: Date.now() }];
-        }
+    // Publish history first. Notification classification waits for read receipts,
+    // including on full refreshes, with no delay to the visible list.
+    await index;
+    if (session !== communitySession || inFlightChatSpaces.get(space) !== request || communityImPaused()) return;
+    const existing = communityImIndex().find(it => it.space === space);
+    receiveCommunityAlerts(communityCursor.receive(space, through, res.messages, existing?.read ?? 0));
+    if (request.markAsRead && through > 0 && lifecycle() === "active" &&
+        sameTarget(visibleChat(), { source: "community", space })) {
+      if ((!existing || existing.read < through) && await markCommunitySpaceRead(space, through)) {
+        if (session !== communitySession || inFlightChatSpaces.get(space) !== request) return;
+        const items = communityImIndex();
+        const current = items.find(it => it.space === space);
+        communityImIndex.set(current
+          ? items.map(it => it.space === space ? { ...it, newest: Math.max(it.newest, res.newest), read: Math.max(it.read, through) } : it)
+          : [...items, { space, newest: res.newest, read: through, time: Date.now() }]);
       }
     }
-    if (!sameImIndex(communityImIndex(), nextItems)) {
-      communityImIndex.set(nextItems);
-    }
   } catch (err) {
-    // Chat is a separate gateway. The regular community sync checks login.
-    if (session === communitySession && !opts.silent) {
+    if (session !== communitySession || inFlightChatSpaces.get(space) !== request || communityImPaused()) return;
+    if (imDisplaced(err)) {
+      communityImState.set("elsewhere");
+    } else if (!opts.silent) {
       communityError.set(err instanceof Error ? err.message : String(err));
     }
   } finally {
-    inFlightChatSpaces.delete(space);
-    if (shouldSpin) communityChatLoading.set(false);
+    if (inFlightChatSpaces.get(space) === request) {
+      inFlightChatSpaces.delete(space);
+      if (shouldSpin) communityChatLoading.set(false);
+    }
   }
 }
 
@@ -2259,11 +2393,19 @@ export function takeUnconfirmedText(space: string, id: string) {
   return row.text;
 }
 
+// A cached message can precede the first live cursor. Keep outgoing messages
+// after that history without using its sequence for incremental requests.
+function latestConfirmedSeq(space: string) {
+  return communityNewestSeqBySpace()[space] ??
+    communityMessagesBySpace()[space]?.reduce((latest, row) =>
+      row.id.startsWith("optimistic:") ? latest : Math.max(row.seq, latest), 0) ?? 0;
+}
+
 export function enqueueCommunityText(space: string, text: string, ex?: string): Promise<boolean> | null {
   const trimmed = text.trim();
   const { currentUserId, connected, baseUrl } = communityStatus();
   const senderId = currentUserId ?? "";
-  if (!connected || !senderId || !trimmed || communityUploadingFile()) return null;
+  if (!connected || !senderId || !trimmed || communityUploadingFile() || communityImPaused()) return null;
   const session = communitySession;
   const current = () => session === communitySession && communityStatus().connected &&
     communityStatus().currentUserId === senderId && communityStatus().baseUrl === baseUrl;
@@ -2272,7 +2414,7 @@ export function enqueueCommunityText(space: string, text: string, ex?: string): 
   const all = communityMessagesBySpace();
   const message: CommunityChatMessage = {
     id, space, senderId, text: trimmed, ex, time: new Date().toISOString(),
-    seq: (communityNewestSeqBySpace()[space] ?? 0) + 0.5,
+    seq: latestConfirmedSeq(space) + 0.5,
     delivery: previous ? "queued" : "sending",
   };
   communityError.set(null);
@@ -2283,7 +2425,7 @@ export function enqueueCommunityText(space: string, text: string, ex?: string): 
     if (previous) {
       updateLocalText(space, id, {
         delivery: "sending", time: new Date().toISOString(),
-        seq: (communityNewestSeqBySpace()[space] ?? 0) + 0.5,
+        seq: latestConfirmedSeq(space) + 0.5,
       });
     }
     try {
@@ -2299,7 +2441,8 @@ export function enqueueCommunityText(space: string, text: string, ex?: string): 
       // Check history, never automatically submit the same text twice.
       if (communityMessagesBySpace()[space]?.some(m => m.id === id)) {
         updateLocalText(space, id, { delivery: "unconfirmed" });
-        communityError.set(err instanceof Error ? err.message : String(err));
+        if (imDisplaced(err)) communityImState.set("elsewhere");
+        else communityError.set(err instanceof Error ? err.message : String(err));
         void communityChatTransport.refresh(space, { markAsRead: true, silent: true });
       }
       return false;
@@ -2346,10 +2489,10 @@ export async function sendCommunityChat(
   options?: { ex?: string },
 ): Promise<boolean> {
   const trimmed = text.trim();
-  if (!trimmed || communitySending()) return false;
+  if (!trimmed || communitySending() || communityImPaused()) return false;
   const ex = options?.ex?.trim() || undefined;
   const session = communitySession;
-  const startSeq = communityNewestSeqBySpace()[space] ?? 0;
+  const startSeq = latestConfirmedSeq(space);
   communitySending.set(true);
   communityError.set(null);
   try {
@@ -2376,7 +2519,9 @@ export async function sendCommunityChat(
     void reconcileCommunitySend(optimistic, session);
     return true;
   } catch (err) {
-    communityError.set(err instanceof Error ? err.message : String(err));
+    if (session !== communitySession) return false;
+    if (imDisplaced(err)) communityImState.set("elsewhere");
+    else communityError.set(err instanceof Error ? err.message : String(err));
     return false;
   } finally {
     communitySending.set(false);
@@ -2453,7 +2598,7 @@ export async function voteCommunityIssue(issueId: string): Promise<boolean> {
   });
   try {
     await toggleCommunityIssueVote(issueId);
-    await refreshCommunitySnapshot();
+    await refreshCommunitySnapshot({ issues: true });
     return true;
   } catch (err) {
     const cur = communitySnapshot();
@@ -2477,7 +2622,7 @@ export async function submitCommunityIssue(params: {
   communityError.set(null);
   try {
     const res = await createCommunityIssue(params);
-    await refreshCommunitySnapshot();
+    await refreshCommunitySnapshot({ issues: true });
     return res.id ?? "created";
   } catch (err) {
     communityError.set(err instanceof Error ? err.message : String(err));
@@ -2497,7 +2642,7 @@ export async function decideCommunityIssueProposal(
   communityError.set(null);
   try {
     await decideCommunityProposal(issueId, proposalId, approve);
-    await refreshCommunitySnapshot();
+    await refreshCommunitySnapshot({ issues: true });
     return true;
   } catch (err) {
     communityError.set(err instanceof Error ? err.message : String(err));
@@ -2507,26 +2652,53 @@ export async function decideCommunityIssueProposal(
   }
 }
 
+export function hydrateCommunityInbox(status: CommunityStatus, cache?: CachedInbox | null) {
+  const saved = restoreInbox(status, cache);
+  if (!saved || communitySnapshot()) return;
+  communityAvatarMap.set(saved.avatars);
+  cachedDirectory.set(saved.directory);
+  communityMessagesBySpace.set(saved.messages);
+  communityImIndex.set(saved.index);
+  // Deliberately don't restore incremental cursors. The first server page
+  // replaces the cached tail, including messages revoked while we were away.
+}
+
 export async function restoreCommunity(): Promise<void> {
   if (platform.os === "web") return;
   const session = communitySession;
   communityRestore.set("loading");
   try {
-    const status = await loadCommunityStatus();
+    const { cachedInbox, ...status } = await loadCommunityStatus();
     if (session !== communitySession) return;
     communityStatus.set(status);
+    hydrateCommunityInbox(status, cachedInbox);
     communityRestore.set("ready");
-    if (status.connected) await refreshCommunitySnapshot();
+    if (status.connected) void refreshCommunitySnapshot();
   } catch {
     if (session === communitySession) communityRestore.set("unavailable");
   }
 }
 
-export async function refreshCommunitySnapshot(options?: { silent?: boolean }): Promise<CommunitySnapshot | null> {
+export async function loadCommunityIssues() {
+  const session = communitySession;
+  if (communitySync) await communitySync;
+  if (session === communitySession && communitySnapshot()?.issuesDeferred) {
+    await refreshCommunitySnapshot({ issues: true });
+  }
+}
+
+export async function refreshCommunitySnapshot(options?: { silent?: boolean; issues?: boolean }): Promise<CommunitySnapshot | null> {
   if (platform.os === "web" || !communityStatus().connected) return null;
   // The boot, foreground and manual refresh paths can fire together.
-  if (communitySync) return communitySync;
-  const sync = syncCommunitySession(communitySession, options?.silent);
+  if (communitySync) {
+    if (!options?.issues) return communitySync;
+    const session = communitySession;
+    const result = await communitySync;
+    if (session !== communitySession || !result) return null;
+    if (communitySync) return communitySync;
+    if (!result.issuesDeferred) return result;
+  }
+  const sync = syncCommunitySession(communitySession, options?.silent, options?.issues);
   communitySync = sync;
   communitySyncing.set(true);
   try {
@@ -2539,12 +2711,41 @@ export async function refreshCommunitySnapshot(options?: { silent?: boolean }): 
   }
 }
 
-async function syncCommunitySession(session: number, silent = false): Promise<CommunitySnapshot | null> {
+async function syncInbox(session: number, state: Promise<CommunitySnapshot>) {
+  if (communityImPaused()) return;
+  const initial = !communitySnapshot();
+  if (initial) communityInboxLoading.set(true);
   try {
-    const snap = await fetchCommunitySnapshot();
+    const index = refreshImIndex();
+    const lobby = refreshCommunityChat("lobby", { silent: true, historyOnly: true });
+    const recent = index.then(async ok => {
+      if (!ok || session !== communitySession) return;
+      const current = communityChatDirectory() ?? await state.catch(() => null);
+      if (!current || session !== communitySession) return;
+      const spaces = recentDmUpdates(communityImIndex(), communityNewestSeqBySpace(), current.users, current.currentUserId,
+        item => communityCursor.changed(item));
+      await Promise.all(spaces.map(space =>
+        refreshCommunityChat(space, { silent: true, historyOnly: true, forceFull: true })));
+    });
+    await Promise.all([lobby, recent]);
+  } finally {
+    if (initial && session === communitySession) communityInboxLoading.set(false);
+  }
+}
+
+async function syncCommunitySession(session: number, silent = false, issues = false): Promise<CommunitySnapshot | null> {
+  try {
+    const state = fetchCommunitySnapshot(issues);
+    if (!issues) void syncInbox(session, state);
+    const received = await state;
+    const snap = mergeCommunitySnapshot(communitySnapshot(), received);
     if (session !== communitySession) return null;
+    if (communityChatDirectory() && communityChatDirectory()?.currentUserId !== snap.currentUserId) {
+      resetCommunityInbox();
+    }
     reconnectAttempted = false;
     communitySnapshot.set(snap);
+    cachedDirectory.set(null);
     communityError.set(null);
     communityStatus.set({
       connected: true,
@@ -2554,7 +2755,8 @@ async function syncCommunitySession(session: number, silent = false): Promise<Co
       developer: snap.developer,
       pendingAuth: false,
     });
-    void refreshCommunityChat("lobby", { markAsRead: false, silent: true });
+    const agents = [...(snap.lobbyAgentMessages ?? []), ...(snap.dmAgentMessages ?? [])];
+    receiveCommunityAlerts(communityCursor.receiveAgents(agents).sort((a, b) => Date.parse(a.time) - Date.parse(b.time)));
     ensureCommunityAvatars(snap.users);
     return snap;
   } catch (err) {

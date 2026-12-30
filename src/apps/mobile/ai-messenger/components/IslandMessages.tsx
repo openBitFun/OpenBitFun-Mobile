@@ -1,8 +1,16 @@
-import { Canvas, colorScheme, computed, Image, keyboardFrame, List, Path2D, signal, View } from "nsh";
-import { Button, Input } from "nsh/base";
-import { communityConversations, formatCommunityDividerTime } from "../domain/communityWorld.ts";
-import { communityAvatarMap, communityImIndex, communityMessagesBySpace, communitySnapshot } from "../store";
+import { Canvas, colorScheme, computed, Image, Keyboard, keyboardFrame, List, Path2D, signal, token, View } from "nsh";
+import { AlertDialog, Button, Input } from "nsh/base";
+import { inboxRows, type InboxRow } from "../domain/messenger.ts";
+import { formatCommunityDividerTime } from "../domain/communityWorld.ts";
+import {
+  appState, chatDrafts, communityAvatarMap, communityDrafts, communityImIndex, communityMessagesBySpace,
+  communityChatDirectory, communityError, communityRestore, communitySnapshot, communityStatus, communitySyncing, phoneInboxAlerts,
+  communityImPaused, communityImState, moveCommunityImHere,
+  refreshCommunitySnapshot, restoreCommunity, unreadGuestbookCount, unreadPhoneNotifications, usesHost, worldState,
+} from "../store";
+import { hostSession } from "../runtime/host";
 import { ControlIcon, Copy } from "../ui";
+import { IslandPortrait, MessageEmblem } from "../ui/IslandPortrait";
 import { BifangSprite } from "./BifangCompanion";
 
 // A small view of the striped lighthouse outside the cabin window.
@@ -51,82 +59,235 @@ export function IslandPostmark(p: { width: number }) {
 }
 
 export function IslandAvatar(p: { id: string; name: string; avatar?: string | null; size: number; agent?: boolean }) {
-  const colors = ["#FBE8C9", "#CEEEE7", "#D9E4FA", "#FADBDC", "#E1DDF6"];
-  const tint = () => colors[Array.from(p.id).reduce((a, b) => a + b.charCodeAt(0), 0) % colors.length];
-  return <View class="rounded-full items-center justify-center overflow-hidden"
-    style={{ width: p.size, height: p.size, backgroundColor: tint() }}>
+  return <View class="rounded-full items-center justify-center overflow-hidden bg-im-field"
+    style={{ width: p.size, height: p.size, flexShrink: 0 }} accessibilityLabel={p.name}>
     {p.agent ? <BifangSprite size={p.size} mood="idle"/> : p.avatar ? (
       <Image src={p.avatar} style={{ width: p.size, height: p.size, objectFit: "cover" }}/>
-    ) : <Copy size={Math.round(p.size * 0.43)} class="text-[#294C50]" bold>
-      {(Array.from(p.name.trim())[0] ?? "?").toUpperCase()}
-    </Copy>}
+    ) : <IslandPortrait id={p.id} size={p.size}/>}
   </View>;
 }
 
-export function IslandConversations(p: { onBack: () => void; onSelect: (space: string) => void }) {
-  const query = signal("");
-  const all = computed(() => {
-    const snapshot = communitySnapshot();
-    return snapshot ? communityConversations(snapshot, communityImIndex(), communityMessagesBySpace()) : [];
-  });
-  const results = computed(() => all().filter(item => item.name.toLowerCase().includes(query().trim().toLowerCase())));
-  function renderConversation(item: ReturnType<typeof communityConversations>[number]) {
-    const peer = item.peer;
-    const lobby = item.space === "lobby";
-    return <Button testID={`im-space-${item.space}`} onPress={() => p.onSelect(item.space)}
-      class="flex-row items-center px-4 gap-3 active:opacity-60">
-      <View style={{ position: "relative" }}>
-        {lobby ? <View class="rounded-full bg-accent h-12 w-12 items-center justify-center">
-          <ControlIcon name="home" size={23} tone="link"/>
-        </View> : <IslandAvatar name={item.name} size={48} id={item.space}
-          avatar={peer?.avatarVersion ? communityAvatarMap()[peer.avatarVersion] : null}/>}
-        {peer?.online ? <View class="w-3.5 h-3.5 rounded-full border-2 border-card bg-obf-success"
-          style={{ position: "absolute", right: 0, bottom: 0 }}/> : null}
-      </View>
-      <View class="flex-1 min-w-0 py-3.5 border-b border-border/50 gap-1">
-        <View class="flex-row items-center gap-2">
-          <Copy size={16} bold lines={1} class="flex-1">{item.name}</Copy>
-          {item.time > 0 ? <Copy size={11} muted>{formatCommunityDividerTime(new Date(item.time).toISOString())}</Copy> : null}
+function Tide() {
+  return <Canvas class="absolute right-0 bottom-0" style={{ width: 148, height: 60, pointerEvents: "none" }} draw={c => {
+    c.fillStyle = colorScheme() === "dark" ? "#214A47" : "#D7F1EC";
+    c.fill(new Path2D("M0 60C52 60 83 38 103 43Q124 47 148 28V60Z"));
+    c.fillStyle = colorScheme() === "dark" ? "#2C5952" : "#C5E9E3";
+    c.fill(new Path2D("M60 60Q94 44 108 50T148 42V60Z"));
+  }}/>;
+}
+
+function CommunityInvitation(p: { onOpen: () => void }) {
+  return <View class="items-center px-6 pt-12 pb-8 gap-2">
+    <View class="flex-row items-center">
+      {["otter", "sail", "puff"].map((key, i) => (
+        <View class="rounded-full border-[3px] border-im-surface bg-im-surface"
+          style={{ marginLeft: i === 0 ? 0 : -13, marginTop: i === 1 ? 0 : 18, zIndex: i === 1 ? 1 : 0 }}>
+          <IslandPortrait id={key} size={i === 1 ? 64 : 52}/>
         </View>
-        <View class="flex-row items-center gap-2">
-          <Copy size={13} muted lines={1} class="flex-1">
-            {item.preview || (item.unread ? "有新消息" : lobby ? "和岛上的伙伴聊聊天" : item.time ? "查看私信" : "发起私信")}
-          </Copy>
-          {item.unread > 0 ? <UnreadCount count={item.unread}/> : null}
+      ))}
+    </View>
+    <Copy size={19} bold class="mt-3 text-im-ink">和岛上的伙伴聊聊</Copy>
+    <Copy size={14} class="text-center text-im-muted">加入社区，在大厅打个招呼或发起私信</Copy>
+    <Button testID="im-join-community" onPress={p.onOpen}
+      class="mt-3 px-7 min-h-11 rounded-full bg-im-tint flex-row items-center justify-center active:opacity-75">
+      <Copy size={15} bold class="text-im-surface">加入社区</Copy>
+    </Button>
+  </View>;
+}
+
+export function ImConnectionNotice() {
+  async function moveHere() {
+    const result = await AlertDialog.show({
+      title: "切换到这台设备？",
+      description: "切换后，其他页面或设备会暂停收发社区消息。",
+      actions: [{ id: "cancel", label: "取消", role: "cancel" }, { id: "move", label: "切换到这里" }],
+    });
+    if (result.action === "move") await moveCommunityImHere();
+  }
+  return <View class="flex-row items-center gap-2 mx-4 rounded-xl bg-im-field pl-3 pr-1">
+    <ControlIcon name="chat" size={17} tone="subtle"/>
+    <Copy size={13} lines={2} class="flex-1 text-im-muted">
+      {communityImState() === "connecting" ? "正在连接消息服务…" : "其他设备正在收发消息"}
+    </Copy>
+    <Button testID="im-move-here" disabled={communityImState() === "connecting"} onPress={() => void moveHere()}
+      class="min-h-11 px-2 justify-center active:opacity-60">
+      <Copy size={13} bold class="text-im-tint">{communityImState() === "connecting" ? "" : "切换到这里"}</Copy>
+    </Button>
+  </View>;
+}
+
+export function IslandConversations(p: {
+  onBack?: () => void;
+  onSelect: (space: string) => void;
+  onOpenConversation?: (id: string) => void;
+  onOpenInbox?: () => void;
+  onOpenMembers?: () => void;
+  bottomInset?: number;
+}) {
+  const query = signal("");
+  const unreadOnly = signal(false);
+  const search = () => query().trim().toLowerCase();
+  const inbox = computed(() => {
+    const notes = worldState().mailboxNotes ?? [];
+    const alerts = phoneInboxAlerts();
+    const note = notes[0];
+    const alert = alerts[0];
+    const preview = note && (!alert || note.createdAt > alert.createdAt)
+      ? note.fromName + " · " + note.body : alert?.body;
+    const guests = unreadGuestbookCount();
+    return {
+      preview: guests ? `有 ${guests} 条新留言` : preview || "查看提醒、留言和信箱纸条",
+      time: Math.max(note?.createdAt ?? 0, alert?.createdAt ?? 0, worldState().guestbook?.[0]?.createdAt ?? 0),
+      unread: unreadPhoneNotifications(),
+    };
+  });
+  function restoringLobby() {
+    if (communityRestore() === "unavailable") return "登录状态暂不可用，轻点重试";
+    if (!communityStatus().connected || communityChatDirectory()) return undefined;
+    if (communityError() && !communitySyncing()) return "暂时无法同步，轻点重试";
+    return "正在同步社区消息…";
+  }
+  const all = computed(() => inboxRows(
+    appState(), chatDrafts(), communityChatDirectory(), communityImIndex(), communityMessagesBySpace(), inbox(),
+    usesHost("primary") ? hostSession.items() : undefined, restoringLobby(),
+  ));
+  const results = computed(() => all().filter(item =>
+    (!p.onBack || item.source === "community") && (!unreadOnly() || item.unread > 0)
+    && (!item.contactOnly || p.onBack || search() || communityDrafts()[item.id]?.trim())
+    && item.name.toLowerCase().includes(search())));
+  function select(item: InboxRow) {
+    Keyboard.dismiss();
+    if (item.source === "community" && item.id === "lobby" && !communityChatDirectory()) {
+      if (communityRestore() === "unavailable") return void restoreCommunity();
+      if (communityError() && !communitySyncing()) return void refreshCommunitySnapshot();
+    }
+    if (!p.onBack) {
+      query.set("");
+      unreadOnly.set(false);
+    }
+    if (item.source === "community") p.onSelect(item.id);
+    else if (item.source === "inbox") p.onOpenInbox?.();
+    else p.onOpenConversation?.(item.id);
+  }
+
+  function footer() {
+    if (p.onBack || search() || unreadOnly()) return null;
+    if (!communitySnapshot()) return <>{communityRestore() === "ready" && !communityStatus().connected
+      ? <CommunityInvitation onOpen={() => { Keyboard.dismiss(); p.onSelect("lobby"); }}/> : null}</>;
+    const contacts = all().filter(item => item.contactOnly);
+    if (!contacts.length || !p.onOpenMembers) return null;
+    return <Button testID="im-new-dm" onPress={p.onOpenMembers}
+      class="flex-row items-center justify-center gap-2 py-5 active:opacity-60">
+      <View class="flex-row items-center">
+        {contacts.slice(0, 3).map((item, i) => <View class="rounded-full border-2 border-im-surface"
+          style={{ marginLeft: i ? -9 : 0 }}>
+          <IslandAvatar id={item.id} name={item.name} size={26}
+            avatar={item.avatarVersion ? communityAvatarMap()[item.avatarVersion] : null}/>
+        </View>)}
+      </View>
+      <Copy size={14} bold class="text-im-tint">找伙伴聊天</Copy>
+      <ControlIcon name="chevron" size={14} tone="tint"/>
+    </Button>;
+  }
+
+  function renderConversation(item: InboxRow) {
+    const assistant = item.source === "assistant";
+    const inbox = item.source === "inbox";
+    const lobby = item.source === "community" && item.id === "lobby";
+    const draft = item.source === "community" ? communityDrafts()[item.id]?.trim() : "";
+    const preview = draft ? "[草稿] " + draft : item.preview.replace(/\s+/g, " ");
+    return <Button testID={assistant ? "phone-tab-assistant" : inbox ? "phone-tab-inbox"
+      : item.source === "community" ? "im-space-" + item.id : "im-thread-" + item.id}
+      onPress={() => select(item)}
+      class={assistant ? "mx-3 my-1 rounded-[22px] overflow-hidden bg-im-pinned active:opacity-75" : "active:bg-im-field"}>
+      {assistant ? <Tide/> : null}
+      <View class={assistant ? "flex-row items-center px-2.5 gap-3.5" : "flex-row items-center px-[22px] gap-3.5"}>
+        <View style={{ position: "relative" }}>
+          {assistant ? <BifangSprite size={52}/> : inbox || lobby ? (
+            <MessageEmblem kind={inbox ? "inbox" : "lobby"} size={52}/>
+          ) : item.source === "topic" ? (
+            <View class="h-[52px] w-[52px] rounded-full bg-im-pinned items-center justify-center">
+              <ControlIcon name="topic" size={26} tone="tint"/>
+            </View>
+          ) : <IslandAvatar name={item.name} size={52} id={item.id}
+            avatar={item.avatarVersion ? communityAvatarMap()[item.avatarVersion] : null}/>}
+          {item.online ? <View class="w-[13px] h-[13px] rounded-full border-2 border-im-surface bg-[#23BC85]"
+            style={{ position: "absolute", right: 0, bottom: 0 }}/> : null}
+        </View>
+        <View class="flex-1 min-w-0 py-4 gap-1.5">
+          {!assistant ? <View class="absolute left-0 bottom-0 right-0 bg-im-line" style={{ height: 0.5 }}/> : null}
+          <View class="flex-row items-center gap-2">
+            <Copy size={17} bold lines={1} class="shrink text-im-ink">{item.name}</Copy>
+            {assistant ? <View class="flex-row items-center gap-0.5">
+              <ControlIcon name="now" size={14} tone="tint" selected/>
+              <Copy size={12} bold class="text-im-tint">助理</Copy>
+            </View> : null}
+            <View class="flex-1"/>
+            {item.time > 0 ? <Copy size={12} class="text-im-time">{formatCommunityDividerTime(new Date(item.time).toISOString())}</Copy> : null}
+            {assistant ? <View style={{ transform: "rotate(35deg)" }}><ControlIcon name="pin" size={17} tone="tint"/></View> : null}
+          </View>
+          <View class="flex-row items-center gap-2">
+            <Copy size={14.5} lines={1}
+              class={preview.startsWith("[草稿]") ? "flex-1 text-im-tint" : "flex-1 text-im-muted"}>{preview}</Copy>
+            {item.unread > 0 ? <UnreadCount count={item.unread}/> : null}
+          </View>
         </View>
       </View>
     </Button>;
   }
 
-  return <View testID="im-conversations" class="flex-1 bg-card" style={{ paddingBottom: keyboardFrame().height }}>
-    <View class="flex-row items-center gap-2 px-3 pt-2 pb-1">
+  return <View testID="im-conversations" class="flex-1 bg-im-surface" style={{ paddingBottom: keyboardFrame().height }}>
+    {p.onBack ? <View class="flex-row items-center gap-2 px-3 pt-2 pb-1">
       <Button testID="im-back" accessibilityLabel="返回聊天" onPress={p.onBack}
         class="h-11 w-11 rounded-full items-center justify-center active:opacity-60">
-        <ControlIcon name="back" size={22}/>
+        <ControlIcon name="back" size={21}/>
       </Button>
-      <Copy size={21} bold class="flex-1">会话</Copy>
+      <Copy size={21} bold class="flex-1 text-im-ink">会话</Copy>
       <IslandPostmark width={95}/>
-    </View>
-    <View class="flex-row items-center gap-2 mx-4 my-2 px-3.5 rounded-2xl bg-background">
-      <ControlIcon name="search" size={17} tone="muted"/>
-      <Input testID="im-search" value={query()} placeholder="搜索岛上伙伴"
-        onChange={event => query.set(event.value)} class="flex-1 min-w-0 h-11 text-foreground"/>
-      {query() ? <Button accessibilityLabel="清空搜索" onPress={() => query.set("")} class="h-9 w-9 items-center justify-center">
-        <ControlIcon name="close" size={17} tone="muted"/>
+    </View> : null}
+    <View class="flex-row items-center gap-2 mx-5 mt-2 mb-2.5 pl-3.5 rounded-[15px] bg-im-field">
+      <ControlIcon name="search" size={19} tone="subtle"/>
+      <Input testID="im-search" value={query()} returnKeyType="search" submitBehavior="blurAndSubmit"
+        autoCorrect={false} autoCapitalize="none" placeholder={unreadOnly() ? "搜索未读会话" : "搜索会话或伙伴"}
+        style={{ fontSize: 15, placeholderColor: token("im-muted") }}
+        onChange={event => query.set(event.value)} class="flex-1 min-w-0 h-11 text-im-ink"/>
+      {query() ? <Button accessibilityLabel="清空搜索" onPress={() => query.set("")} class="h-11 w-10 items-center justify-center">
+        <ControlIcon name="close" size={18} tone="subtle"/>
       </Button> : null}
+      <View class="w-px h-4 bg-im-muted/20"/>
+      <Button testID="im-filter-unread" accessibilityLabel={unreadOnly() ? "显示所有会话" : "只看未读"}
+        accessibilityState={{ selected: unreadOnly() }} onPress={() => { Keyboard.dismiss(); unreadOnly.set(!unreadOnly()); }}
+        class="h-11 min-w-11 pr-1.5 items-center justify-center active:opacity-60">
+        {unreadOnly() ? <View class="flex-row items-center rounded-[10px] bg-im-tint px-2 py-1 gap-0.5">
+          <Copy size={12} bold class="text-im-surface">未读</Copy>
+          <ControlIcon name="close" size={15} inverted/>
+        </View> : <ControlIcon name="filter" size={21} tone="subtle"/>}
+      </Button>
     </View>
+    {communityImPaused() ? <ImConnectionNotice/> : null}
     {results().length ? (
-      <List class="flex-1" each={results()} estimatedItemSize={75}
-        keyExtractor={item => item.space} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
+      <List class="flex-1" each={results()} estimatedItemSize={80}
+        keyExtractor={item => item.source + ":" + item.id} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive"
+        contentStyle={{ paddingBottom: p.bottomInset ?? 0 }} footer={footer}>
         {entry => <>{renderConversation(entry())}</>}
       </List>
-    ) : <View class="py-8 items-center gap-2"><BifangSprite size={72} mood="awaiting"/><Copy muted>没找到这位伙伴</Copy></View>}
+    ) : <View class="py-12 items-center gap-3">
+      <BifangSprite size={76} mood={search() ? "awaiting" : "done"}/>
+      <Copy size={15} class="text-im-muted">{search() ? "没找到匹配的会话或伙伴" : "消息都读完了"}</Copy>
+      <Button class="min-h-11 px-5 justify-center active:opacity-70" onPress={() => {
+        Keyboard.dismiss();
+        query.set("");
+        unreadOnly.set(false);
+      }}>
+        <Copy size={15} bold class="text-im-tint">显示全部会话</Copy>
+      </Button>
+    </View>}
   </View>;
 }
 
 export function UnreadCount(p: { count: number }) {
-  return <View class="rounded-full min-w-[18px] h-[18px] px-1 items-center justify-center bg-[#C94535]">
-    <Copy size={10} bold class="text-white">{p.count > 99 ? "99+" : String(p.count)}</Copy>
+  return <View class="rounded-full min-w-[18px] h-[18px] px-1 items-center justify-center bg-im-unread">
+    <Copy size={11} bold class="text-white">{p.count > 99 ? "99+" : String(p.count)}</Copy>
   </View>;
 }
 

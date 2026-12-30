@@ -8,6 +8,7 @@
   "theme": "theme/openbitfun.json",
   "ios": {
     "infoPlist": {
+      "UIBackgroundModes": ["remote-notification"],
       "NSCalendarsFullAccessUsageDescription": "毕方需要访问你的日历以查看近期安排，并在你确认后帮你新建日程。",
       "NSCalendarsUsageDescription": "毕方需要访问你的日历以查看近期安排，并在你确认后帮你新建日程。",
       "NSSpeechRecognitionUsageDescription": "毕方需要语音识别权限，以便将你的口述实时转为输入框文字（不会自动发送）。",

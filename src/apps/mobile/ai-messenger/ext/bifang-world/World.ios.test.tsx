@@ -1,8 +1,9 @@
 import { open, test } from "nsh/test";
 
-// Run on a portrait phone in the GPU product profile, starting in ambient mode.
+// Run on a portrait phone in the GPU product profile, starting from the inbox.
 test("WorldScreen picks the pet and furniture and follows Bifang across the water in both directions", async () => {
   const app = await open("./App.tsx");
+  if (app.shows("id:im-conversations")) await app.press("id:phone-put-down");
   const home = "id:world-waypoint-cabin";
   const studio = "id:world-waypoint-studio";
   const garden = "id:world-waypoint-garden";

@@ -1,11 +1,13 @@
 import { Canvas, Path2D, token } from "nsh";
 
 const paths = {
+  filter: "M3 6h18M6 12h12M9 18h6",
   cartridge: "M4 5h13l3 3v12H4V5Zm4 0v7h8V5M8 17h8M6 2h10",
   radio: "M3 8h18v12H3V8Zm1 0 14-6M8.5 17a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM15 12h3M15 16h3",
   chat: "M20.5 11.3c0 4.3-3.8 7.5-8.6 7.5-1.3 0-2.6-.2-3.7-.7L4 20l1.2-4c-1.2-1.3-1.8-2.9-1.8-4.7 0-4.3 3.8-7.5 8.5-7.5s8.6 3.2 8.6 7.5Z",
   now: "M12 3.5l1.9 4.6 4.6 1.9-4.6 1.9-1.9 4.6-1.9-4.6-4.6-1.9 4.6-1.9L12 3.5ZM18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2Z",
   topic: "M9 4 6 20M17 4l-3 16M4 9h16M3 15h16",
+  people: "M12 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM2 20c.5-4 2.8-6 6.5-6s6 2 6.5 6M15 5a3.5 3.5 0 0 1 0 6.5M17 14c3 .6 4.5 2.5 5 6",
   person: "M15.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0ZM4.5 20c.5-4 3.1-6 7.5-6s7 2 7.5 6",
   check: "M4 12l5 5L20 6",
   down: "M5 9l7 7 7-7",
@@ -57,7 +59,7 @@ const paths = {
 } as const;
 
 export type IconName = keyof typeof paths;
-export type IconTone = "default" | "inverted" | "muted" | "link" | "warning" | "danger" | "accent";
+export type IconTone = "default" | "inverted" | "muted" | "link" | "warning" | "danger" | "accent" | "subtle" | "tint";
 
 const TONE_TOKEN = {
   default: "foreground",
@@ -67,14 +69,16 @@ const TONE_TOKEN = {
   warning: "obf-warning-ink",
   danger: "destructive",
   accent: "accent-foreground",
+  subtle: "im-muted",
+  tint: "im-tint",
 } as const;
 
-export function ControlIcon(p: { name: IconName; size?: number; inverted?: boolean; tone?: IconTone }) {
+export function ControlIcon(p: { name: IconName; size?: number; inverted?: boolean; tone?: IconTone; selected?: boolean }) {
   const size = p.size ?? 22;
-  const resolvedTone = p.tone ?? (p.inverted ? "inverted" : "default");
+  const resolvedTone = (): IconTone => p.tone ?? (p.inverted ? "inverted" : "default");
   return <Canvas style={{ width: size, height: size, pointerEvents: "none" }} draw={(cx, bounds) => {
     cx.scale(bounds.width / 24, bounds.height / 24);
-    const ink = token(TONE_TOKEN[resolvedTone]);
+    const ink = token(TONE_TOKEN[resolvedTone()]);
     const path = new Path2D(paths[p.name]);
     cx.strokeStyle = ink;
     cx.fillStyle = ink;
@@ -89,6 +93,25 @@ export function ControlIcon(p: { name: IconName; size?: number; inverted?: boole
       }
       return;
     }
+    if (p.selected && p.name === "chat") {
+      cx.fill(path);
+      cx.stroke(path);
+      cx.fillStyle = token("im-surface");
+      for (const x of [7.75, 12, 16.25]) {
+        cx.beginPath();
+        cx.arc(x, 11.5, 1.12, 0, Math.PI * 2);
+        cx.fill();
+      }
+      return;
+    }
+    if (p.selected && (p.name === "people" || p.name === "person")) {
+      cx.fill(new Path2D("M4.5 20C5 10.5 19 10.5 19.5 20Q12 22 4.5 20Z M16.4 7.5a4.4 4.4 0 1 1-8.8 0a4.4 4.4 0 1 1 8.8 0Z"));
+      if (p.name === "people") {
+        cx.fill(new Path2D("M2 18Q2 13 7 13Q4 15 3 19Z M17 13Q22 13 22 18L21 19Q20 15 17 13Z M6.1 6Q2 6 3 10Q4 13 7.8 11.5Q5.5 9.5 6.1 6Z M17.9 6Q22 6 21 10Q20 13 16.2 11.5Q18.5 9.5 17.9 6Z"));
+      }
+      return;
+    }
+    if (p.selected && p.name === "now") cx.fill(path);
     if (p.name === "stop") cx.fill(path);
     else cx.stroke(path);
   }}/>;

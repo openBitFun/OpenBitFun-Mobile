@@ -13,11 +13,12 @@ import {
   platform,
   Scroll,
   signal,
+  token,
   View,
   windowSize,
   type ListRef,
 } from "nsh";
-import { Button, Input, Sheet } from "nsh/base";
+import { Button, Input, NavPage, Sheet, Tab, Tabs } from "nsh/base";
 import { arrayBufferToBase64, MAX_IMAGE_FILE_BYTES } from "../domain/attachments";
 import {
   activeCommunityMilestone,
@@ -28,14 +29,17 @@ import {
   DEFAULT_COMMUNITY_URL,
   dmSpaceForUser,
   formatCommunityQuoteReply,
+  messagesWithAgents,
   pendingCommunityProposals,
   roleLabel,
   totalCommunityUnread,
   type CommunityChatDisplayRow,
   type CommunityChatMessage,
 } from "../domain/communityWorld.ts";
-import { IslandAvatar, IslandConversations, IslandPostmark, UnreadCount } from "./IslandMessages";
+import { MessageEmblem } from "../ui/IslandPortrait";
+import { ImConnectionNotice, IslandAvatar, IslandConversations, IslandPostmark, UnreadCount } from "./IslandMessages";
 import { BifangSprite } from "./BifangCompanion";
+import { RichText } from "./RichText";
 import { CommunityChatRow } from "./CommunityChatRow";
 import { deriveHouseNumber, type RoomId, type VisitingCabinHost } from "../domain/world.ts";
 import { avatarIdForCharacter } from "../domain/appearance.ts";
@@ -45,12 +49,17 @@ import {
   cancelCommunitySignIn,
   communityAvatarMap,
   communityBusy,
+  communityChatDirectory,
   communityChatLoading,
+  communityChatTransport,
+  communityDrafts,
   communityCreatingIssue,
   communityDecidingProposalId,
   communityError,
   communityFilePreviewMap,
   communityImIndex,
+  communityImPaused,
+  loadCommunityIssues,
   communityLocalPersonas,
   communityMessagesBySpace,
   communityRestore,
@@ -129,12 +138,15 @@ function digestKindLabel(kind: string): string {
 export function CommunitySheet(p: {
   open: boolean;
   embedded?: boolean;
+  nativePage?: boolean;
+  bottomInset?: number;
   initialTab?: CommunityTabKey;
   tab?: CommunityTabKey;
   chatSpace?: string;
   onTabChange?: (tab: CommunityTabKey) => void;
   onChatSpaceChange?: (space: string) => void;
   onClose: () => void;
+  onBackToList?: () => void;
   onConnected?: (speech: string) => void;
   onMessageSent?: (speech: string) => void;
   onLocateAgent?: (agentId: string, room: RoomId) => void;
@@ -143,11 +155,12 @@ export function CommunitySheet(p: {
   const urlDraft = signal(communityStatus().baseUrl || DEFAULT_COMMUNITY_URL);
   const localTab = signal<CommunityTabKey>(p.initialTab ?? "members");
   const localChatSpace = signal<string>(p.chatSpace ?? "lobby");
-  const chatDraft = signal("");
+
   const showSpaces = signal(false);
   const showServer = signal(false);
-  const spaceDrafts = new Map<string, string>();
-  let draftOwner = communityStatus().currentUserId;
+
+  const ownerId = computed(() => communityChatDirectory()?.currentUserId ?? communityStatus().currentUserId);
+  let draftOwner = ownerId();
   const chatComposing = signal(false);
   const chatInputHeight = signal(38);
   const selectedMessageId = signal<string | null>(null);
@@ -156,12 +169,12 @@ export function CommunitySheet(p: {
   const activeThreadRootId = signal<string | null>(null);
   const stagedImage = signal<{ name: string; mimeType: string; dataBase64: string; localUri: string } | null>(null);
   const mentionPickerOpen = signal(false);
+  const reading = signal<string | null>(null);
   const lightboxImage = signal<{ uri: string; name: string } | null>(null);
   const memberFilter = signal<"all" | "online">("all");
   const expandedIssueId = signal<string | null>(null);
   const pollIntervalSec = signal(3);
   let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
-  let pendingComposerEdit: string | undefined;
 
   // Inline issue composer (standalone or converted from a lobby message)
   const issueFormOpen = signal(false);
@@ -175,24 +188,22 @@ export function CommunitySheet(p: {
 
   const activeTab = (): CommunityTabKey => p.tab ?? localTab();
   const activeSpace = (): string => p.chatSpace ?? localChatSpace();
+  const draftKey = computed(() => activeThreadRootId() ? JSON.stringify([activeSpace(), activeThreadRootId()]) : activeSpace());
+  const chatDraft = () => communityDrafts()[draftKey()] ?? "";
+  function setChatDraft(text: string, key = draftKey()) {
+    const drafts = { ...communityDrafts() };
+    if (text) drafts[key] = text;
+    else delete drafts[key];
+    communityDrafts.set(drafts);
+  }
   const isConnected = computed(() => communityStatus().connected && communitySnapshot() !== null);
   const activeMessages = computed<CommunityChatMessage[]>(() => {
     const sp = activeSpace();
     const imRows = communityMessagesBySpace()[sp] ?? [];
-    if (sp !== "lobby") return imRows;
-    const agentRows = communitySnapshot()?.lobbyAgentMessages ?? [];
-    if (agentRows.length === 0) return imRows;
-    const byId = new Map<string, CommunityChatMessage>();
-    for (const m of imRows) byId.set(m.id, m);
-    for (const m of agentRows) {
-      if (!byId.has(m.id)) byId.set(m.id, m);
-    }
-    return [...byId.values()].sort(
-      (a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0) || (a.seq || 0) - (b.seq || 0),
-    );
+    return messagesWithAgents(imRows, communityChatDirectory(), sp);
   });
   const timelineData = computed(() =>
-    buildCommunityChatTimeline(activeMessages(), communitySnapshot()?.currentUserId ?? ""),
+    buildCommunityChatTimeline(activeMessages(), communityChatDirectory()?.currentUserId ?? ""),
   );
   const activeThreadEntry = computed(() => {
     const rootId = activeThreadRootId();
@@ -201,7 +212,7 @@ export function CommunitySheet(p: {
   });
   const chatRows = computed<CommunityChatDisplayRow[]>(() => {
     const threadEntry = activeThreadEntry();
-    const myId = communitySnapshot()?.currentUserId ?? "";
+    const myId = communityChatDirectory()?.currentUserId ?? "";
     if (threadEntry) {
       const parentRow: CommunityChatDisplayRow = {
         message: threadEntry.message,
@@ -226,6 +237,7 @@ export function CommunitySheet(p: {
   const isIOS = platform.os === "ios";
   const isLobbyTab = () => activeTab() === "lobby";
   const im = () => p.embedded && isLobbyTab();
+  const showingCache = () => communityImPaused() || (!!im() && !communitySnapshot() && !!communityChatDirectory());
   const showDirectory = () => im() && showSpaces();
   const otherUnread = computed(() => communityImIndex().reduce((count, item) =>
     item.space !== activeSpace() && (item.space.startsWith("dm:") || item.space === "lobby") && item.newest > item.read
@@ -248,23 +260,20 @@ export function CommunitySheet(p: {
     if (next === "lobby") scrollChatToEnd(false);
   }
 
-  // Drafts live for one phone session and never cross community accounts.
+  // Reset transient composer controls as well as drafts on account changes.
   effect(() => {
-    const owner = communityStatus().currentUserId;
+    const owner = ownerId();
     if (draftOwner === owner) return;
     draftOwner = owner;
-    spaceDrafts.clear();
-    pendingComposerEdit = undefined;
+    communityDrafts.set({});
     queueMicrotask(() => {
       if (draftOwner !== owner) return;
-      chatDraft.set("");
-      chatInputHeight.set(38);
-      chatComposing.set(false);
       stagedImage.set(null);
       replyTarget.set(null);
-      activeThreadRootId.set(null);
+      setThread(null);
       selectedMessageId.set(null);
       lightboxImage.set(null);
+      reading.set(null);
       showSpaces.set(false);
     });
   });
@@ -272,16 +281,9 @@ export function CommunitySheet(p: {
   function setActiveSpace(space: string) {
     showSpaces.set(false);
     if (space === activeSpace() && !activeThreadRootId()) return;
-    if (!activeThreadRootId()) {
-      if (chatDraft()) spaceDrafts.set(activeSpace(), chatDraft());
-      else spaceDrafts.delete(activeSpace());
-    }
-    pendingComposerEdit = undefined;
-    chatComposing.set(false);
-    chatDraft.set(spaceDrafts.get(space) ?? "");
     selectedMessageId.set(null);
     replyTarget.set(null);
-    activeThreadRootId.set(null);
+    setThread(null);
     stagedImage.set(null);
     mentionPickerOpen.set(false);
     lightboxImage.set(null);
@@ -298,7 +300,7 @@ export function CommunitySheet(p: {
     if (activeSpace() !== "lobby") {
       setActiveSpace("lobby");
     }
-    chatDraft.set(`@${name} `);
+    setChatDraft(`@${name} `);
     setActiveTab("lobby");
   }
 
@@ -362,7 +364,7 @@ export function CommunitySheet(p: {
     expandedIssueId.set(null);
     selectedMessageId.set(null);
     replyTarget.set(null);
-    activeThreadRootId.set(null);
+    setThread(null);
     stagedImage.set(null);
     mentionPickerOpen.set(false);
     lightboxImage.set(null);
@@ -401,8 +403,45 @@ export function CommunitySheet(p: {
     }
   }
 
+  function setThread(rootId: string | null) {
+    chatComposing.set(false);
+    chatInputHeight.set(38);
+    activeThreadRootId.set(rootId);
+  }
+
+  // Marked text belongs to the native input. Give each conversation and
+  // thread a fresh input and discard late events from the previous one.
+  function inputForDraft(key: string, owner: string | null) {
+    let pending: string | undefined;
+    const active = () => key === draftKey() && owner === ownerId();
+    return <Input testID="community-chat-input" value={communityDrafts()[key] ?? ""}
+      multiline submitBehavior="newline"
+      placeholder={activeThreadRootId() ? "回复讨论串…" : chatSpaceInfo().isDm ? "发送私信…"
+        : chatSpaceInfo().isIssueSpace ? "参与讨论…" : "和大家聊聊…"}
+      onSubmit={() => { if (active()) void handleSendChat(); }}
+      onChange={({ value }) => {
+        if (!active()) return;
+        if (chatComposing()) pending = value;
+        else setChatDraft(value, key);
+      }}
+      onCompositionChange={({ composing }) => {
+        if (!active()) return;
+        if (!composing && pending !== undefined) {
+          setChatDraft(pending, key);
+          pending = undefined;
+        }
+        chatComposing.set(composing);
+      }}
+      onContentSizeChange={({ size }) => {
+        if (active()) chatInputHeight.set(Math.min(108, Math.max(38, size.height)));
+      }}
+      class="flex-1 min-w-0 px-1.5 text-im-ink"
+      style={{ placeholderColor: token("im-muted"), fontSize: 16, lineHeight: 21, height: chatInputHeight(), paddingTop: 9 }}/>;
+  }
+
   async function handleSendChat() {
     if (chatComposing() || communityUploadingFile() || communitySending()) return;
+    const key = draftKey();
     const draft = chatDraft();
     const owner = draftOwner;
     const rawText = draft.trim();
@@ -419,11 +458,10 @@ export function CommunitySheet(p: {
       : rawText;
 
     function clearSubmittedDraft() {
-      if (!rootId && spaceDrafts.get(sp) === draft) spaceDrafts.delete(sp);
+      const unchanged = communityDrafts()[key] === draft;
+      if (unchanged) setChatDraft("", key);
       if (activeSpace() !== sp || activeThreadRootId() !== rootId) return;
-      if (chatDraft() === draft) {
-        pendingComposerEdit = undefined;
-        chatDraft.set("");
+      if (unchanged) {
         chatInputHeight.set(38);
       }
       if (stagedImage() === img) stagedImage.set(null);
@@ -493,12 +531,21 @@ export function CommunitySheet(p: {
     return () => clearInterval(timer);
   });
 
+  effect(() => {
+    if (p.open && activeTab() === "issues" && communitySnapshot()?.issuesDeferred) {
+      queueMicrotask(() => { void loadCommunityIssues(); });
+    }
+  });
+
   // Fast 2.5s incremental sync while actively viewing a chat room
   effect(() => {
-    if (!p.open || !isConnected() || !isLobbyTab() || showDirectory() || lifecycle() !== "active") return;
+    if (!p.open || !isConnected() || communityImPaused() || !isLobbyTab() || showDirectory() || lifecycle() !== "active") return;
     const sp = activeSpace();
+    if (p.onBackToList) queueMicrotask(() => {
+      if (p.open && isLobbyTab() && activeSpace() === sp) void communityChatTransport.refresh(sp, true);
+    });
     const timer = setInterval(() => {
-      void refreshCommunityChat(sp, { markAsRead: true, silent: true });
+      void communityChatTransport.refresh(sp, { markAsRead: true, silent: true });
     }, 2500);
     return () => clearInterval(timer);
   });
@@ -542,7 +589,7 @@ export function CommunitySheet(p: {
 
   async function handleRefresh() {
     hapticSelection();
-    await refreshCommunitySnapshot();
+    await refreshCommunitySnapshot({ issues: activeTab() === "issues" });
     if (activeTab() === "lobby") {
       await refreshCommunityChat(activeSpace(), { markAsRead: true, silent: false, forceFull: true });
       scrollChatToEnd(true);
@@ -567,14 +614,14 @@ export function CommunitySheet(p: {
   const tabItems = () => {
     const s = communitySnapshot();
     const onlineCount = s ? s.users.filter(u => u.online && !u.removed).length : 0;
-    const totalUnread = totalCommunityUnread(communityImIndex());
+    const totalUnread = totalCommunityUnread(communityImIndex().filter(item => item.space === "lobby"));
     const pendingCount = s?.admin ? pendingCommunityProposals(s).length : 0;
     return [
       { key: "lobby" as CommunityTabKey, label: totalUnread > 0 ? `大厅 (${totalUnread})` : "大厅", alert: false },
       { key: "members" as CommunityTabKey, label: `伙伴 (${onlineCount})`, alert: false },
       {
         key: "issues" as CommunityTabKey,
-        label: pendingCount > 0 ? `议题 (${pendingCount}待审)` : `议题 (${s?.issues.length ?? 0})`,
+        label: pendingCount > 0 ? `议题 (${pendingCount}待审)` : s?.issuesDeferred ? "议题" : `议题 (${s?.issues.length ?? 0})`,
         alert: pendingCount > 0,
       },
       { key: "roadmap" as CommunityTabKey, label: "路线图", alert: false },
@@ -586,46 +633,59 @@ export function CommunitySheet(p: {
     const sp = activeSpace();
     const isDm = sp.startsWith("dm:");
     const dmPeerId = isDm ? sp.slice(3) : null;
-    const dmPeer = dmPeerId && s ? s.users.find(u => u.id === dmPeerId) : undefined;
+    const dmPeer = dmPeerId ? communityChatDirectory()?.users.find(u => u.id === dmPeerId) : undefined;
     const issueSpace = !isDm && sp !== "lobby" && s ? s.issues.find(i => i.id === sp) : undefined;
     return { sp, isDm, dmPeerId, dmPeer, issueSpace, isIssueSpace: !!issueSpace };
   };
 
-  function chatHeader() {
+  function chatHeading() {
     const info = chatSpaceInfo();
     const thread = activeThreadRootId();
     const name = info.dmPeer?.name || info.dmPeerId || "社区伙伴";
     const title = thread ? "讨论串" : info.isDm ? name : info.issueSpace?.title || "社区大厅";
     const online = communitySnapshot()?.users.filter(u => u.online && !u.removed).length ?? 0;
-    const detail = thread ? `${activeThreadEntry()?.replies.length ?? 0} 条回复`
+    const detail = showingCache() ? "本地记录" : thread ? `${activeThreadEntry()?.replies.length ?? 0} 条回复`
       : info.isDm ? (info.dmPeer?.online ? "在线" : "离线") : info.isIssueSpace ? "议题讨论"
       : communityChatLoading() ? "同步中…" : `${online} 人在线`;
-    const back = thread || info.isDm || info.isIssueSpace;
-    return <View class="flex-row items-center gap-2 pr-4 pl-2 bg-card border-b border-border/50 min-h-16">
+    return { info, thread, name, title, detail, online };
+  }
+
+  function chatHeader() {
+    const { info, thread, name, title, detail, online } = chatHeading();
+    const back = thread || info.isDm || info.isIssueSpace || p.onBackToList;
+    return <View class="flex-row items-center gap-2.5 pr-3 pl-1.5 bg-im-surface border-b border-im-line min-h-16">
       {back ? (
-        <Button testID="im-chat-back" accessibilityLabel={thread ? "返回会话" : "返回大厅"}
-          class="h-11 w-10 justify-center items-center active:opacity-60"
+        <Button testID="im-chat-back" accessibilityLabel={thread ? "返回会话" : p.onBackToList ? "返回消息" : "返回大厅"}
+          class="h-11 w-11 justify-center items-center active:opacity-60"
           onPress={() => {
             hapticSelection();
             if (thread) {
-              activeThreadRootId.set(null);
+              setThread(null);
               scrollChatToEnd(false);
-            } else setActiveSpace("lobby");
+            } else if (p.onBackToList) p.onBackToList();
+            else setActiveSpace("lobby");
           }}>
           <ControlIcon name="back" size={21}/>
         </Button>
       ) : <IslandPostmark width={98}/>}
-      {info.isDm && !thread ? <IslandAvatar name={name} size={39} id={info.sp}
+      {p.onBackToList && info.sp === "lobby" && !thread ? <MessageEmblem kind="lobby" size={40}/> : null}
+      {info.isDm && !thread ? <IslandAvatar name={name} size={40} id={info.sp}
         avatar={info.dmPeer?.avatarVersion ? communityAvatarMap()[info.dmPeer.avatarVersion] : null}/> : null}
       <View class="flex-1 min-w-0 gap-0.5">
-        <Copy size={17} bold lines={1}>{title}</Copy>
+        <Copy size={17} bold lines={1} class="text-im-ink">{title}</Copy>
         <View class="flex-row items-center gap-1.5">
           {!thread && !info.isIssueSpace && (info.isDm ? info.dmPeer?.online : online > 0) ?
-            <View class="h-2 w-2 rounded-full bg-obf-success"/> : null}
-          <Copy size={12} muted>{detail}</Copy>
+            <View class="h-[7px] w-[7px] rounded-full bg-[#23BC85]"/> : null}
+          <Copy size={12} class="text-im-muted">{detail}</Copy>
         </View>
       </View>
-      <Button testID="im-spaces" accessibilityLabel="切换会话" onPress={() => {
+      {p.onBackToList ? (
+        info.sp === "lobby" && !thread ? <Button testID="im-lobby-members" accessibilityLabel="查看社区成员"
+          onPress={() => { hapticSelection(); Keyboard.dismiss(); setActiveTab("members"); }}
+          class="w-11 h-11 items-center justify-center active:opacity-60">
+          <ControlIcon name="people" size={23}/>
+        </Button> : null
+      ) : <Button testID="im-spaces" accessibilityLabel="切换会话" onPress={() => {
         hapticSelection();
         Keyboard.dismiss();
         showSpaces.set(true);
@@ -633,13 +693,12 @@ export function CommunitySheet(p: {
         <ControlIcon name="chat" size={18} tone="link"/>
         <Copy size={14} bold class="text-obf-link">会话</Copy>
         {otherUnread() > 0 ? <UnreadCount count={otherUnread()}/> : null}
-      </Button>
+      </Button>}
     </View>;
   }
 
   function senderNameForId(id: string): string {
-    const s = communitySnapshot();
-    const u = s?.users.find(x => x.id === id);
+    const u = communityChatDirectory()?.users.find(x => x.id === id);
     if (u?.name) return u.name;
     if (id.startsWith("bot") || id.startsWith("agent")) return "社区助理";
     return id || "成员";
@@ -651,12 +710,13 @@ export function CommunitySheet(p: {
     const sp = activeSpace();
     const info = chatSpaceInfo();
     const inThread = !!activeThreadRootId();
-    const user = s?.users.find(u => u.id === m.senderId);
-    const mine = !!s && m.senderId === s.currentUserId;
+    const directory = communityChatDirectory();
+    const user = directory?.users.find(u => u.id === m.senderId);
+    const mine = m.senderId === directory?.currentUserId;
     const senderName = user?.name || (m.kind === "agent" ? "社区助理" : m.senderId);
     const avatarUri = () => user?.avatarVersion ? (communityAvatarMap()[user.avatarVersion] ?? null) : null;
     const canConvertToIssue = !info.isDm && !info.isIssueSpace && !mine && !!s?.developer && m.id.startsWith("im-");
-    const canDmSender = !info.isDm && !mine && m.kind !== "agent" && !!m.senderId;
+    const canDmSender = !!s && !info.isDm && !mine && m.kind !== "agent" && !!m.senderId;
     const canRevoke = !!s && canRevokeCommunityMessage(m, s.currentUserId, Date.now(), communityRevokeOffsetMs());
     const canOpenThread = m.id.startsWith("im-") || /^[a-f0-9]{32}$/.test(m.id);
     const linkedIssueId = s?.imIssues?.[m.id] ?? null;
@@ -664,12 +724,12 @@ export function CommunitySheet(p: {
     return <CommunityChatRow
       row={row}
       mine={mine}
+      cached={showingCache()}
       isDm={info.isDm}
       senderName={senderName}
       senderRole={user?.role ?? null}
-      senderOnline={!!user?.online}
       avatarUri={avatarUri()}
-      baseUrl={s?.baseUrl || DEFAULT_COMMUNITY_URL}
+      baseUrl={directory?.baseUrl || DEFAULT_COMMUNITY_URL}
       filePreviews={communityFilePreviewMap()}
       inThread={inThread}
       senderNameForId={senderNameForId}
@@ -686,7 +746,7 @@ export function CommunitySheet(p: {
         }
         const text = takeUnconfirmedText(sp, m.id);
         if (!text) return;
-        chatDraft.set(text);
+        setChatDraft(text);
         communityError.set(null);
       }}
       onToggleSelect={() => {
@@ -697,13 +757,14 @@ export function CommunitySheet(p: {
         hapticSelection();
         selectedMessageId.set(null);
         if (!inThread && canOpenThread) {
-          activeThreadRootId.set(m.id);
+          setThread(m.id);
           replyTarget.set(null);
           scrollChatToEnd(false);
         } else {
           replyTarget.set({ senderName: mine ? "我" : senderName, text: m.text });
         }
       }}
+      onRead={text => { Keyboard.dismiss(); reading.set(text); }}
       onCopy={() => handleCopyMessage(m.id, m.text)}
       onDm={() => {
         hapticSelection();
@@ -723,13 +784,13 @@ export function CommunitySheet(p: {
       onReact={(symbol, existingId) => {
         hapticSelection();
         selectedMessageId.set(null);
-        void toggleCommunityReaction(sp, m.id, symbol, existingId);
+        if (isConnected()) void toggleCommunityReaction(sp, m.id, symbol, existingId);
       }}
       onOpenThread={() => {
         hapticSelection();
         selectedMessageId.set(null);
         const targetRoot = row.threadBacklink?.rootId ?? m.id;
-        activeThreadRootId.set(targetRoot);
+        setThread(targetRoot);
         scrollChatToEnd(false);
       }}
       onPreviewImage={(uri, name) => {
@@ -737,7 +798,7 @@ export function CommunitySheet(p: {
         lightboxImage.set({ uri, name });
       }}
       onEnsureFilePreview={(fileId, name) => {
-        ensureCommunityFilePreview(fileId, name);
+        if (isConnected()) ensureCommunityFilePreview(fileId, name);
       }}
       onOpenUrl={url => {
         void openUrl(url);
@@ -796,27 +857,24 @@ export function CommunitySheet(p: {
         </View>
       </View> : null}
 
-      {isConnected() ? (
+      {isConnected() || showingCache() ? (
         <View class={p.embedded ? "flex-1 min-h-0" : "gap-0"}>
           {!im() ? <View class="px-5 pt-3 pb-2">
-            <View class="flex-row rounded-2xl bg-secondary p-1 gap-1">
+            <Tabs class="flex-row rounded-[15px] bg-im-field p-1 gap-1"
+              indicatorClass="inset-y-1 rounded-xl bg-im-surface shadow-sm">
               {tabItems().map(t => {
                 const selected = () => activeTab() === t.key;
-                return <Button
+                return <Tab selected={selected()} testID={"community-tab-" + t.key}
                   onPress={() => { hapticSelection(); setActiveTab(t.key); }}
-                  class={`flex-1 min-h-9 rounded-xl items-center justify-center active:opacity-75 ${
-                    selected() ? "bg-card border border-border/60" : ""
-                  }`}>
-                  <View class="flex-row items-center gap-1">
-                    {t.alert ? <View class="h-1.5 w-1.5 rounded-full bg-obf-warning-ink"/> : null}
-                    <Copy size={12} bold={selected()} muted={!selected()} lines={1}>{t.label}</Copy>
-                  </View>
-                </Button>;
+                  class="flex-1 min-h-9 rounded-xl flex-row gap-1 items-center justify-center active:opacity-75">
+                  {t.alert ? <View class="h-1.5 w-1.5 rounded-full bg-obf-warning-ink"/> : null}
+                  <Copy size={13} bold={selected()} class={selected() ? "text-im-tint" : "text-im-muted"} lines={1}>{t.label}</Copy>
+                </Tab>;
               })}
-            </View>
+            </Tabs>
           </View> : null}
 
-          {communityError() ? (
+          {communityError() && !showingCache() ? (
             <View class="mx-5 mb-2 rounded-2xl bg-obf-warning px-3.5 py-2 flex-row items-center gap-2">
               <ControlIcon name="shield" size={14} tone="warning"/>
               <Copy size={12} class="text-obf-warning-ink flex-1" lines={2}>{communityError()}</Copy>
@@ -828,7 +886,7 @@ export function CommunitySheet(p: {
               onSelect={space => { hapticSelection(); Keyboard.dismiss(); setActiveSpace(space); }}/>
           ) : isLobbyTab() ? (
             <View class={p.embedded ? "flex-1 min-h-0" : "gap-0"}>
-              {p.embedded ? chatHeader() : <View class="px-5 pb-2 border-b border-border/40 gap-2">
+              {p.nativePage ? null : p.embedded ? chatHeader() : <View class="px-5 pb-2 border-b border-border/40 gap-2">
                 {(() => {
                   const info = chatSpaceInfo();
                   const s = communitySnapshot();
@@ -841,7 +899,7 @@ export function CommunitySheet(p: {
                         <Button
                           onPress={() => {
                             hapticSelection();
-                            activeThreadRootId.set(null);
+                            setThread(null);
                             scrollChatToEnd(false);
                           }}
                           class="flex-row items-center gap-1 rounded-full bg-secondary px-3 py-1 active:opacity-75">
@@ -896,9 +954,9 @@ export function CommunitySheet(p: {
               <List
                 testID="community-chat-list"
                 ref={node => { chatListRef = node; }}
-                class={p.embedded ? "flex-1 min-h-0 bg-accent/45" : "bg-secondary/45"}
+                class={p.embedded ? "flex-1 min-h-0 bg-im-paper" : "bg-secondary/45"}
                 style={p.embedded ? undefined : { height: scrollHeight() }}
-                contentClass="px-4 pt-2 pb-4"
+                contentClass="px-4 pt-1 pb-5"
                 each={chatRows()}
                 keyExtractor={item => item.message.id}
                 estimatedItemSize={76}
@@ -925,9 +983,16 @@ export function CommunitySheet(p: {
                 {row => <>{renderChatRow(row())}</>}
               </List>
 
-              {/* Pinned Liquid Glass pill composer with thread broadcast, mentions & photo upload */}
-              <View
-                class="px-3 pt-2.5 bg-card border-t border-border/50"
+              {/* Cached messages can be read before the server verifies this login. */}
+              {showingCache() ? <View testID="im-cached-chat" class="items-center pt-3 bg-im-paper"
+                style={{ paddingBottom: Math.max(16, safeArea().bottom) }}>
+                {communityImPaused() ? <ImConnectionNotice/> : communityError() && !communitySyncing() ?
+                  <Button testID="im-retry-history" onPress={() => void refreshCommunitySnapshot()}
+                    class="min-h-11 px-4 rounded-full justify-center bg-im-bubble active:opacity-70">
+                    <Copy size={14} class="text-im-tint">连接暂不可用，轻点重试</Copy>
+                  </Button> : <Copy size={14} class="text-im-muted">正在同步最新消息…</Copy>}
+              </View> : <View
+                class="px-3.5 pt-2 bg-im-paper"
                 style={{ paddingBottom: kbHeight() > 0 ? kbHeight() + 8 : p.embedded ? Math.max(12, safeArea().bottom) : 12 }}>
                 {activeThreadRootId() ? (() => {
                   const rootId = activeThreadRootId()!;
@@ -1000,7 +1065,7 @@ export function CommunitySheet(p: {
                           onPress={() => {
                             hapticSelection();
                             const cur = chatDraft();
-                            chatDraft.set(`${cur}${cur && !cur.endsWith(" ") ? " " : ""}@${u.name}的助理 `);
+                            setChatDraft(`${cur}${cur && !cur.endsWith(" ") ? " " : ""}@${u.name}的助理 `);
                             mentionPickerOpen.set(false);
                           }}
                           class="rounded-full bg-accent border border-primary/40 px-2.5 py-1 flex-row items-center gap-1 active:opacity-75">
@@ -1013,7 +1078,7 @@ export function CommunitySheet(p: {
                           onPress={() => {
                             hapticSelection();
                             const cur = chatDraft();
-                            chatDraft.set(`${cur}${cur && !cur.endsWith(" ") ? " " : ""}@${u.name} `);
+                            setChatDraft(`${cur}${cur && !cur.endsWith(" ") ? " " : ""}@${u.name} `);
                             mentionPickerOpen.set(false);
                           }}
                           class="rounded-full bg-card border border-border/70 px-2.5 py-1 flex-row items-center gap-1 active:opacity-75">
@@ -1026,16 +1091,16 @@ export function CommunitySheet(p: {
                 })() : null}
 
                 <View
-                  class={`rounded-[24px] bg-accent/50 pl-1.5 pr-1 py-1 flex-row ${chatInputHeight() > 40 ? "items-end" : "items-center"}`}>
+                  class={`rounded-[26px] bg-im-bubble pl-1.5 pr-1.5 py-1 flex-row ${chatInputHeight() > 40 ? "items-end" : "items-center"}`}>
                   <Button
                     testID="community-chat-image-pick"
                     accessibilityLabel="添加图片"
                     disabled={communityUploadingFile()}
                     onPress={() => void handlePickImage()}
-                    class={`h-10 w-10 rounded-full items-center justify-center active:opacity-60 ${
+                    class={`h-11 w-11 rounded-full items-center justify-center active:opacity-60 ${
                       chatInputHeight() > 40 ? "mb-1" : ""
                     }`}>
-                    <ControlIcon name="image" size={21} tone="link"/>
+                    <ControlIcon name="image" size={23} tone="tint"/>
                   </Button>
                   {!chatSpaceInfo().isDm ? (
                     <Button
@@ -1045,57 +1110,33 @@ export function CommunitySheet(p: {
                         hapticSelection();
                         mentionPickerOpen.set(!mentionPickerOpen());
                       }}
-                      class={`h-10 w-10 rounded-full items-center justify-center active:opacity-60 ${
+                      class={`h-11 w-11 rounded-full items-center justify-center active:opacity-60 ${
                         chatInputHeight() > 40 ? "mb-1" : ""
                       } ${
                         mentionPickerOpen() ? "bg-accent" : ""
                       }`}>
-                      <Copy size={20} bold class="text-obf-link">@</Copy>
+                      <Copy size={21} bold class="text-im-tint">@</Copy>
                     </Button>
                   ) : null}
-                  <Input
-                    testID="community-chat-input"
-                    value={chatDraft()}
-                    multiline
-                    submitBehavior="newline"
-                    placeholder={(() => {
-                      if (activeThreadRootId()) return "回复讨论串…";
-                      const info = chatSpaceInfo();
-                      return info.isDm ? "发送私信…" : info.isIssueSpace ? "参与讨论…" : "和大家聊聊…";
-                    })()}
-                    onSubmit={() => void handleSendChat()}
-                    onChange={({ value }) => {
-                      if (chatComposing()) pendingComposerEdit = value;
-                      else chatDraft.set(value);
-                    }}
-                    onCompositionChange={({ composing }) => {
-                      if (!composing && pendingComposerEdit !== undefined) {
-                        chatDraft.set(pendingComposerEdit);
-                        pendingComposerEdit = undefined;
-                      }
-                      chatComposing.set(composing);
-                    }}
-                    onContentSizeChange={({ size }) => {
-                      chatInputHeight.set(Math.min(108, Math.max(38, size.height)));
-                    }}
-                    class="flex-1 min-w-0 px-2 text-foreground"
-                    style={{ fontSize: 15, lineHeight: 20, height: chatInputHeight(), paddingTop: 9 }}
-                  />
+                  {inputForDraft(draftKey(), ownerId())}
                   <Button
                     testID="community-chat-send"
                     accessibilityLabel="发送消息"
                     disabled={communitySending() || communityUploadingFile() || chatComposing() || (!chatDraft().trim() && !stagedImage())}
                     onPress={() => void handleSendChat()}
-                    class={`h-10 w-10 rounded-full bg-obf-link items-center justify-center active:opacity-80 disabled:opacity-40 ${
+                    class={`h-11 w-11 items-center justify-center active:opacity-80 disabled:opacity-50 ${
                       chatInputHeight() > 40 ? "mb-0.5" : ""
                     }`}>
-                    <ControlIcon name="send" size={21} inverted/>
+                    <View class="h-10 w-10 rounded-full bg-im-tint items-center justify-center">
+                      <ControlIcon name="send" size={22} inverted/>
+                    </View>
                   </Button>
                 </View>
-              </View>
+              </View>}
             </View>
           ) : (
-            <Scroll style={{ height: scrollHeight(), maxHeight: scrollHeight() }} contentClass="px-5 py-3 pb-6 gap-3">
+            <Scroll class={p.embedded ? "flex-1" : ""} style={p.embedded ? undefined : { height: scrollHeight(), maxHeight: scrollHeight() }}
+              contentClass="px-5 py-3 gap-3" contentStyle={{ paddingBottom: 24 + (p.bottomInset ?? 0) }}>
               {(() => {
                 const s = communitySnapshot();
                 if (!s) return null;
@@ -1117,12 +1158,82 @@ export function CommunitySheet(p: {
                       </View>
                     ) : null}
 
+                    <View class="flex-row items-center justify-between">
+                      <Copy size={16} bold class="text-im-ink">社区成员</Copy>
+                      <View class="flex-row gap-1">
+                        {(["all", "online"] as const).map(filter => {
+                          const selected = () => memberFilter() === filter;
+                          return <Button testID={"im-members-" + filter} accessibilityState={{ selected: selected() }}
+                            onPress={() => { hapticSelection(); memberFilter.set(filter); }}
+                            class="min-h-11 justify-center active:opacity-70">
+                            <View class={selected() ? "bg-im-pinned rounded-full py-1.5 px-3" : "py-1.5 px-3"}>
+                              <Copy size={13} bold={selected()} class={selected() ? "text-im-tint" : "text-im-muted"}>
+                                {filter === "all" ? "全部 " + allUsers.length : "在线 " + onlineUsers.length}
+                              </Copy>
+                            </View>
+                          </Button>;
+                        })}
+                      </View>
+                    </View>
+                    <View>
+                      {visibleUsers.map(u => {
+                        const self = u.id === s.currentUserId;
+                        const onIsland = onIslandIds.has(u.id);
+                        const room: RoomId = u.connected ? "studio" : "cabin";
+                        const avatar = u.avatarVersion ? avatars[u.avatarVersion] : undefined;
+                        return <View class="flex-row items-center gap-1">
+                          <Button testID={"im-member-" + u.id} disabled={self}
+                            accessibilityLabel={self ? u.name + "（我）" : "给" + u.name + "发私信"}
+                            onPress={() => { hapticSelection(); openDirectMessage(u.id); }}
+                            class="flex-row py-3 items-center gap-3 min-w-0 flex-1 active:opacity-65">
+                            <View class="relative">
+                              <IslandAvatar size={44} id={dmSpaceForUser(u.id)} name={u.name} avatar={avatar}/>
+                              {u.online ? <View class="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-im-surface bg-[#23BC85]"/> : null}
+                            </View>
+                            <View class="min-w-0 flex-1 gap-1">
+                              <Copy size={16} bold class="text-im-ink" lines={1}>{self ? u.name + "（我）" : u.name}</Copy>
+                              <Copy size={12} class="text-im-muted" lines={1}>
+                                {roleLabel(u.role) + (u.online ? " · 在线" : " · 离线") + (u.connected ? " · 助理已连接" : "")}
+                              </Copy>
+                            </View>
+                          </Button>
+                          {onIsland && p.onLocateAgent ? (
+                            <Button class="min-h-11 px-1.5 justify-center active:opacity-70"
+                              accessibilityLabel={"在岛上找到" + u.name}
+                              onPress={() => { hapticSelection(); p.onLocateAgent?.("community:" + u.id, room); }}>
+                              <Copy size={12} class="text-im-muted">{room === "studio" ? "工作室" : "小屋"}</Copy>
+                            </Button>
+                          ) : null}
+                          {!self && p.onVisitCabin ? (
+                            <Button accessibilityLabel={"去" + u.name + "的小屋串门"}
+                              onPress={() => {
+                                hapticSelection();
+                                p.onVisitCabin?.({
+                                  userId: u.id, name: u.name, houseNumber: deriveHouseNumber(u.id),
+                                  online: u.online, avatar: avatarIdForCharacter(skinForUser(u)),
+                                });
+                              }}
+                              class="h-11 w-11 items-center justify-center active:opacity-70">
+                              <ControlIcon name="home" size={21} tone="subtle"/>
+                            </Button>
+                          ) : null}
+                          {!self ? <Button onPress={() => { hapticSelection(); openDirectMessage(u.id); }}
+                            class="min-h-11 justify-center active:opacity-70">
+                            <View class="rounded-full bg-im-pinned px-3.5 py-1.5">
+                              <Copy size={13} bold class="text-im-tint">私信</Copy>
+                            </View>
+                          </Button> : null}
+                          <View class="absolute left-14 bottom-0 right-0 bg-im-line" style={{ height: 0.5 }}/>
+                        </View>;
+                      })}
+                    </View>
+
                     <Button
                       onPress={() => {
                         hapticSelection();
                         if (p.onLocateAgent) p.onLocateAgent("community:staff", "cabin");
                       }}
-                      class="rounded-2xl border border-border/70 bg-accent/50 p-3.5 gap-1 active:opacity-75">
+                      class="rounded-2xl bg-im-pinned p-3.5 gap-1 active:opacity-75">
                       <View class="flex-row items-center justify-between gap-2">
                         <Copy size={13} bold>社区场务</Copy>
                         <View class="flex-row items-center gap-1.5">
@@ -1156,14 +1267,14 @@ export function CommunitySheet(p: {
                         {connectedPeers.map(u => (
                           <Button
                             onPress={() => openMentionInLobby(`${u.name}的助理`)}
-                            class="rounded-2xl border border-border/60 bg-card/85 px-3.5 py-2.5 flex-row items-center justify-between gap-2 active:opacity-75">
+                            class="rounded-2xl bg-im-surface px-1.5 py-2.5 flex-row items-center justify-between gap-2 active:opacity-75">
                             <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                              <View class="h-8 w-8 rounded-full bg-accent border border-primary/25 items-center justify-center">
+                              <View class="h-9 w-9 rounded-full bg-im-pinned items-center justify-center">
                                 <ControlIcon name="now" size={14} tone="link"/>
                               </View>
                               <View class="flex-1 min-w-0">
                                 <Copy size={13} bold lines={1}>{`${u.name}的助理`}</Copy>
-                                <Copy size={10} muted lines={1}>本机已连 · 点按去大厅 @</Copy>
+                                <Copy size={10} muted lines={1}>在大厅提及助理</Copy>
                               </View>
                             </View>
                             <View class="rounded-full bg-secondary px-2.5 py-1">
@@ -1173,105 +1284,6 @@ export function CommunitySheet(p: {
                         ))}
                       </View>
                     ) : null}
-
-                    <View class="flex-row items-center justify-between pt-1">
-                      <Copy size={11} bold muted class="px-1">社区成员</Copy>
-                      <View class="flex-row rounded-full bg-secondary p-0.5 gap-0.5">
-                        <Button
-                          onPress={() => { hapticSelection(); memberFilter.set("all"); }}
-                          class={`rounded-full px-2.5 py-0.5 ${memberFilter() === "all" ? "bg-card" : ""}`}>
-                          <Copy size={10} bold={memberFilter() === "all"} muted={memberFilter() !== "all"}>
-                            {`全部 (${allUsers.length})`}
-                          </Copy>
-                        </Button>
-                        <Button
-                          onPress={() => { hapticSelection(); memberFilter.set("online"); }}
-                          class={`rounded-full px-2.5 py-0.5 ${memberFilter() === "online" ? "bg-card" : ""}`}>
-                          <Copy size={10} bold={memberFilter() === "online"} muted={memberFilter() !== "online"}>
-                            {`在线 (${onlineUsers.length})`}
-                          </Copy>
-                        </Button>
-                      </View>
-                    </View>
-
-                    {visibleUsers.map(u => {
-                      const isSelf = u.id === s.currentUserId;
-                      const onIsland = onIslandIds.has(u.id);
-                      const peerRoom: RoomId = u.connected ? "studio" : "cabin";
-                      const avatarUri = u.avatarVersion ? avatars[u.avatarVersion] : undefined;
-                      const rowContent = <View class="flex-row items-center justify-between gap-2 flex-1">
-                        <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                          <View style={{ position: "relative" }}>
-                            {avatarUri ? (
-                              <View class="h-8 w-8 rounded-full overflow-hidden border border-border/50">
-                                <Image src={avatarUri} style={{ width: 32, height: 32, objectFit: "cover" }}/>
-                              </View>
-                            ) : (
-                              <View class="h-8 w-8 rounded-full bg-secondary items-center justify-center">
-                                <Copy size={12} bold>{Array.from(u.name.trim())[0]?.toUpperCase() || "?"}</Copy>
-                              </View>
-                            )}
-                            <View
-                              class={`h-2.5 w-2.5 rounded-full border-2 border-card ${u.online ? "bg-obf-success" : "bg-border"}`}
-                              style={{ position: "absolute", right: -1, bottom: -1 }}
-                            />
-                          </View>
-                          <View class="min-w-0 flex-1">
-                            <Copy size={13} bold lines={1}>{isSelf ? `${u.name}（我）` : u.name}</Copy>
-                            <Copy size={11} muted lines={1}>{`${roleLabel(u.role)} · ${u.online ? "在线" : "离线"}`}</Copy>
-                          </View>
-                        </View>
-                        <View class="flex-row items-center gap-1.5">
-                          {u.connected ? (
-                            <View class="rounded-full bg-secondary px-2 py-0.5 flex-row items-center gap-1">
-                              <View class="h-1.5 w-1.5 rounded-full bg-obf-brand-dot"/>
-                              <Copy size={10} bold>助理</Copy>
-                            </View>
-                          ) : null}
-                          {!isSelf && p.onVisitCabin ? (
-                            <Button
-                              accessibilityLabel={`去${u.name}的小屋串门`}
-                              onPress={() => {
-                                hapticSelection();
-                                p.onVisitCabin?.({
-                                  userId: u.id,
-                                  name: u.name,
-                                  houseNumber: deriveHouseNumber(u.id),
-                                  online: u.online,
-                                  avatar: avatarIdForCharacter(skinForUser(u)),
-                                });
-                              }}
-                              class="rounded-full bg-accent border border-primary/40 px-2.5 py-1 active:opacity-70">
-                              <Copy size={10} bold class="text-obf-link">串门</Copy>
-                            </Button>
-                          ) : null}
-                          {!isSelf ? (
-                            <Button
-                              accessibilityLabel={`给${u.name}发私信`}
-                              onPress={() => { hapticSelection(); openDirectMessage(u.id); }}
-                              class="rounded-full bg-secondary px-2.5 py-1 active:opacity-70">
-                              <Copy size={10} bold>私信</Copy>
-                            </Button>
-                          ) : null}
-                          {onIsland && p.onLocateAgent ? (
-                            <Copy size={11} class="text-obf-link">{peerRoom === "studio" ? "工作室 ›" : "小屋 ›"}</Copy>
-                          ) : null}
-                        </View>
-                      </View>;
-                      if (onIsland && p.onLocateAgent) {
-                        return <Button
-                          onPress={() => {
-                            hapticSelection();
-                            p.onLocateAgent?.(`community:${u.id}`, peerRoom);
-                          }}
-                          class="rounded-2xl border border-border/60 bg-card/80 px-3.5 py-2.5 flex-row items-center active:opacity-75">
-                          {rowContent}
-                        </Button>;
-                      }
-                      return <View class="rounded-2xl border border-border/60 bg-card/80 px-3.5 py-2.5 flex-row items-center">
-                        {rowContent}
-                      </View>;
-                    })}
 
                     <Button
                       testID="community-logout-button"
@@ -1367,7 +1379,9 @@ export function CommunitySheet(p: {
 
                     {s.issues.length === 0 ? (
                       <View class="rounded-2xl border border-border/50 bg-card/60 p-4">
-                        <Copy size={12} muted>当前没有开放的社区议题（普通成员仅展示公开信息）。</Copy>
+                        <Copy size={12} muted>{s.issuesDeferred
+                          ? communityError() ? "暂时无法同步议题，请刷新重试" : "正在同步议题…"
+                          : "当前没有开放的社区议题（普通成员仅展示公开信息）。"}</Copy>
                       </View>
                     ) : s.issues.map(issue => {
                       const expanded = () => expandedIssueId() === issue.id;
@@ -1561,13 +1575,13 @@ export function CommunitySheet(p: {
           ) : null}
         </Scroll>
       ) : (
-        <Scroll class={p.embedded ? "flex-1 bg-card" : ""}
-          style={p.embedded ? undefined : { maxHeight: maxHeight() - 88 }} contentClass="px-5 py-4 pb-8 gap-4">
-          {im() && !showServer() ? (
+        <Scroll class={p.embedded ? "flex-1 bg-im-surface" : ""}
+          style={p.embedded ? undefined : { maxHeight: maxHeight() - 88 }} contentClass="px-5 py-4 gap-4" contentStyle={{ paddingBottom: 32 + (p.bottomInset ?? 0) }}>
+          {p.embedded && !showServer() ? (
             <View class="items-center pt-10 pb-4 gap-2">
               <IslandPostmark width={238}/>
-              <Copy size={25} bold class="mt-4">小岛消息</Copy>
-              <Copy size={15} muted>来大厅聊聊天，或给岛上的伙伴发私信。</Copy>
+              <Copy size={23} bold class="mt-4 text-im-ink">小岛社区</Copy>
+              <Copy size={15} class="text-im-muted text-center">和伙伴聊聊天，参与讨论，一起建设小岛。</Copy>
             </View>
           ) : null}
           {communityError() ? (
@@ -1578,7 +1592,7 @@ export function CommunitySheet(p: {
           ) : null}
 
           <View class="gap-4">
-            {!im() || showServer() ? <View class="rounded-2xl border border-border/70 bg-card/85 p-4 gap-3">
+            {!p.embedded || showServer() ? <View class="rounded-2xl border border-border/70 bg-card/85 p-4 gap-3">
               <View class="gap-1">
                 <Copy size={14} bold>社区站点地址</Copy>
                 <Copy size={12} muted>可选择官方站点，也可以填入自己的社区地址。</Copy>
@@ -1633,8 +1647,8 @@ export function CommunitySheet(p: {
                 testID="community-github-login"
                 disabled={communityBusy() || communityStatus().pendingAuth}
                 onPress={() => void handleStartSignIn()}
-                class="min-h-12 rounded-2xl bg-obf-link items-center justify-center active:opacity-80 disabled:opacity-50">
-                <Copy size={15} bold class="text-primary-foreground">
+                class="min-h-12 rounded-full bg-im-tint items-center justify-center active:opacity-80 disabled:opacity-50">
+                <Copy size={15} bold class="text-im-surface">
                   {communityBusy()
                     ? "正在连接…"
                     : communityStatus().pendingAuth
@@ -1652,7 +1666,7 @@ export function CommunitySheet(p: {
               </Button>
             ) : null}
 
-            {im() ? <Button testID="im-server-options" onPress={() => showServer.set(!showServer())}
+            {p.embedded ? <Button testID="im-server-options" onPress={() => showServer.set(!showServer())}
               class="min-h-11 flex-row items-center justify-center gap-1 active:opacity-60">
               <Copy muted size={13} lines={1}>{showServer() ? "收起站点设置" : urlDraft().trim() === DEFAULT_COMMUNITY_URL ? "切换社区站点" : urlDraft()}</Copy>
               <ControlIcon name={showServer() ? "up" : "down"} size={14} tone="muted"/>
@@ -1662,6 +1676,25 @@ export function CommunitySheet(p: {
           </View>
         </Scroll>
       )}
+
+      <Sheet open={!!reading()} side="bottom" accessibilityLabel="助理回复"
+        popupClass="rounded-t-[28px] bg-im-surface" backdropClass="bg-black/30"
+        onOpenChange={({ open }) => { if (!open) reading.set(null); }}>
+        <View style={{ height: windowSize().height * 0.84 }}>
+          <View class="self-center w-9 h-1 mt-2 rounded-full bg-im-muted/30"/>
+          <View class="flex-row items-center pl-5 pr-2 gap-2 min-h-14 border-b border-im-line">
+            <BifangSprite size={32}/>
+            <Copy bold size={17} class="flex-1 text-im-ink">社区助理</Copy>
+            <Button testID="im-close-reader" accessibilityLabel="关闭全文" onPress={() => reading.set(null)}
+              class="h-11 w-11 items-center justify-center active:opacity-60">
+              <ControlIcon name="close" size={20}/>
+            </Button>
+          </View>
+          <Scroll class="flex-1" contentClass="px-6 pt-4" contentStyle={{ paddingBottom: 28 + safeArea().bottom }}>
+            <RichText text={reading() ?? ""}/>
+          </Scroll>
+        </View>
+      </Sheet>
 
       {lightboxImage() ? (
         <View
@@ -1689,6 +1722,26 @@ export function CommunitySheet(p: {
       ) : null}
     </View> : null;
 
+  if (p.nativePage) return <NavPage title={chatHeading().title} headerShadowVisible={false}
+    hidesBottomBarWhenPushed onDismiss={p.onBackToList} popOnSwipe={!activeThreadRootId()}
+    headerClass="bg-im-surface text-im-ink tint-im-ink"
+    headerTitle={isConnected() || showingCache() ? <View class="items-center justify-center h-11" style={{ maxWidth: windowSize().width - 156 }}>
+      <Copy bold size={16} lines={1} class="text-im-ink">{chatHeading().title}</Copy>
+      <Copy size={12} lines={1} class="text-im-muted">{chatHeading().detail}</Copy>
+    </View> : undefined}
+    headerLeft={activeThreadRootId() ? <Button accessibilityLabel="返回会话"
+      class="h-11 w-11 items-center justify-center"
+      onPress={() => { setThread(null); scrollChatToEnd(false); }}>
+      <ControlIcon name="back" size={24}/>
+    </Button> : undefined}
+    headerRight={isConnected() && activeSpace() === "lobby" && !activeThreadRootId() ?
+      <Button testID="im-lobby-members" accessibilityLabel="查看社区成员"
+        onPress={() => { Keyboard.dismiss(); setActiveTab("members"); }}
+        class="w-11 h-11 items-center justify-center">
+        <ControlIcon name="people" size={23}/>
+      </Button> : undefined}>
+    {innerContent()}
+  </NavPage>;
   if (p.embedded) return innerContent();
 
   return <Sheet

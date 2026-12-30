@@ -1,0 +1,43 @@
+plugins { id 'com.android.application' version '9.3.1' }
+
+def app = new groovy.json.JsonSlurper().parse(file('../../nsh.json'))
+// NSH Java and libnsh.so must match. Use the exact crate from the package build.
+def registry = new File(System.getenv('CARGO_HOME') ?: System.getProperty("user.home") + "/.cargo", "registry/src")
+def shell = System.getenv('NSH_ANDROID_JAVA') ?: registry.listFiles()?.collect {
+    new File(it, "nsh-platform-android-0.11.0/java")
+}?.find { it.isDirectory() }?.absolutePath
+if (!shell || !file(shell + '/com/longbridge/nsh/Updater.java').exists() ||
+    !file(shell + '/../Cargo.toml').text.contains('version = "0.11.0"'))
+    throw new GradleException('Use the packaged nsh-platform-android 0.11.0 Java sources')
+def apk = file(System.getenv('NSH_APK') ?: '../../.nsh/out-im-android/毕方.apk')
+def host = layout.buildDirectory.dir('nsh')
+def unpack = tasks.register('extractNshApp', Sync) {
+    from(zipTree(apk)) { include 'assets/**', 'lib/**', 'res/mipmap*/ic_launcher.png' }
+    into host
+}
+android {
+    namespace = app.id
+    compileSdk = 36
+    defaultConfig {
+        applicationId = app.id
+        minSdk = 26
+        targetSdk = 36
+        versionCode = app.build
+        versionName = app.version
+    }
+    sourceSets.main {
+        java.srcDir shell
+        assets.srcDir host.get().dir("assets").asFile
+        jniLibs.srcDir host.get().dir("lib").asFile
+        res.srcDir host.get().dir("res").asFile
+        // Only public Android app configuration belongs in these resources.
+        if (System.getenv('FCM_RES')) res.srcDir System.getenv('FCM_RES')
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    packaging.jniLibs.keepDebugSymbols += ['**/libnsh.so']
+}
+tasks.named('preBuild').configure { dependsOn unpack }
+dependencies { implementation 'com.google.firebase:firebase-messaging:24.1.2' }

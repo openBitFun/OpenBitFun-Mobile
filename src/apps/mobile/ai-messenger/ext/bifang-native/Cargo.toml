@@ -48,6 +48,10 @@ tempfile = "3"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "0.6"
+dispatch2 = "0.3"
+nsh-platform-ios = { version = "0.10", default-features = false }
+nsh-platform-apple = "0.10"
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIApplication", "UIResponder"] }
 objc2 = "0.6"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["block2", "AVAudioBuffer", "AVAudioEngine", "AVAudioFormat", "AVAudioIONode", "AVAudioNode", "AVAudioSession", "AVAudioSessionTypes", "AVAudioTime", "AVAudioTypes"] }
 objc2-event-kit = { version = "0.3", default-features = false, features = ["block2", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKTypes"] }

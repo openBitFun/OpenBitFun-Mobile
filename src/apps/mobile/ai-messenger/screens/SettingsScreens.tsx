@@ -1,3 +1,4 @@
+import { MessageNotificationSettings } from "../components/MessageNotificationSettings";
 import { Reminders } from "bifang-native";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { MemoryRow } from "../components/MemoryRow";
@@ -589,7 +590,7 @@ export function SettingsNotificationsScreen() {
     if (chatClearBlocker()) return;
     const result = await AlertDialog.show({
       title: "清除本机对话记录？",
-      description: "将清除本机对话、草稿、委托和交付记录。未同步的内容无法恢复。记忆、外观、账号、电脑连接和服务端历史将保留。",
+      description: "将清除本机对话、社区消息缓存、草稿、委托和交付记录。未同步的内容无法恢复。记忆、外观、账号、电脑连接和服务端历史将保留。",
       actions: [{ id: "cancel", label: "取消", role: "cancel" }, { id: "clear", label: "确认清除", role: "destructive" }]
     });
     if (result.action !== "clear" || chatClearBlocker()) return;
@@ -621,6 +622,7 @@ export function SettingsNotificationsScreen() {
 
   return <Screen large title="通知与数据" back={() => navigation.pop()}>
     <Scroll testID="notifications-body" class="flex-1" contentClass="px-5 pt-2 pb-12 gap-6">
+      <MessageNotificationSettings/>
       <ListGroup title="系统权限">
         <ListRow title="本机提醒" icon="bell" value={reminderAccess(permission())}
           subtitle={permission() === "unsupported" ? undefined : permission() === "denied" ? "请在系统设置中允许通知" : "在对话里设置一次性提醒，在「此刻」查看和取消"}/>

@@ -344,12 +344,12 @@ export function CharacterCreatorOverlay(p: {
 
       {/* Bottom Action Bar */}
       <View class="pt-2.5 flex-row gap-2.5">
-        {!p.firstTime && p.onCancel ? (
+        {p.onCancel ? (
           <Button
-            testID="creator-cancel"
+            testID={p.firstTime ? "world-back-to-messages" : "creator-cancel"}
             onPress={() => { hapticSelection(); p.onCancel?.(); }}
             class="h-12 px-5 rounded-full bg-secondary items-center justify-center active:opacity-75">
-            <Copy size={14} bold muted>取消</Copy>
+            <Copy size={14} bold muted>{p.firstTime ? "返回消息" : "取消"}</Copy>
           </Button>
         ) : null}
         <Button

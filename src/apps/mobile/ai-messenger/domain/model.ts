@@ -884,6 +884,8 @@ export function reduce(state: State, action: Action): State {
       const finalText = action.text || target.text || (action.status === "cancelled" ? "（已停止生成）" : "");
       return {
         ...state,
+        conversations: action.status !== "completed" || !finalText ? state.conversations :
+          state.conversations.map(c => c.id === target.conversationId ? { ...c, unreadCount: c.unreadCount + 1 } : c),
         messages: state.messages.map(item =>
           item.id === action.messageId
             ? {

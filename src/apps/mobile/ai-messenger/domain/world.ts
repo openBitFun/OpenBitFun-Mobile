@@ -239,11 +239,13 @@ export function addGuestbookEntry(
   stamp: GuestbookStamp,
   message: string,
   now = Date.now(),
+  sourceId?: string,
 ): WorldState {
+  if (sourceId && world.guestbook?.some(item => item.id === sourceId)) return world;
   const clean = message.trim();
   if (!clean) return world;
   const entry: GuestbookEntry = {
-    id: `gb-${now}-${(world.guestbook?.length ?? 0) + 1}`,
+    id: sourceId ?? `gb-${now}-${(world.guestbook?.length ?? 0) + 1}`,
     authorName: authorName.trim() || "岛民朋友",
     stamp,
     message: clean.slice(0, 140),
@@ -285,11 +287,13 @@ export function addMailboxNote(
   body: string,
   kind: MailboxNote["kind"] = "note",
   now = Date.now(),
+  sourceId?: string,
 ): WorldState {
   const clean = body.trim();
   if (!clean) return world;
+  if (sourceId && world.mailboxNotes?.some(item => item.id === sourceId)) return world;
   const note: MailboxNote = {
-    id: `mail-${now}-${(world.mailboxNotes?.length ?? 0) + 1}`,
+    id: sourceId ?? `mail-${now}-${(world.mailboxNotes?.length ?? 0) + 1}`,
     fromName: fromName.trim() || "我自己",
     body: clean.slice(0, 220),
     kind,

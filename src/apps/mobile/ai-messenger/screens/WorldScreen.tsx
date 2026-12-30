@@ -4,7 +4,6 @@ import {
   Keyboard,
   keyboardFrame,
   lifecycle,
-  Notifications,
   platform,
   safeArea,
   reduceMotion,
@@ -15,6 +14,7 @@ import {
   type WebViewRef,
 } from "nsh";
 import { Button } from "nsh/base";
+import { BackHandler } from "nsh/mobile";
 import { cartridgeArt } from "../world/cartridges";
 import { CabinPins } from "../components/CabinPins";
 import { BifangAvatar } from "../components/BifangCompanion";
@@ -23,8 +23,9 @@ import { CommunityNpcCard } from "../components/CommunityNpcCard";
 import { CommunitySheet, type CommunityTabKey } from "../components/CommunitySheet";
 import { NativeIslandView } from "../components/NativeIslandView";
 import { PetInteractBar } from "../components/PetInteractBar";
-import { PhoneNotificationBanner } from "../components/PhoneNotificationBanner";
-import { createPhoneTransition, PhoneOverlay } from "../components/PhoneOverlay";
+import { MessageNotifications } from "../components/MessageNotifications";
+import { MessengerScreen } from "./MessengerScreen";
+import { createPhoneTransition } from "../components/PhoneOverlay";
 import { WorldHubSheet } from "../components/WorldHubSheet";
 import { WorldInteractSheet } from "../components/WorldInteractSheets";
 import { WorldSplashOverlay } from "../components/WorldSplashOverlay";
@@ -62,6 +63,7 @@ import {
   communityMessagesBySpace,
   communitySnapshot,
   communityStatus,
+  loadCommunityIssues,
   completeAvatarCreation,
   currentHousePlate,
   currentWorldSnapshot,
@@ -69,7 +71,7 @@ import {
   enterFriendCabin,
   hapticSelection,
   leaveFriendCabin,
-  pendingPhoneRoute,
+  activeConversationId,
   petBifangInWorld,
   playerCharacter,
   refreshCommunityChat,
@@ -126,9 +128,12 @@ export function WorldScreen() {
   const petActionSeq = signal<{ seq: number; kind: PetActionKind }>({ seq: 0, kind: "pet" });
   const petBarOpen = signal(false);
   const photoMode = signal(false);
-  const phone = createPhoneTransition();
+  // The inbox is usable before the player ever needs a native surface or WebGL.
+  const worldStarted = signal(false);
+  const phone = createPhoneTransition("open");
   const phonePhase = phone.phase;
-  const phoneTab = signal<PhoneTabKey>("assistant");
+  const phoneTab = signal<PhoneTabKey>("im");
+  const phoneSpace = signal<string | null>(null);
   const creatorOpen = signal(false);
   const creatorFirstTime = signal(false);
   const creatorCloseup = signal(true);
@@ -162,9 +167,9 @@ export function WorldScreen() {
   let introTriggered = false;
   let introChromeTimer: ReturnType<typeof setTimeout> | undefined;
 
-  // Brief minimum cold-start brand splash hold so the opening feels deliberate.
+  // Hold the splash only on the first trip to the island.
   effect(() => {
-    if (splashHoldDone()) return;
+    if (!worldStarted() || splashHoldDone()) return;
     const timer = setTimeout(() => splashHoldDone.set(true), 850);
     return () => clearTimeout(timer);
   });
@@ -172,6 +177,7 @@ export function WorldScreen() {
   // First-launch game-like 3D Character Creator (one-shot until confirmed).
   effect(() => {
     if (
+      !worldStarted() || phonePhase() !== "closed" ||
       firstTimeCreatorTriggered ||
       !useNativeIsland() ||
       !archiveReady() ||
@@ -210,7 +216,7 @@ export function WorldScreen() {
     creatorBackup.set(null);
     nextPetActionSeq += 1;
     petActionSeq.set({ seq: nextPetActionSeq, kind: "wave" });
-    bubble.set("新造型超好看！点右下角「手机」随时看消息哦～");
+    bubble.set("新造型超好看！点右下角「消息」随时看消息哦～");
   }
 
   function cancelCharacterCreator() {
@@ -223,14 +229,14 @@ export function WorldScreen() {
 
   // A failed WebGL startup may never post world_ready. Keep a way home.
   effect(() => {
-    if (useCabin() || useNativeIsland() || webError() || markers() || lifecycle() !== "active") return;
+    if (!worldStarted() || useCabin() || useNativeIsland() || webError() || markers() || lifecycle() !== "active") return;
     const timer = setTimeout(() => webError.set("场景加载超时"), 15000);
     return () => clearTimeout(timer);
   });
 
   // Fall back to WebView if the native wgpu Metal/Vulkan surface doesn't signal ready in time.
   effect(() => {
-    if (!useNativeIsland() || gpuReady() || lifecycle() !== "active") return;
+    if (!worldStarted() || !useNativeIsland() || gpuReady() || lifecycle() !== "active") return;
     const timer = setTimeout(() => gpuFailed.set(true), 5000);
     return () => clearTimeout(timer);
   });
@@ -241,11 +247,12 @@ export function WorldScreen() {
 
   // Cold first frame can include shader compilation. Only wait in foreground.
   effect(() => {
-    if (!useCabin() || nativeReady() || lifecycle() !== "active") return;
+    if (!worldStarted() || !useCabin() || nativeReady() || lifecycle() !== "active") return;
     const timeout = setTimeout(() => nativeFailed.set(true), 5000);
     return () => clearTimeout(timeout);
   });
   effect(() => {
+    if (!worldStarted()) return;
     if (useCabin()) {
       webReady.set(false);
       webViewRef = undefined;
@@ -308,6 +315,12 @@ export function WorldScreen() {
     return () => clearInterval(timer);
   });
 
+  effect(() => {
+    if (worldStarted() && phonePhase() !== "open" && lifecycle() === "active" && communitySnapshot()?.issuesDeferred) {
+      queueMicrotask(() => { void loadCommunityIssues(); });
+    }
+  });
+
   let lastCommunityFgRefresh = 0;
   effect(() => {
     if (lifecycle() !== "active") return;
@@ -337,7 +350,7 @@ export function WorldScreen() {
       // Conversation, delegation and delivery encounters are short-lived
       // visual signals too. Wake the snapshot at expiry so both renderers
       // remove their line or bubble without waiting for an hour.
-      ...snap().encounters.map(encounter => encounter.expiresAt).filter(expiresAt => expiresAt > now));
+      ...(worldStarted() ? snap().encounters.map(encounter => encounter.expiresAt).filter(expiresAt => expiresAt > now) : []));
     const timer = setTimeout(() => attentionClock.set(Date.now()), Math.max(1, next - now + 1));
     return () => clearTimeout(timer);
   });
@@ -405,7 +418,7 @@ export function WorldScreen() {
   });
 
   effect(() => {
-    if (isLandscape() && keyboardFrame().height > 0) Keyboard.dismiss();
+    if (phonePhase() === "closed" && isLandscape() && keyboardFrame().height > 0) Keyboard.dismiss();
   });
 
   // A pushed full-screen route can leave the home surface mounted.
@@ -431,7 +444,7 @@ export function WorldScreen() {
 
   const animatePhone = () => useNativeIsland() && gpuReady() && !reduceMotion();
 
-  function openPhone(tab: PhoneTabKey = "assistant", chatSpace?: string) {
+  function openPhone(tab: PhoneTabKey = "im", chatSpace?: string) {
     hapticSelection();
     selectedCommunityNpc.set(null);
     petBarOpen.set(false);
@@ -439,18 +452,24 @@ export function WorldScreen() {
     activeSheet.set(null);
     hubOpen.set(false);
     communityOpen.set(false);
-    if (chatSpace) communityChatSpace.set(chatSpace);
+    phoneSpace.set(tab === "im" ? chatSpace ?? null : null);
     phoneTab.set(tab);
-    if (tab === "im") {
-      communityTab.set("lobby");
-      void refreshCommunityChat(chatSpace ?? communityChatSpace(), true);
-    }
-    phone.open(animatePhone());
+    phone.open(animatePhone() && !covered());
   }
 
   function closePhone() {
     if (keyboardFrame().height > 0) Keyboard.dismiss();
-    phone.close(animatePhone());
+    worldStarted.set(true);
+    phone.close(animatePhone() && !covered());
+  }
+
+  if (platform.os === "android") {
+    BackHandler.on("press", () => {
+      if (phonePhase() !== "closed" || navigation.routes().length !== 1) return false;
+      if (creatorOpen()) cancelCharacterCreator();
+      openPhone();
+      return true;
+    });
   }
 
   // Bridge legacy openChat() calls (`worldDialogueMode === "veil"`) straight into the Phone OS assistant tab.
@@ -463,32 +482,10 @@ export function WorldScreen() {
     }
   });
 
-  // React to queued phone routes & native system notification taps.
-  effect(() => {
-    const r = pendingPhoneRoute();
-    if (!r) return;
-    queueMicrotask(() => {
-      pendingPhoneRoute.set(null);
-      openPhone(r.tab, r.space);
-    });
-  });
-
-  effect(() => {
-    if (platform.os === "web") return;
-    try {
-      const stop = Notifications.on("press", () => {
-        openPhone("inbox");
-      });
-      return stop;
-    } catch {
-      return undefined;
-    }
-  });
-
   function openCommunity(tab: CommunityTabKey = "members", chatSpace?: string) {
     if (useNativeIsland()) {
       if (tab === "lobby") {
-        openPhone("im", chatSpace);
+        openPhone("im", chatSpace ?? "lobby");
       } else {
         communityTab.set(tab);
         openPhone("community", chatSpace);
@@ -625,7 +622,7 @@ export function WorldScreen() {
 
   // Trigger the 3D aerial-to-follow intro swoop the first time the scene reveals.
   effect(() => {
-    if (covered() || webError() || introTriggered) return;
+    if (!worldStarted() || covered() || webError() || introTriggered) return;
     introTriggered = true;
     if (!reduceMotion() && !useCabin()) {
       queueMicrotask(() => {
@@ -657,7 +654,7 @@ export function WorldScreen() {
   });
 
   effect(() => {
-    if (!sceneReady() || !introChromeReady() || !worldGreetingDue()) return;
+    if (phonePhase() !== "closed" || !sceneReady() || !introChromeReady() || !worldGreetingDue()) return;
     const timer = setTimeout(() => {
       worldGreetingDue.set(false);
       const greeting = greetingForTime(resolveTimeOfDay(worldState().timeOverride));
@@ -791,13 +788,14 @@ export function WorldScreen() {
     approvals().length > 0 || unreadDirectCount() > 0 || hasCommunityApproval() || pendingAdminProposalCount() > 0 || communityUnread() > 0;
 
   return <View class="flex-1 bg-background" style={{ position: "relative" }}>
+    {worldStarted() ? <View testID="world-stage" class="absolute inset-0">
     {/* Full-screen 3D isometric diorama canvas */}
     <View class="absolute inset-0">
       {useCabin() ? (
         <Cabin
           near={closeUp() && targetVisibleRatio() > 0.34}
           room={cabinRoom()}
-          suspended={hubOpen() || !!activeSheet() || worldDialogueMode() === "veil" || keyboardFrame().height > 0}
+          suspended={worldPaused() || worldDialogueMode() === "veil" || keyboardFrame().height > 0}
           night={snap().environment.timeOfDay === "night" || snap().environment.timeOfDay === "evening"}
           sleeping={snap().bifang.mood === "sleeping"}
           mood={snap().bifang.mood}
@@ -869,7 +867,7 @@ export function WorldScreen() {
             hapticSelection();
             bubble.set(worldSpace() === "island"
               ? "点地面走过去，拖动画面可以环顾小岛。"
-              : "点右下角「手机」随时看消息，或点木门去小岛逛逛～");
+              : "点右下角「消息」随时看消息，或点木门去小岛逛逛～");
           }}
           onAgentInteract={openAgent}
           onInteract={target => {
@@ -923,7 +921,7 @@ export function WorldScreen() {
           <BifangAvatar size={64} mood={snap().bifang.mood} showOrb/>
           <Copy bold size={16}>毕方小屋</Copy>
           <Copy size={12} muted class="text-center">
-            3D 场景预览不可用（{webError()}），仍可在下方直接对话与互动。
+            场景暂时无法加载（{webError()}）
           </Copy>
           <Button testID="world-recover" class="min-h-11 px-4 justify-center rounded-full bg-card"
             onPress={() => {
@@ -1203,12 +1201,12 @@ export function WorldScreen() {
         ) : <View/>}
         <Button
           testID="world-phone-button"
-          accessibilityLabel="拿起手机"
-          onPress={() => openPhone(totalPhoneBadgeCount() > 0 ? "inbox" : "im")}
+          accessibilityLabel="返回消息"
+          onPress={() => openPhone()}
           class={`h-12 rounded-full px-4 flex-row items-center gap-2 border border-border/70 active:opacity-75 ${glassFallbackClass}`}
           style={isIOS ? { ...glassStyle, boxShadow: "0 10px 24px rgba(0,0,0,0.14)" } : { boxShadow: "0 10px 24px rgba(0,0,0,0.16)" }}>
-          <ControlIcon name="phone" size={18} tone="default"/>
-          <Copy size={14} bold>手机</Copy>
+          <ControlIcon name="chat" size={18} tone="link"/>
+          <Copy size={14} bold>消息</Copy>
           {totalPhoneBadgeCount() > 0 ? (
             <View class="min-w-5 h-5 px-1.5 rounded-full bg-obf-warning-ink items-center justify-center">
               <Copy size={10} bold class="text-primary-foreground">
@@ -1219,12 +1217,6 @@ export function WorldScreen() {
         </Button>
       </View>
     ) : null}
-
-    {/* Foreground iOS-style Phone Notification Banner */}
-    <PhoneNotificationBanner
-      hidden={creatorOpen() || phonePhase() !== "closed" || photoMode()}
-      onOpenAlert={alert => openPhone(alert.tab, alert.space)}
-    />
 
     {!creatorOpen() && !isLandscape() && !photoMode() && phonePhase() === "closed" && !hubOpen() && !activeSheet() && !communityOpen() && !keyboardFrame().height ? (
       <PetInteractBar
@@ -1265,18 +1257,6 @@ export function WorldScreen() {
       />
     ) : null}
 
-    {/* Direct room-entity sheets */}
-    <WorldInteractSheet
-      target={activeSheet()}
-      clock={attentionClock()}
-      onOpen={target => activeSheet.set(target)}
-      onClose={() => activeSheet.set(null)}
-      onGoOutside={() => transitionToSpace("island")}
-      onOpenCommunity={(tab, chatSpace) => openCommunity(tab ?? "members", chatSpace)}
-      onOpenCreator={() => openCharacterCreator(false)}
-      onCelebrate={speech => sendToWorld({ type: "trigger_celebrate", speech })}
-    />
-
     {/* First-launch & Mirror-reenterable live 3D Character Creator */}
     {creatorOpen() ? (
       <CharacterCreatorOverlay
@@ -1288,7 +1268,11 @@ export function WorldScreen() {
         onToggleCloseup={() => setCreatorCloseup(!creatorCloseup())}
         onCameraHint={setCreatorCloseup}
         onConfirm={confirmCharacterCreator}
-        onCancel={cancelCharacterCreator}
+        onCancel={() => {
+          const first = creatorFirstTime();
+          cancelCharacterCreator();
+          if (first) openPhone();
+        }}
       />
     ) : null}
 
@@ -1308,15 +1292,28 @@ export function WorldScreen() {
       }}
     />
 
-    {/* Full-screen diegetic Phone OS overlay (Assistant / IM / Notifications / Community) */}
-    <PhoneOverlay
+    {/* A slow or failed renderer and landscape mode must still offer a way back. */}
+    {phonePhase() === "closed" && !photoMode() && !hubOpen() && !activeSheet() && !communityOpen() &&
+      !creatorOpen() && (isLandscape() || !introChromeReady()) ? (
+      <Button testID="world-back-to-messages" accessibilityLabel="返回消息"
+        onPress={() => openPhone()}
+        class="absolute rounded-full bg-card px-3 h-11 flex-row items-center gap-1 active:opacity-70"
+        style={{ left: Math.max(14, safeArea().left + 8), bottom: Math.max(16, safeArea().bottom + 8) }}>
+        <ControlIcon name="back" size={17} tone="link"/>
+        <Copy size={14} bold class="text-obf-link">消息</Copy>
+      </Button>
+    ) : null}
+    </View> : null}
+
+    {/* One messenger for cold launch, notifications and returning from the island. */}
+    <MessengerScreen
       phase={phonePhase()}
       tab={phoneTab()}
-      chatSpace={communityChatSpace()}
+      chatSpace={phoneSpace()}
       communityTab={communityTab()}
       clock={attentionClock()}
       onTabChange={next => phoneTab.set(next)}
-      onChatSpaceChange={sp => communityChatSpace.set(sp)}
+      onChatSpaceChange={sp => phoneSpace.set(sp)}
       onCommunityTabChange={next => communityTab.set(next)}
       onClose={closePhone}
       onLocateAgent={locateCommunityAgent}
@@ -1331,8 +1328,31 @@ export function WorldScreen() {
       onOpenGuestbook={() => activeSheet.set("guestbook")}
     />
 
+    <MessageNotifications
+      hidden={creatorOpen() || photoMode() || !!activeSheet() || hubOpen()}
+      current={phonePhase() === "open" && phoneTab() === "assistant"
+        ? { source: "direct", space: activeConversationId() }
+        : phonePhase() === "open" && phoneTab() === "im" && phoneSpace()
+          ? { source: "community", space: phoneSpace()! }
+          : communityOpen() && communityTab() === "lobby"
+            ? { source: "community", space: communityChatSpace() } : null}
+      navigate={openPhone}
+    />
+
+    {/* Direct room-entity sheets */}
+    <WorldInteractSheet
+      target={activeSheet()}
+      clock={attentionClock()}
+      onOpen={target => activeSheet.set(target)}
+      onClose={() => activeSheet.set(null)}
+      onGoOutside={() => transitionToSpace("island")}
+      onOpenCommunity={(tab, chatSpace) => openCommunity(tab ?? "members", chatSpace)}
+      onOpenCreator={() => openCharacterCreator(false)}
+      onCelebrate={speech => sendToWorld({ type: "trigger_celebrate", speech })}
+    />
+
     {/* OpenBitFun-Community live sync sheet (Web fallback) */}
-    <CommunitySheet
+    {worldStarted() ? <CommunitySheet
       open={communityOpen()}
       tab={communityTab()}
       chatSpace={communityChatSpace()}
@@ -1357,6 +1377,6 @@ export function WorldScreen() {
             : `${host.name} 暂时不在，TA 的毕方替主人招待你～`,
         );
       }}
-    />
+    /> : null}
   </View>;
 }
