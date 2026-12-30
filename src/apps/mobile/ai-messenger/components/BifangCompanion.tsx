@@ -1,4 +1,4 @@
-import { effect, Image, reduceMotion, signal, View } from "nsh";
+import { Canvas, colorScheme, effect, Image, Path2D, reduceMotion, signal, View } from "nsh";
 import {
   cushionForColor, mascotImage, orbColorForMood,
   type BifangColor, type BifangFinish, type BifangMood
@@ -81,6 +81,28 @@ export function BifangSprite(p: {
       src={mascotImage(color(), finish(), effectiveMood())}
       style={{ width: size(), height: size(), objectFit: "contain" }}
     />
+  </View>;
+}
+
+export function BifangGreeting(p: { mood: BifangMood; interactive?: boolean }) {
+  return <View class="items-center justify-center w-[188px] h-[148px]">
+    <Canvas class="absolute inset-0" style={{ pointerEvents: "none" }} draw={cx => {
+      const dark = colorScheme() === "dark";
+      const halo = cx.createRadialGradient(94, 73, 13, 94, 73, 74);
+      halo.addColorStop(0, dark ? "#204D4B" : "#BCECE2");
+      halo.addColorStop(1, dark ? "#204D4B00" : "#BCECE200");
+      cx.fillStyle = halo;
+      cx.fillRect(0, 0, 188, 148);
+      cx.fillStyle = dark ? "#59BBB4" : "#80CEC5";
+      cx.fill(new Path2D("M29 67Q30 77 40 78Q30 79 29 89Q28 79 18 78Q28 77 29 67Z M136 20Q137 26 143 27Q137 28 136 34Q135 28 129 27Q135 26 136 20Z"));
+      cx.fillStyle = "#F3B352";
+      cx.fill(new Path2D("M157 42Q158 54 170 55Q158 56 157 68Q156 56 144 55Q156 54 157 42Z M56 33Q57 38 62 39Q57 40 56 45Q55 40 50 39Q55 38 56 33Z"));
+      cx.fillStyle = dark ? "#0C151B" : "#D6E6E5";
+      cx.beginPath();
+      cx.ellipse(94, 127, 38, 4.5, 0, 0, Math.PI * 2);
+      cx.fill();
+    }}/>
+    <BifangSprite size={108} mood={p.mood} interactive={p.interactive}/>
   </View>;
 }
 

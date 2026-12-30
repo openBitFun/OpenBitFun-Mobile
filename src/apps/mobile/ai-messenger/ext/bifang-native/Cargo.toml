@@ -16,9 +16,12 @@ aes-gcm = "0.10"
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.22"
+bytemuck = { version = "1", features = ["derive"] }
 futures = "0.3"
+glam = "0.30"
 hkdf = "0.12"
 log = "0.4"
+nsh-gpu = "0.10"
 openbitfun-link = { git = "https://github.com/openBitFun/OpenBitFun", rev = "9b80ef8c7d8d6a2f8cfb6593a0e309fa00f64b5a" }
 openbitfun-obp = { git = "https://github.com/openBitFun/OpenBitFun", rev = "9b80ef8c7d8d6a2f8cfb6593a0e309fa00f64b5a", features = ["client"] }
 obf-agent-core = { git = "https://github.com/OpenBitFun-AI/OpenBitFun-SDK", rev = "1929d6a089a18044793c55a4f224f212c871d3da", features = ["host", "stream-assembly"] }
@@ -33,6 +36,7 @@ sha2 = "0.10"
 sioc = { version = "0.5.0", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 tokio-util = "0.7"
 urlencoding = "2"
 uuid = { version = "1", features = ["v4"] }
@@ -44,10 +48,14 @@ tempfile = "3"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "0.6"
+dispatch2 = "0.3"
+nsh-platform-ios = { version = "0.10", default-features = false }
+nsh-platform-apple = "0.10"
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIApplication", "UIResponder"] }
 objc2 = "0.6"
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["block2", "AVAudioBuffer", "AVAudioEngine", "AVAudioFormat", "AVAudioIONode", "AVAudioNode", "AVAudioSession", "AVAudioSessionTypes", "AVAudioTime", "AVAudioTypes"] }
 objc2-event-kit = { version = "0.3", default-features = false, features = ["block2", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKTypes"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDate", "NSDictionary", "NSError", "NSLocale", "NSPredicate", "NSString", "NSEnumerator", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSDate", "NSDictionary", "NSError", "NSLocale", "NSPredicate", "NSProcessInfo", "NSString", "NSEnumerator", "NSValue"] }
 objc2-speech = { version = "0.3", default-features = false, features = ["block2", "objc2-avf-audio", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionTask", "SFSpeechRecognizer", "SFTranscription"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["block2", "UNUserNotificationCenter", "UNNotificationSettings", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNNotificationSound"] }
 

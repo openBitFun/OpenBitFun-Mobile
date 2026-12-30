@@ -1,0 +1,4 @@
+# Keep development simulator builds small. Release profiles are unchanged.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false

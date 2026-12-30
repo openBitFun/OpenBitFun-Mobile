@@ -6,9 +6,9 @@ import { goalText } from "../domain/task-draft";
 import { Action, ControlIcon, Copy, FormField, Screen } from "../ui";
 import { TaskContextPicker } from "../components/TaskContextPicker";
 
-export function NewTask(p: { conversationId: string }) {
+export function NewTask(p: { conversationId: string; initialObjective?: string }) {
   const title = signal("");
-  const objective = signal("");
+  const objective = signal(p.initialObjective ?? "");
   const options = signal(false);
   const composing = signal(false);
   const deviceId = signal<string | undefined>(undefined);

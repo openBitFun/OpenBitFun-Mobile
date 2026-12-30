@@ -1,8 +1,8 @@
 import type { ConnectorSession } from "./runtime/host";
-import type { DailyDigest, PluginIntent } from "./domain/plugins";
+import type { PluginIntent } from "./domain/plugins";
 import type { ModelMode } from "./runtime/bridge";
 import { createNavStack } from "nsh/base";
-import { activeConversationId, activeTab, removeChatReadingPosition, saveChatReadingPosition } from "./store";
+import { activeConversationId, activeTab, removeChatReadingPosition, saveChatReadingPosition, worldDialogueMode } from "./store";
 
 export type OutboundDraft = {
   kind: "direct_im";
@@ -22,8 +22,6 @@ export type Route =
   | { name: "settings_account" }
   | { name: "settings_plugins"; setupHost?: boolean }
   | { name: "automation_activity"; session: ConnectorSession }
-  | { name: "briefing"; session: ConnectorSession }
-  | { name: "digest"; session: ConnectorSession; digest: DailyDigest; preview?: boolean }
   | { name: "repair"; session: ConnectorSession; id: string }
   | { name: "code_task"; session: ConnectorSession; id: string }
   | { name: "connector_detail"; service: PluginIntent; session: ConnectorSession }
@@ -34,7 +32,7 @@ export type Route =
   | { name: "settings_notifications" }
   | { name: "outbound_preview"; draft: OutboundDraft }
   | { name: "session"; id: string }
-  | { name: "new_task"; conversationId: string }
+  | { name: "new_task"; conversationId: string; objective?: string }
   | { name: "task"; id: string }
   | { name: "artifact"; id: string }
   | { name: "miniapp_list" }
@@ -44,8 +42,9 @@ export const navigation = createNavStack<Route>([{ name: "home" }]);
 
 export function openChat(conversationId = "primary") {
   activeConversationId.set(conversationId);
-  // ChatTab acknowledges unread messages when the destination is mounted.
+  // Chat layer acknowledges unread messages when the destination is mounted.
   activeTab.set("对话");
+  worldDialogueMode.set("veil");
   navigation.popToRoot();
 }
 

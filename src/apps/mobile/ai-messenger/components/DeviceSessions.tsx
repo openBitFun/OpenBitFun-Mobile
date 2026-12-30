@@ -8,7 +8,7 @@ import { Copy } from "../ui";
 
 export const sessionSource = { list: listComputerSessions };
 
-export function DeviceSessions(p: { deviceId: string }) {
+export function DeviceSessions(p: { deviceId: string; onQuote?: () => void }) {
   const expanded = signal(false);
   const query = signal("");
   const visibleCount = signal(3);
@@ -53,6 +53,7 @@ export function DeviceSessions(p: { deviceId: string }) {
       chatDrafts.set({ ...chatDrafts(), primary: original ? original + "\n\n" + reference : reference });
     }
     Keyboard.dismiss();
+    p.onQuote?.();
     openChat("primary");
   }
 

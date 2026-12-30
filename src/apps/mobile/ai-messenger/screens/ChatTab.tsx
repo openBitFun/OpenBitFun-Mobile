@@ -2,12 +2,12 @@ import { VoiceComposer } from "../ui/VoiceComposer";
 import { HostCard } from "../components/HostCard";
 import { chatRows, type ChatRow } from "../domain/hostChat";
 import { hostSession } from "../runtime/host";
-import { BifangSprite } from "../components/BifangCompanion";
+import { BifangGreeting } from "../components/BifangCompanion";
 import { ServiceIcon } from "../components/ServiceIcon";
 import { recoveryApproval } from "../domain/recovery";
 import { RecoveryCard } from "../components/RecoveryCard";
 import { RichText } from "../components/RichText";
-import { Clipboard, computed, effect, Image, Keyboard, keyboardFrame, List, openUrl, Picker, platform, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
+import { Clipboard, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, openUrl, Picker, platform, safeArea, signal, untracked, View, type ListRef, type ScrollEvent } from "nsh";
 import { AlertDialog, Button } from "nsh/base";
 import { discussions, prepareDiscussion, clearDiscussion, previewEdits, activeConversationId, activeTab, activeTurnFor, addChatAttachment, attachmentsFor, authState, cancelBifangTurn, chatDrafts, chatReadingPositions, changeMemory, clearChatAttachments, imagePreviews, memoryWrites, dispatch, hapticSelection, markLiveImRead, usesHost, chatReady, recoveryItems, removeChatAttachment, removeChatReadingPosition, runtimeNotice, saveChatReadingPosition, directSendState, cancelVoiceInput, speechSource, speechState, startVoiceInput, stopVoiceInput, submitDirectDraft, sendToBifang, voiceDraft } from "../store";
 import { arrayBufferToBase64, extractPublicHttpUrl, formatBytes, isReadableTextFile, MAX_ATTACHMENT_FILE_BYTES, MAX_IMAGE_ATTACHMENTS, MAX_IMAGE_FILE_BYTES } from "../domain/attachments";
@@ -29,7 +29,7 @@ const STARTER_PROMPTS = [
   { label: "30 分钟后提醒我", prompt: "30 分钟后提醒我复核今天的进度。" },
 ] as const;
 
-export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: number; state: State }) {
+export function ChatTab(p: { embedded?: boolean; clock: number; headerHeight: number; tabBarHeight: number; state: State }) {
 
   const selectedMessageId = signal<string | null>(null);
   const menuThread = signal(activeConversationId());
@@ -37,6 +37,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
   const attachNotice = signal<string | null>(null);
   const expandedCitations = signal<Record<string, boolean>>({});
   const composerHeight = signal(68);
+  const topInset = () => p.embedded ? 0 : safeArea().top + p.headerHeight;
   const bottomInset = () => keyboardFrame().height || p.tabBarHeight;
   let jumpToLatest = () => {};
   let dragVersion = 0;
@@ -79,7 +80,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
 
   effect(() => {
     const thread = conversation();
-    if (!thread.unreadCount) return;
+    if (!thread.unreadCount || lifecycle() !== "active" || navigation.routes().length !== 1) return;
     // A snapshot can arrive before its history. Don't acknowledge an unseen message
     // if the pull is slow or fails while this chat is open.
     if (thread.isLiveIm && thread.lastServerSeq &&
@@ -486,12 +487,6 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
             <View class="h-2 w-2 rounded-full bg-obf-brand-dot"/>
             <Copy size={15} muted>正在回复…</Copy>
           </View> : null}
-        {item?.turn?.briefing && hostSession.latest()?.briefing ? <Button testID={"chat-briefing-" + item.turn.id}
-          class="self-start min-h-11 flex-row items-center gap-1 active:opacity-60"
-          onPress={() => navigation.push({ name: "briefing", session: hostSession })}>
-          <Copy size={15} class="text-obf-link">管理晨报</Copy>
-          <ControlIcon name="chevron" tone="link" size={15}/>
-        </Button> : null}
         {review && review.kind === "pr" && review.status === "draft" && review.body ? <Button
           testID={"chat-review-" + review.id} class="self-start min-h-11 flex-row items-center gap-1 active:opacity-60"
           onPress={() => navigation.push({ name: "code_task", id: review.id, session: hostSession })}>
@@ -577,8 +572,8 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         onPress={hasActions ? () => toggleMessage(message.id) : undefined}
         onLongPress={hasActions ? () => selectedMessageId.set(message.id) : undefined}
         class={`max-w-[85%] px-4 py-2.5 gap-1.5 ${mine
-          ? "rounded-[20px] rounded-br-[6px] bg-accent"
-          : "rounded-[20px] rounded-bl-[6px] bg-card"}`}>
+          ? "rounded-[19px] rounded-br-[6px] bg-im-pinned"
+          : "rounded-[19px] rounded-bl-[6px] bg-im-bubble"}`}>
         {message.toolNote ? <Copy size={11} bold class="text-obf-link">{message.toolNote}</Copy> : null}
         {message.attachments?.length ? <View class="gap-1.5">
           {message.attachments.filter(att => att.kind === "image" && imagePreviews.has(att.id)).length ? <View class="flex-row flex-wrap gap-1.5">
@@ -694,11 +689,11 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
     const insetComposer = () => remote() || platform.os === "ios";
     return <View class="flex-1">
       <List testID="chat-history" class="flex-1 overflow-hidden"
-        style={{ marginTop: remote() ? safeArea().top + p.headerHeight : 0,
+        style={{ marginTop: remote() ? topInset() : 0,
           marginBottom: insetComposer() ? composerHeight() + bottomInset() : 0 }}
         contentStyle={{
           paddingHorizontal: 16,
-          paddingTop: remote() ? 12 : safeArea().top + p.headerHeight + 12,
+          paddingTop: remote() ? 12 : topInset() + 12,
           paddingBottom: remote() ? 4 : insetComposer() ? 12 : composerHeight() + bottomInset() + 12,
         }}
         keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive"
@@ -745,21 +740,24 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
             <Copy size={18} bold>{ready() ? "今天想聊点什么？" : "需要重新连接主机"}</Copy>
             <Copy size={14} muted>{ready() ? "对话保存在主机上。GitHub 动态和晨报也会出现在这里。" : "重新连接后可以继续上次的对话。"}</Copy>
             {!ready() ? <Action title="重新连接" onPress={() => navigation.push({ name: "settings_plugins", setupHost: true })}/> : null}
-          </View> : !ready() ? <View class="items-center px-6 py-12 gap-3">
-            <BifangSprite mood="sleeping" size={84}/>
-            <Copy size={20} bold class="text-center">连接模型，唤醒毕方</Copy>
-            <Copy size={15} muted class="text-center">{authState().signedIn
+          </View> : !ready() ? <View class={keyboardFrame().height ? "items-center px-4 py-4 gap-2" : "items-center px-4 py-10 gap-2.5"}>
+            {!keyboardFrame().height ? <BifangGreeting mood="sleeping"/> : null}
+            <Copy size={22} bold class="text-center text-im-ink">唤醒毕方</Copy>
+            <Copy size={15} class="text-center text-im-muted">{authState().signedIn
               ? "选择托管模型，或使用自己的密钥开始对话。"
-              : "点左下角的加号，也能先存草稿。"}</Copy>
+              : "连接模型后就能聊天，也可以先写下草稿。"}</Copy>
             <Button testID="empty-configure-model" onPress={() => navigation.push({ name: "model_setup" })}
-              class="mt-2 min-h-12 rounded-full bg-primary px-6 justify-center active:opacity-80">
-              <Copy size={16} bold class="text-primary-foreground">连接模型</Copy>
+              class="mt-4 min-h-12 rounded-full bg-im-tint px-9 justify-center active:opacity-80">
+              <Copy size={16} bold class="text-im-surface">连接模型</Copy>
             </Button>
             <Button testID="chat-connect-host" onPress={() => navigation.push({ name: "settings_plugins", setupHost: true })}
-              class="min-h-11 justify-center"><Copy size={15} class="text-obf-link">连接远端毕方</Copy></Button>
+              class="min-h-11 flex-row items-center gap-2 justify-center active:opacity-70">
+              <ControlIcon name="laptop" size={18} tone="tint"/>
+              <Copy size={15} class="text-im-tint">连接远端毕方</Copy></Button>
           </View> : <View class="py-6 gap-4">
             <View class="items-center gap-1.5 px-4">
-              <Copy size={20} bold>今天想聊点什么？</Copy>
+              {!keyboardFrame().height ? <BifangGreeting mood="idle"/> : null}
+              <Copy size={21} bold class="text-im-ink">今天想聊点什么？</Copy>
               <Copy size={13} muted class="text-center">直接说出你的目标，需要查电脑或发消息前都会先确认。</Copy>
             </View>
             <View class="rounded-[14px] bg-card ios:bg-grouped-row overflow-hidden">
@@ -798,7 +796,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
       </List>
       {remote() && readingAfter() && !keyboardFrame().height ? <Button testID="chat-latest" accessibilityLabel="回到最新"
         class="absolute right-4 w-10 h-10 items-center justify-center rounded-full bg-card active:opacity-60"
-        style={{ top: safeArea().top + 4 }} onPress={() => jumpToLatest()}>
+        style={{ top: (p.embedded ? 0 : safeArea().top) + 4 }} onPress={() => jumpToLatest()}>
         <ControlIcon name="down" size={18} tone="link"/>
       </Button> : null}
       {!remote() && readingAfter() ? <View class="absolute left-0 right-0 items-center"
@@ -908,7 +906,7 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
         leadingAction={!direct() ? <Button testID="chat-new-task" accessibilityLabel="委托毕方"
           onPress={() => { Keyboard.dismiss(); navigation.push({ name: "new_task", conversationId: id }); }}
           class="h-11 w-11 items-center justify-center rounded-full active:bg-secondary">
-          <ControlIcon name="plus" size={20}/>
+          <ControlIcon name="plus" size={23} tone="tint"/>
         </Button> : null}
         onVoice={platform.os === "ios" && !direct() && !isStreamingHere() ? () => {
           hapticSelection();
@@ -926,14 +924,14 @@ export function ChatTab(p: { clock: number; headerHeight: number; tabBarHeight: 
             expanded={attachMenuOpen()}
             onPress={() => { hapticSelection(); attachNotice.set(null); attachMenuOpen.set(!attachMenuOpen()); }}
             class={`h-11 w-11 items-center justify-center rounded-full active:bg-secondary ${attachMenuOpen() ? "bg-accent" : ""}`}>
-            <ControlIcon name="paperclip" size={20} tone={attachMenuOpen() ? "accent" : "muted"}/>
+            <ControlIcon name="paperclip" size={21} tone={attachMenuOpen() ? "accent" : "tint"}/>
           </Button> : null}/>
     </View>;
   }
 
-  return <View class="flex-1 bg-background">
+  return <View class={p.embedded ? "flex-1 bg-im-paper" : "flex-1 bg-background"}>
     {historyForThread(threadId())}
-    {!remote() ? <EdgeFade edge="bottom" height={bottomInset() + composerHeight() + 26} solidStop={44}/> : null}
+    {!remote() && (!p.embedded || (platform.os !== "ios" && !hasAndroidGlass)) ? <EdgeFade edge="bottom" height={bottomInset() + composerHeight() + 26} solidStop={44}/> : null}
     {composerForThread(threadId())}
   </View>;
 }
