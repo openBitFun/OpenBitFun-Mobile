@@ -67,13 +67,26 @@ impl SecretStore for SandboxSecretStore {
             return self.delete(key);
         }
         let path = self.path_for(key)?;
-        fs::write(&path, trimmed).with_context(|| format!("write secret {key}"))?;
+        // Replacing in the same directory keeps the previous complete value
+        // available if the process stops while staging a credential rotation.
+        use std::io::Write;
+        let tmp = self.root.join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        Ok(())
+        let mut file = options.open(&tmp).with_context(|| format!("stage secret {key}"))?;
+        let result = file.write_all(trimmed.as_bytes()).and_then(|_| {
+            drop(file);
+            fs::rename(&tmp, &path)
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result.with_context(|| format!("write secret {key}"))
     }
 
     fn delete(&self, key: &str) -> Result<()> {

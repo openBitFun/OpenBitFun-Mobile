@@ -1,4 +1,4 @@
-import { platform, signal, View, type JSX } from "nsh";
+import { platform, signal, token, View, type JSX } from "nsh";
 import { Button, Input } from "nsh/base";
 import { androidGlass, hasAndroidGlass } from "./androidGlass";
 import { ControlIcon } from "./ControlIcon";
@@ -57,7 +57,7 @@ export function MessageComposer(p: MessageComposerProps) {
         onContentSizeChange={({ size }) => inputContentHeight.set(size.height)}
         accessibilityLabel={"发消息给" + p.recipient}
         placeholder={placeholder()} class={`min-w-0 text-foreground android:placeholder:text-muted-foreground ${stacked() ? "mx-4" : "flex-1"}`}
-        style={{ fontSize: stacked() ? 17 : 16, lineHeight: 22, height: inputHeight(), textAlignVertical: "top", paddingTop: stacked() ? 5 : 9 }}/>
+        style={{ placeholderColor: token("im-muted"), fontSize: stacked() ? 17 : 16, lineHeight: 22, height: inputHeight(), textAlignVertical: "top", paddingTop: stacked() ? 5 : 9 }}/>
       <View class="flex-row items-center">
         {stacked() ? <>{p.leadingAction}<View class="flex-1"/></> : null}
         {p.trailingAction ?? null}
@@ -65,7 +65,7 @@ export function MessageComposer(p: MessageComposerProps) {
           disabled={composing()} onPress={() => p.onVoice?.()}
           class="w-11 h-11 items-center justify-center active:opacity-60 disabled:opacity-40">
           {hasSend() ? <ControlIcon name="waveform" size={22}/> :
-            <View class="w-9 h-9 rounded-full bg-primary items-center justify-center">
+            <View class="w-10 h-10 rounded-full bg-im-tint items-center justify-center">
               <ControlIcon name="waveform" size={21} inverted/>
             </View>}
         </Button> : null}
@@ -74,7 +74,7 @@ export function MessageComposer(p: MessageComposerProps) {
           disabled={!p.onStop && (p.sending || composing())}
           onPress={() => { if (p.onStop) p.onStop(); else submit(); }}
           class="w-11 h-11 items-center justify-center active:opacity-60 disabled:opacity-40">
-          <View class="w-9 h-9 rounded-full bg-primary items-center justify-center">
+          <View class="w-10 h-10 rounded-full bg-im-tint items-center justify-center">
             <ControlIcon name={p.onStop ? "stop" : "send"} size={18} inverted/>
           </View>
         </Button> : p.onVoice ? null : <View class="w-3.5"/>}

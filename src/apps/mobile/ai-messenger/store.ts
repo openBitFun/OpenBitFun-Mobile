@@ -1,14 +1,112 @@
+import { imDisplaced, mergeCommunitySnapshot, recentDmUpdates, restoreInbox, type CachedInbox, type ChatDirectory } from "./domain/communityInbox.ts";
+import {
+  DEFAULT_COMMUNITY_URL,
+  dmSpaceForUser,
+  mergeCommunityChatMessages,
+  mergeCommunityIntoWorldSnapshot,
+  totalCommunityUnread,
+  type CommunityChatMessage,
+  type CommunityImIndexItem,
+  type CommunitySnapshot,
+  type CommunityStatus,
+  type CommunityUser,
+} from "./domain/communityWorld.ts";
+import {
+  encodeAssistantRelay,
+  encodeWorldGuestbook,
+  encodeWorldMail,
+} from "./domain/worldProtocol.ts";
+import {
+  cancelCommunityLogin,
+  clearCommunityInbox,
+  createCommunityIssue,
+  decideCommunityProposal,
+  defaultCommunityStatus,
+  fetchCommunityAvatar,
+  fetchCommunityChatFilePreview,
+  fetchCommunityImIndex,
+  fetchCommunityMessages,
+  fetchCommunitySnapshot,
+  inviteCommunityLobbyAssistant,
+  loadCommunityStatus,
+  logoutCommunity,
+  markCommunitySpaceRead,
+  pollCommunityLogin,
+  reconnectCommunityIm,
+  revokeCommunityMessage,
+  sendCommunityMessage,
+  signInCommunityLocalPersona,
+  startCommunityLogin,
+  toggleCommunityIssueVote,
+  uploadCommunityChatFile,
+  type CommunityPersona,
+} from "./runtime/communityBridge";
 import { hostSession } from "./runtime/host";
 import { needsDecision } from "./domain/recovery";
-import { computed, platform, signal, Storage } from "nsh";
+import { computed, lifecycle, platform, signal, Storage } from "nsh";
+import {
+  communityEvent, deliveryFor, MessageCursor, sameTarget, type MessageKind, type MessageSource, type MessageTarget,
+} from "./domain/messageNotifications.ts";
+import { remoteBound, remoteReceipt } from "./runtime/remotePush";
+import { closePosted, notificationPermission, notificationPreferences, postMessage, visibleChat } from "./runtime/messageNotifications";
 import { Haptics, isAvailable } from "nsh/mobile";
 import { actionable } from "./domain/attention";
 import { createCleanState, reduce, withoutChatRecords, type Action } from "./domain/model.ts";
 import { composePromptWithAttachments, type StagedAttachment } from "./domain/attachments";
 import { listMiniAppCatalog, type MiniAppOrientationMode, type MiniAppRecord, type MiniAppSummary } from "./domain/miniapp.ts";
 import type { AttachmentRef, State } from "./domain/types.ts";
-import { defaultWardrobe, type BifangColor, type BifangFinish } from "./domain/appearance";
+import {
+  defaultPlayerCharacter,
+  defaultWardrobe,
+  type BifangColor,
+  type BifangFinish,
+  type BifangForm,
+  type CompanionAvatarId,
+  type CompanionModelSeries,
+  type CompanionSkinOverride,
+  type PlayerAvatarId,
+  type PlayerCharacter,
+} from "./domain/appearance";
 import { chatReadingArchive, liveArchive, type ChatReadingPosition } from "./domain/personal-storage";
+import {
+  addGuestbookEntry,
+  addMailboxNote,
+  addWorldGoal,
+  addWorldNote,
+  boardNotes,
+  type CabinCue,
+  advanceWorldGoal,
+  createDefaultWorldState,
+  deleteWorldNote,
+  deriveHouseNumber,
+  markGuestbookRead,
+  markMailboxRead,
+  projectWorldSnapshot,
+  recordWorldPet,
+  recordWorldVisit,
+  replyGuestbookEntry,
+  setActiveRoom,
+  setHouseMotto,
+  setRoomTheme,
+  setScenePreset,
+  setTimeOverride,
+  shouldPlayWakeUp,
+  toggleWorldNote,
+  worldArchive,
+  type GuestbookEntry,
+  type GuestbookStamp,
+  type MailboxNote,
+  type RoomId,
+  type RoomTheme,
+  type ScenePreset,
+  type TimeOverride,
+  type VisitingCabinHost,
+  type WorldDialogueMode,
+  type WorldNote,
+  type WorldSnapshot,
+  type WorldSpace,
+  type WorldState,
+} from "./domain/world.ts";
 import {
   cancelAgentTurn,
   clearByoApiKey,
@@ -19,6 +117,7 @@ import {
   detachConversationMiniApps,
   flushImOutbox,
   forgetNativeMemory,
+  listComputerSessions,
   listNativeMemories,
   loadMiniApps,
   loadModelConfig,
@@ -72,6 +171,7 @@ import {
 
 export type Tab = "对话" | "此刻" | "我的";
 
+export const worldDialogueMode = signal<WorldDialogueMode>("ambient");
 export const activeTab = signal<Tab>("对话");
 export const activeConversationId = signal<string>("primary");
 // Keep drafts in memory across navigation without writing unsent text to the archive.
@@ -260,6 +360,7 @@ export const directTransport = { send: sendDirectImMessage, open: openImDirectTh
 let chatSession = 0;
 function clearChatSession() {
   chatSession++;
+  forgetNotifications("direct");
   hostSession.disconnect();
   stopVoiceInput();
   imagePreviews.clear();
@@ -332,19 +433,46 @@ export const recoveryItems = signal<RecoveryItem[]>([]);
 const wardrobe = signal(defaultWardrobe);
 export const bifangColor = () => wardrobe().color;
 export const bifangFinish = () => wardrobe().finish;
+export const bifangForm = (): BifangForm => wardrobe().form ?? "mascot";
+export const bifangAvatar = (): CompanionAvatarId => wardrobe().avatar ?? "bifang";
+export const bifangSeries = (): CompanionModelSeries => "plush";
+export const playerAvatar = (): PlayerAvatarId => wardrobe().playerAvatar ?? "female-b";
+export const playerCharacter = (): PlayerCharacter => wardrobe().playerCharacter ?? defaultPlayerCharacter;
+export const avatarCreated = (): boolean => wardrobe().avatarCreated === true;
+export const companionSkins = (): Record<string, CompanionSkinOverride> => wardrobe().companionSkins ?? {};
+export const companionSkinFor = (agentId: string): CompanionSkinOverride | undefined => wardrobe().companionSkins?.[agentId];
 export const wardrobeBounce = signal<number>(0);
+
+export const worldState = signal<WorldState>(createDefaultWorldState());
+// Ephemeral edges only. Restoring an archive must never replay a delivery.
+let cabinSequence = 0;
+export const cabinCue = signal<(CabinCue & { noteId?: string }) | null>(null);
+export const worldGreetingDue = signal<boolean>(false);
 
 const turnMessages = new Map<string, string>();
 let eventLoopStarted = false;
 
 const archive = liveArchive(Storage, message => archiveNotice.set(message));
-void Promise.all([archive.load(), readingArchive.load()]).then(([saved, readingPositions]) => {
+const worldStoreArchive = worldArchive(Storage, message => {
+  if (message) archiveNotice.set(message);
+});
+// Start the protected local read alongside the personal archives. Neither
+// the network nor the desktop relay gates the first frame.
+queueMicrotask(() => { void restoreCommunity(); });
+void Promise.all([archive.load(), readingArchive.load(), worldStoreArchive.load()]).then(([saved, readingPositions, savedWorld]) => {
   for (const [threadId, position] of readingPositions) chatReadingPositions.set(threadId, position);
   if (saved) {
     wardrobe.set(saved.appearance);
     appState.set(reduce(saved.state, { type: "clear_stale_streaming" }));
   }
+  const baseWorld = savedWorld ?? createDefaultWorldState();
+  if (shouldPlayWakeUp(baseWorld, Date.now())) {
+    worldGreetingDue.set(true);
+  }
+  const recorded = recordWorldVisit(baseWorld, Date.now());
+  worldState.set(recorded);
   archiveReady.set(true);
+  worldStoreArchive.save(recorded);
   void initNativeRuntime();
 });
 
@@ -585,6 +713,7 @@ function handleNativeEvent(ev: NativeEvent) {
           type: "sync_remote_devices",
           devices: withSavedAccess(ev.devices.map(toConnectedDevice)),
           sessions: ev.sessions.map(toRemoteSession),
+          preserveSessions: ev.sessions.length === 0,
           now,
         });
       }
@@ -649,6 +778,8 @@ function handleNativeEvent(ev: NativeEvent) {
     }
     case "im_message_received": {
       const myUid = authState().userId ?? "user";
+      if (!authState().signedIn) return;
+      const before = appState().conversations.find(t => t.id === ev.thread_id);
       dispatch({
         type: "receive_live_im_message",
         threadId: ev.thread_id,
@@ -662,6 +793,23 @@ function handleNativeEvent(ev: NativeEvent) {
         createdAt: ev.created_at,
         isMine: ev.sender_user_id === myUid || ev.sender_user_id === "user",
       });
+      if (!before && ev.sender_user_id !== myUid && ev.sender_user_id !== "user") {
+        // A peer can initiate a brand new thread. Require server membership
+        // before creating a route, and never notify for the rest of the pull.
+        const current = currentImSession();
+        void syncLiveImState().then(() => {
+          if (!current()) return;
+          const thread = appState().conversations.find(t => t.id === ev.thread_id);
+          if (!thread?.unreadCount || thread.peerUserId !== ev.sender_user_id) return;
+          pushPhoneAlert({ source: "direct", space: ev.thread_id, id: ev.message_id, kind: "dm",
+            title: thread.title + " 发来私信", body: ev.body, createdAt: ev.created_at, seq: ev.seq });
+        });
+      }
+      const after = appState().conversations.find(t => t.id === ev.thread_id);
+      if (after && before && after.unreadCount > before.unreadCount) {
+        pushPhoneAlert({ source: "direct", space: ev.thread_id, id: ev.message_id, kind: "dm",
+          title: after.title + " 发来私信", body: ev.body, createdAt: ev.created_at, seq: ev.seq });
+      }
       return;
     }
     case "speech_state":
@@ -679,6 +827,14 @@ export function dispatch(action: Action) {
   if (next === previous) return;
   void archive.save(next, wardrobe());
   appState.set(next);
+  if (action.type === "stream_finish" && action.status === "completed") {
+    const reply = next.messages.find(m => m.id === action.messageId);
+    if (reply?.text) pushPhoneAlert({ source: "direct", space: reply.conversationId, id: reply.id,
+      kind: "assistant", title: "毕方回复了你", body: reply.text, createdAt: Date.now() });
+  }
+  if (next.artifacts.length > previous.artifacts.length) {
+    cabinCue.set({ seq: ++cabinSequence, kind: "deliver" });
+  }
   if (action.type === "receive_live_im_message" && action.isMine && action.deliveryStatus !== "failed") {
     const attempt = directAttempts.get(action.threadId);
     if (attempt && attempt.clientId === action.clientMsgId && attempt.text === action.body) {
@@ -858,7 +1014,12 @@ export async function recoverInterruptedTurn(
 
 export async function handleAppBackgrounded(): Promise<void> {
   stopVoiceInput();
-  await flushChatReadingPositions();
+  dismissPhoneBanner();
+  const prefs = notificationPreferences();
+  if (prefs.system && !prefs.quiet && notificationPermission() === "granted" &&
+      communityStatus().connected && !communityImPaused()) void refreshCommunitySnapshot({ silent: true });
+  updateWorldState(current => recordWorldVisit(current, Date.now()));
+  await Promise.all([flushChatReadingPositions(), worldStoreArchive.flush()]);
   await notifyAgentBackground().catch(() => {});
 }
 
@@ -1016,11 +1177,64 @@ export async function refreshAccountDevices(): Promise<void> {
   try {
     const { devices, sessions } = await deviceSource.refresh();
     if (!authState().signedIn || accessKey("") !== account) return;
-    dispatch({ type: "sync_remote_devices", devices: withSavedAccess(devices), sessions, now: Date.now() });
+    dispatch({
+      type: "sync_remote_devices",
+      devices: withSavedAccess(devices),
+      sessions,
+      preserveSessions: sessions.length === 0,
+      now: Date.now(),
+    });
     deviceListStatus.set("ready");
   } catch (error) {
     if (authState().signedIn && accessKey("") === account) deviceListStatus.set("failed");
     throw error;
+  }
+}
+
+let worldSessionSyncInFlight = false;
+
+export async function syncWorldRemoteSessions(): Promise<void> {
+  const auth = authState();
+  if (worldSessionSyncInFlight || !auth.signedIn || auth.requiresDeviceAuthorization || deviceListStatus() !== "ready") {
+    return;
+  }
+  const account = accessKey("");
+  const eligible = appState().devices.filter(
+    device => device.online && device.awarenessEnabled !== false && device.compatible !== false,
+  );
+  if (!eligible.length) return;
+  worldSessionSyncInFlight = true;
+  try {
+    await Promise.all(
+      eligible.map(async device => {
+        try {
+          const sessions = await listComputerSessions(device.id);
+          const currentAuth = authState();
+          const currentDevice = appState().devices.find(item => item.id === device.id);
+          if (
+            !currentAuth.signedIn ||
+            currentAuth.requiresDeviceAuthorization ||
+            accessKey("") !== account ||
+            !currentDevice ||
+            !currentDevice.online ||
+            currentDevice.awarenessEnabled === false ||
+            accessState(device.id)?.saved === false
+          ) {
+            return;
+          }
+          dispatch({
+            type: "sync_remote_sessions",
+            deviceId: device.id,
+            sessions,
+            now: Date.now(),
+          });
+        } catch {
+          // Transient host disconnects or unsupported streams must not crash the world view.
+        }
+      }),
+    );
+  } finally {
+    worldSessionSyncInFlight = false;
   }
 }
 
@@ -1183,6 +1397,69 @@ export function setBifangFinish(finish: BifangFinish) {
   if (isAvailable) Haptics.selection();
 }
 
+export function setBifangForm(form: BifangForm) {
+  if (!archiveReady() || bifangForm() === form) return;
+  wardrobe.set({ ...wardrobe(), form });
+  void archive.save(appState(), wardrobe());
+  wardrobeBounce.set(wardrobeBounce() + 1);
+  if (isAvailable) Haptics.selection();
+}
+
+export function setBifangAvatar(avatar: CompanionAvatarId) {
+  if (!archiveReady() || bifangAvatar() === avatar) return;
+  wardrobe.set({ ...wardrobe(), avatar });
+  void archive.save(appState(), wardrobe());
+  wardrobeBounce.set(wardrobeBounce() + 1);
+  if (isAvailable) Haptics.impact("light");
+}
+
+export function setPlayerAvatar(playerAvatarId: PlayerAvatarId) {
+  if (!archiveReady() || playerAvatar() === playerAvatarId) return;
+  wardrobe.set({ ...wardrobe(), playerAvatar: playerAvatarId });
+  void archive.save(appState(), wardrobe());
+  if (isAvailable) Haptics.selection();
+}
+
+export function setPlayerCharacter(patch: Partial<PlayerCharacter>) {
+  if (!archiveReady()) return;
+  const next: PlayerCharacter = { ...playerCharacter(), ...patch };
+  wardrobe.set({ ...wardrobe(), playerCharacter: next });
+  void archive.save(appState(), wardrobe());
+  if (isAvailable) Haptics.selection();
+}
+
+export function completeAvatarCreation() {
+  if (!archiveReady()) return;
+  wardrobe.set({
+    ...wardrobe(),
+    playerCharacter: playerCharacter(),
+    avatarCreated: true,
+  });
+  void archive.save(appState(), wardrobe());
+  if (isAvailable) Haptics.impact("medium");
+}
+
+export function setBifangSeries(series: CompanionModelSeries) {
+  if (!archiveReady() || bifangSeries() === series) return;
+  const nextAvatar = series === "chibi" && bifangAvatar() === "bifang" ? "whale" : bifangAvatar();
+  wardrobe.set({ ...wardrobe(), series, avatar: nextAvatar });
+  void archive.save(appState(), wardrobe());
+  wardrobeBounce.set(wardrobeBounce() + 1);
+  if (isAvailable) Haptics.selection();
+}
+
+export function setCompanionSkin(agentId: string, avatar: CompanionAvatarId, series: CompanionModelSeries) {
+  if (!archiveReady() || !agentId) return;
+  const nextMap: Record<string, CompanionSkinOverride> = {
+    ...(wardrobe().companionSkins ?? {}),
+    [agentId]: { avatar, series },
+  };
+  wardrobe.set({ ...wardrobe(), companionSkins: nextMap });
+  void archive.save(appState(), wardrobe());
+  wardrobeBounce.set(wardrobeBounce() + 1);
+  if (isAvailable) Haptics.selection();
+}
+
 export function hopBifangToCard(cardId: string) {
   focusedCardId.set(cardId);
   hopPulse.set(hopPulse() + 1);
@@ -1193,7 +1470,7 @@ export function chatClearBlocker() {
   if (recovering() || recoveryItems().some(item => appState().conversations.some(thread => thread.kind !== "direct" && thread.id === item.conversationId))) return "请先在「此刻」核对中断的操作。";
   if (anyActiveTurn() || startingRequests() || appState().messages.some(m => m.streaming || actionable(m.liveApproval, Date.now())))
     return "请等毕方处理完当前请求，或先在对话中停止。";
-  if (Object.values(directSendState()).includes("sending") ||
+  if (communitySending() || communityUploadingFile() || textQueues.size > 0 || Object.values(directSendState()).includes("sending") ||
       Object.values(previewEdits()).some(edit => edit?.status === "sending") ||
       Object.values(memoryWrites()).includes("pending")) return "请等发送或保存完成后再清除。";
   return "";
@@ -1202,8 +1479,15 @@ export function chatClearBlocker() {
 export function clearLocalChatCache() {
   if (chatClearBlocker()) return;
   const fresh = withoutChatRecords(appState());
+  if (platform.os !== "web") {
+    resetCommunityInbox();
+    const snap = communitySnapshot();
+    if (snap) communitySnapshot.set({ ...snap, lobbyAgentMessages: [], dmAgentMessages: [] });
+    void clearCommunityInbox().catch(() => communityError.set("社区消息缓存清除失败，请重试"));
+  }
   clearChatSession();
   void archive.save(fresh, wardrobe());
+  cabinCue.set(null);
   appState.set(fresh);
   activeConversationId.set("primary");
   focusedCardId.set("");
@@ -1469,4 +1753,1163 @@ export async function requestMiniAppEdit(appId: string, instruction: string): Pr
   } finally {
     miniAppEditingIds.set({ ...miniAppEditingIds(), [appId]: false });
   }
+}
+
+function updateWorldState(updater: (current: WorldState) => WorldState): WorldState {
+  const next = updater(worldState());
+  worldState.set(next);
+  worldStoreArchive.save(next);
+  return next;
+}
+
+export function setWorldDialogueMode(next: WorldDialogueMode) {
+  hapticSelection();
+  worldDialogueMode.set(next);
+}
+
+export function changeActiveRoom(room: RoomId) {
+  updateWorldState(current => setActiveRoom(current, room));
+  hapticSelection();
+}
+
+export function addNote(text: string, color: WorldNote["color"] = "amber", due?: string) {
+  updateWorldState(current => addWorldNote(current, text, color, Date.now(), due));
+  hapticSuccess();
+}
+
+export function toggleNote(id: string) {
+  const notes = boardNotes(worldState()).filter(n => !n.done);
+  const slot = notes.findIndex(n => n.id === id);
+  updateWorldState(current => toggleWorldNote(current, id));
+  if (slot >= 0 && cabinCue()?.kind !== "deliver") {
+    cabinCue.set({ seq: ++cabinSequence, kind: "check", noteId: id, color: notes[slot].color, slot: slot % 8 });
+  } else if (cabinCue()?.noteId === id) {
+    cabinCue.set(null);
+  }
+  hapticSelection();
+}
+
+export function removeNote(id: string) {
+  if (cabinCue()?.noteId === id) cabinCue.set(null);
+  updateWorldState(current => deleteWorldNote(current, id));
+  hapticSelection();
+}
+
+export function addGoal(title: string, maxSteps = 4) {
+  updateWorldState(current => addWorldGoal(current, title, maxSteps, Date.now()));
+  hapticSuccess();
+}
+
+export function stepGoal(id: string) {
+  updateWorldState(current => advanceWorldGoal(current, id, Date.now()));
+  hapticSuccess();
+}
+
+export function changeRoomTheme(theme: RoomTheme) {
+  updateWorldState(current => setRoomTheme(current, theme));
+  hapticSelection();
+}
+
+export function changeScenePreset(preset: ScenePreset) {
+  updateWorldState(current => setScenePreset(current, preset));
+  hapticSelection();
+}
+
+export function changeTimeOverride(override: TimeOverride) {
+  updateWorldState(current => setTimeOverride(current, override));
+  hapticSelection();
+}
+
+export const worldSpace = signal<WorldSpace>("cabin");
+
+export function setWorldSpace(space: WorldSpace) {
+  if (worldSpace() === space) return;
+  worldSpace.set(space);
+  hapticSelection();
+}
+
+export function currentHousePlate() {
+  const snap = communitySnapshot();
+  const auth = authState();
+  const seed = snap?.currentUserId || auth.userId || "default-cabin";
+  const ownerName = snap?.currentUserName || "我";
+  return {
+    number: deriveHouseNumber(seed),
+    ownerName,
+    motto: worldState().houseMotto || "吹着海风发发呆，有事敲门找我呀",
+  };
+}
+
+export function unreadMailboxCount(): number {
+  const localUnread = (worldState().mailboxNotes ?? []).filter(n => !n.read).length;
+  const dmUnread = communityImIndex().filter(i => i.space.startsWith("dm:") && i.newest > i.read).length;
+  return localUnread + dmUnread;
+}
+
+export function unreadGuestbookCount(): number {
+  return (worldState().guestbook ?? []).filter(g => !g.read).length;
+}
+
+export function updateHouseMotto(motto: string) {
+  updateWorldState(current => setHouseMotto(current, motto));
+  hapticSuccess();
+}
+
+export function postGuestbookEntry(authorName: string, stamp: GuestbookStamp, message: string) {
+  updateWorldState(current => addGuestbookEntry(current, authorName, stamp, message, Date.now()));
+  hapticSuccess();
+}
+
+export function replyToGuestbookEntry(entryId: string, reply: string) {
+  updateWorldState(current => replyGuestbookEntry(current, entryId, reply, Date.now()));
+  hapticSuccess();
+}
+
+export function markAllGuestbookRead() {
+  updateWorldState(current => markGuestbookRead(current));
+  hapticSelection();
+}
+
+export function addLocalMailboxNote(fromName: string, body: string, kind: MailboxNote["kind"] = "note") {
+  updateWorldState(current => addMailboxNote(current, fromName, body, kind, Date.now()));
+  hapticSuccess();
+}
+
+export function markAllMailboxRead() {
+  updateWorldState(current => markMailboxRead(current));
+  hapticSelection();
+}
+
+export type PhoneTabKey = "assistant" | "im" | "inbox" | "community" | "now" | "me";
+
+export interface PhoneAlert extends MessageTarget {
+  id: string;
+  kind: MessageKind;
+  title: string;
+  body: string;
+  seq?: number;
+  createdAt: number;
+  read: boolean;
+}
+
+export const activePhoneBanner = signal<PhoneAlert | null>(null);
+export const phoneInboxAlerts = signal<PhoneAlert[]>([]);
+let bannerTimer: ReturnType<typeof setTimeout> | undefined;
+let communityCursor = new MessageCursor();
+
+export function messageAccount(source: MessageSource) {
+  if (source === "direct") {
+    const auth = authState();
+    if (!auth.signedIn) return "local";
+    return auth.userId ? JSON.stringify([auth.relayUrl.split(/[?#]/)[0], auth.userId]) : "";
+  }
+  const status = communityStatus();
+  const id = status.currentUserId || communityChatDirectory()?.currentUserId;
+  return status.connected && id ? JSON.stringify([status.baseUrl.split(/[?#]/)[0], id]) : "";
+}
+
+export function dismissPhoneBanner() {
+  if (bannerTimer) clearTimeout(bannerTimer);
+  bannerTimer = undefined;
+  activePhoneBanner.set(null);
+}
+
+function forgetNotifications(source: MessageSource) {
+  if (activePhoneBanner()?.source === source) dismissPhoneBanner();
+  phoneInboxAlerts.set(phoneInboxAlerts().filter(a => a.source !== source));
+  closePosted(row => row.source === source);
+}
+
+export function acknowledgeMessages(target: MessageTarget, through?: number) {
+  const matches = (a: MessageTarget & { seq?: number }) => sameTarget(a, target) &&
+    (through === undefined || (a.seq !== undefined && a.seq <= through));
+  const banner = activePhoneBanner();
+  if (banner && matches(banner)) dismissPhoneBanner();
+  const alerts = phoneInboxAlerts();
+  if (target.source === "community" && through === undefined) {
+    const snap = communitySnapshot();
+    const agents = target.space === "lobby" ? snap?.lobbyAgentMessages : snap?.dmAgentMessages;
+    for (const row of (agents || []).filter(row => row.space === target.space).slice(-16)) {
+      remoteReceipt(communityStatus().currentUserId || "", "im:" + row.id, true);
+    }
+    for (const row of alerts) {
+      if (!row.read && matches(row)) remoteReceipt(communityStatus().currentUserId || "", row.id, true);
+    }
+  }
+  if (alerts.some(a => !a.read && matches(a))) {
+    phoneInboxAlerts.set(alerts.map(a => matches(a) ? { ...a, read: true } : a));
+  }
+  closePosted(matches);
+}
+
+export function markInboxRead() {
+  hapticSelection();
+  updateWorldState(current => markMailboxRead(markGuestbookRead(current)));
+  dismissPhoneBanner();
+  phoneInboxAlerts.set(phoneInboxAlerts().map(a => (a.read ? a : { ...a, read: true })));
+  closePosted(() => true);
+}
+
+export function pushPhoneAlert(input: Omit<PhoneAlert, "read">) {
+  const account = messageAccount(input.source);
+  if (!account || phoneInboxAlerts().some(a => a.source === input.source && a.id === input.id && a.space === input.space)) return;
+  const active = lifecycle() === "active";
+  if (active && input.source === "community") {
+    remoteReceipt(communityStatus().currentUserId || "", input.id, sameTarget(visibleChat(), input));
+  }
+  if (active && sameTarget(visibleChat(), input)) return;
+  const alert: PhoneAlert = { ...input, read: false };
+  phoneInboxAlerts.set([alert, ...phoneInboxAlerts()].slice(0, 40));
+  const mode = deliveryFor(notificationPreferences(), alert, active, visibleChat(), notificationPermission() === "granted");
+  if (mode === "banner") {
+    dismissPhoneBanner();
+    activePhoneBanner.set(alert);
+    bannerTimer = setTimeout(dismissPhoneBanner, 5500);
+    if (isAvailable) Haptics.impact("light");
+  } else if (mode === "system") {
+    if (input.source === "community" && remoteBound(communityStatus().currentUserId || "")) return;
+    postMessage(alert, account, () => messageAccount(alert.source) === account && phoneInboxAlerts().includes(alert), totalPhoneBadgeCount);
+  }
+}
+
+function receiveCommunityAlerts(rows: readonly CommunityChatMessage[]) {
+  if (communityImPaused()) return;
+  const status = communityStatus();
+  const directory = communityChatDirectory();
+  for (const msg of rows) {
+    const event = communityEvent(msg, status.currentUserId || directory?.currentUserId || "",
+      status.currentUserName || directory?.currentUserName || "");
+    if (!event) continue;
+    const { kind, body } = event;
+    const sender = directory?.users.find(u => u.id === msg.senderId)?.name || "社区伙伴";
+    const createdAt = Date.parse(msg.time) || Date.now();
+    const title = {
+      dm: sender + " 发来私信", mention: sender + " @了你", assistant: msg.space === "lobby" ? "大厅助理发来新消息" : sender + " 的助理回复了你",
+      relay: sender + " 托助理转告", relay_approval: sender + " 发起助理请示",
+      mail: sender + " 投递了信箱纸条", guestbook: sender + " 在留言本签了名",
+    }[kind];
+    // The world copy is a second view of the same IM, never a second badge.
+    const id = "im:" + msg.id;
+    if (kind === "guestbook") {
+      updateWorldState(w => addGuestbookEntry(w, sender, event.stamp ?? "flower", body, createdAt, id));
+    } else if (kind === "mail" || kind === "relay" || kind === "relay_approval") {
+      updateWorldState(w => addMailboxNote(w, kind === "mail" ? sender : sender + " 的助理", body,
+        kind === "mail" ? "note" : "relay", createdAt, id));
+    }
+    pushPhoneAlert({ source: "community", space: msg.space, id, kind, title, body, createdAt,
+      seq: kind === "assistant" ? undefined : msg.seq });
+  }
+}
+
+export function unreadPhoneNotifications(): number {
+  const entries = [...(worldState().guestbook ?? []), ...(worldState().mailboxNotes ?? [])];
+  const unread = entries.filter(n => !n.read);
+  return unread.length + phoneInboxAlerts().filter(a => !a.read && !unread.some(n => n.id === a.id)).length;
+}
+
+export function unreadMessengerCount(): number {
+  const threads = appState().conversations.reduce((n, thread) => n + thread.unreadCount, 0);
+  const local = [...(worldState().guestbook ?? []), ...(worldState().mailboxNotes ?? [])]
+    .filter(n => !n.read && !n.id.startsWith("im:")).length;
+  const agents = phoneInboxAlerts().filter(a => !a.read && a.source === "community" && a.kind === "assistant").length;
+  return totalCommunityUnread(communityImIndex()) + threads + local + agents;
+}
+
+export function totalPhoneBadgeCount(): number {
+  const approvalCount = appState().approvals.filter(a => a.status === "pending").length;
+  return unreadMessengerCount() + approvalCount;
+}
+
+export async function sendWorldRelay(
+  peerUserId: string,
+  body: string,
+  needsApproval = false,
+): Promise<boolean> {
+  const encoded = encodeAssistantRelay(body, needsApproval);
+  return await sendCommunityChat(dmSpaceForUser(peerUserId), encoded.text, { ex: encoded.ex });
+}
+
+export async function sendWorldMailboxLetter(peerUserId: string, body: string): Promise<boolean> {
+  const encoded = encodeWorldMail(body);
+  return await sendCommunityChat(dmSpaceForUser(peerUserId), encoded.text, { ex: encoded.ex });
+}
+
+export const visitingHost = signal<VisitingCabinHost | null>(null);
+export const friendGuestbooks = signal<Record<string, GuestbookEntry[]>>({});
+
+export function enterFriendCabin(host: VisitingCabinHost) {
+  visitingHost.set(host);
+  setWorldSpace("cabin");
+  hapticSelection();
+}
+
+export function leaveFriendCabin() {
+  visitingHost.set(null);
+  hapticSelection();
+}
+
+export async function sendFriendGuestbookEntry(
+  host: VisitingCabinHost,
+  stamp: GuestbookStamp,
+  body: string,
+): Promise<boolean> {
+  const clean = body.trim();
+  if (!clean) return false;
+  const entry: GuestbookEntry = {
+    id: `fgb-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    authorName: currentHousePlate().ownerName,
+    stamp,
+    message: clean,
+    createdAt: Date.now(),
+    read: true,
+  };
+  const existing = friendGuestbooks()[host.userId] ?? [];
+  friendGuestbooks.set({ ...friendGuestbooks(), [host.userId]: [entry, ...existing] });
+  if (communityStatus().connected) {
+    const encoded = encodeWorldGuestbook(stamp, clean);
+    await sendCommunityChat(dmSpaceForUser(host.userId), encoded.text, { ex: encoded.ex }).catch(() => false);
+  }
+  return true;
+}
+
+export function petBifangInWorld() {
+  updateWorldState(current => recordWorldPet(current));
+  hopPulse.set(hopPulse() + 1);
+  hapticImpact();
+}
+
+export function worldDeviceDirectory() {
+  const auth = authState();
+  return auth.signedIn && auth.userId && !auth.requiresDeviceAuthorization ? deviceListStatus() : "failed";
+}
+
+export const communityStatus = signal<CommunityStatus>(defaultCommunityStatus);
+export const communitySnapshot = signal<CommunitySnapshot | null>(null);
+const cachedDirectory = signal<ChatDirectory | null>(null);
+export const communityChatDirectory = computed(() => communitySnapshot() ?? cachedDirectory());
+export const communityBusy = signal(false);
+export const communityRestore = signal<"loading" | "ready" | "unavailable">(platform.os === "web" ? "ready" : "loading");
+export const communitySyncing = signal(false);
+export const communityImState = signal<"ready" | "offline" | "elsewhere" | "connecting">("ready");
+export const communityImPaused = computed(() => communityImState() === "elsewhere" || communityImState() === "connecting");
+export const communityInboxLoading = signal(false);
+let communitySession = 0;
+let communitySync: Promise<CommunitySnapshot | null> | null = null;
+let communityPolling = false;
+let reconnectAttempted = false;
+export const communityError = signal<string | null>(null);
+export const communityLocalPersonas = signal<{ baseUrl: string; personas: CommunityPersona[] } | null>(null);
+export const communityImIndex = signal<CommunityImIndexItem[]>([]);
+// Session-only text drafts stay with the space when the list replaces a chat.
+export const communityDrafts = signal<Record<string, string>>({});
+export function setCommunityDraft(key: string, text: string) {
+  const drafts = { ...communityDrafts() };
+  if (text) drafts[key] = text;
+  else delete drafts[key];
+  communityDrafts.set(drafts);
+}
+export const communityMessagesBySpace = signal<Record<string, CommunityChatMessage[]>>({});
+export const communityNewestSeqBySpace = signal<Record<string, number>>({});
+export const communityChatLoading = signal(false);
+export const communitySending = signal(false);
+export const communityVotingIssueId = signal<string | null>(null);
+export const communityCreatingIssue = signal(false);
+export const communityDecidingProposalId = signal<string | null>(null);
+export const communityRevokeOffsetMs = signal<number>(120_000);
+export const communityAvatarMap = signal<Record<string, string>>({});
+export const communityFilePreviewMap = signal<Record<string, string>>({});
+export const communityThreadBroadcastByRoot = signal<Record<string, boolean>>({});
+export const communityUploadingFile = signal(false);
+
+const inFlightAvatars = new Set<string>();
+const inFlightFilePreviews = new Set<string>();
+
+function resetCommunityInbox() {
+  communityCursor = new MessageCursor();
+  forgetNotifications("community");
+  updateWorldState(w => ({
+    ...w, mailboxNotes: w.mailboxNotes?.filter(n => !n.id.startsWith("im:")),
+    guestbook: w.guestbook?.filter(n => !n.id.startsWith("im:")),
+  }));
+  cachedDirectory.set(null);
+  communityImIndex.set([]);
+  communityMessagesBySpace.set({});
+  communityDrafts.set({});
+  communityNewestSeqBySpace.set({});
+  inFlightChatSpaces.clear();
+  pendingIndex = null;
+  communityChatLoading.set(false);
+}
+
+function clearCommunityStateData(): void {
+  communitySession++;
+  communitySync = null;
+  communitySyncing.set(false);
+  communityImState.set("ready");
+  communityInboxLoading.set(false);
+  communitySnapshot.set(null);
+  resetCommunityInbox();
+  textQueues.clear();
+  communityRevokeOffsetMs.set(120_000);
+  communityAvatarMap.set({});
+  communityFilePreviewMap.set({});
+  communityThreadBroadcastByRoot.set({});
+  inFlightAvatars.clear();
+  inFlightFilePreviews.clear();
+}
+
+export function setCommunityThreadBroadcast(rootId: string, value: boolean): void {
+  communityThreadBroadcastByRoot.set({
+    ...communityThreadBroadcastByRoot(),
+    [rootId]: value,
+  });
+}
+
+export function ensureCommunityAvatars(users: readonly CommunityUser[]): void {
+  if (platform.os === "web" || !communityStatus().connected) return;
+  const cached = communityAvatarMap();
+  const versions: string[] = [];
+  for (const u of users) {
+    const v = u.avatarVersion?.trim();
+    if (!v || cached[v] || inFlightAvatars.has(v)) continue;
+    inFlightAvatars.add(v);
+    versions.push(v);
+  }
+  if (versions.length === 0) return;
+  const session = communitySession;
+  // Display avatars in small batches so one slow profile cannot hold up the entire directory.
+  void (async () => {
+    for (let i = 0; i < versions.length && session === communitySession; i += 3) {
+      const batch = versions.slice(i, i + 3);
+      const updates: Record<string, string> = {};
+      await Promise.all(batch.map(async v => {
+        const uri = await fetchCommunityAvatar(v).catch(() => null);
+        if (uri) updates[v] = uri;
+      }));
+      if (session !== communitySession) return;
+      for (const v of batch) inFlightAvatars.delete(v);
+      if (Object.keys(updates).length > 0) {
+        communityAvatarMap.set({ ...communityAvatarMap(), ...updates });
+      }
+    }
+  })();
+}
+
+export function ensureCommunityFilePreview(fileId: string, name: string): void {
+  if (platform.os === "web" || !communityStatus().connected) return;
+  if (!fileId || !name) return;
+  if (communityFilePreviewMap()[fileId] || inFlightFilePreviews.has(fileId)) return;
+  inFlightFilePreviews.add(fileId);
+  void (async () => {
+    try {
+      const uri = await fetchCommunityChatFilePreview(fileId, name);
+      if (uri && communityStatus().connected) {
+        communityFilePreviewMap.set({ ...communityFilePreviewMap(), [fileId]: uri });
+      }
+    } catch {
+      // Leave graceful fallback link card on error
+    } finally {
+      inFlightFilePreviews.delete(fileId);
+    }
+  })();
+}
+
+const inFlightChatSpaces = new Map<string, { markAsRead: boolean }>();
+let pendingIndex: Promise<boolean> | null = null;
+
+// A new connection can suspend another active client. This is only called
+// from an explicit confirmation, never on a timer or a failed request.
+export async function moveCommunityImHere() {
+  if (communityImState() !== "elsewhere" || !communityStatus().connected) return;
+  const session = communitySession;
+  communityImState.set("connecting");
+  try {
+    if (!await reconnectCommunityIm()) throw new Error("无法切换消息连接");
+    if (session !== communitySession) return;
+    inFlightChatSpaces.clear();
+    communityChatLoading.set(false);
+    pendingIndex = null;
+    communityNewestSeqBySpace.set({});
+    communityImState.set("ready");
+    if (communitySync) await communitySync;
+    if (session === communitySession) await refreshCommunitySnapshot();
+  } catch {
+    if (session !== communitySession) return;
+    communityImState.set("elsewhere");
+    communityError.set("暂时无法切换消息连接，请稍后重试");
+  }
+}
+
+// The index is shared by all spaces. Publish it independently so slow history
+// requests don't delay the inbox, and a failed poll keeps the last good counts.
+function refreshImIndex() {
+  if (communityImPaused()) return Promise.resolve(false);
+  if (pendingIndex) return pendingIndex;
+  const request: Promise<boolean> = fetchCommunityImIndex().then(items => {
+    if (pendingIndex !== request || communityImPaused()) return false;
+    communityCursor.observeIndex(items);
+    const previous = communityImIndex();
+    if (!sameImIndex(previous, items)) {
+      communityImIndex.set(items);
+      for (const item of items) {
+        if (item.read > 0 && item.read !== previous.find(old => old.space === item.space)?.read) {
+          acknowledgeMessages({ source: "community", space: item.space }, item.read);
+        }
+      }
+    }
+    if (communityImState() === "offline") communityImState.set("ready");
+    return true;
+  }).catch(err => {
+    if (pendingIndex === request && !communityImPaused()) {
+      communityImState.set(imDisplaced(err) ? "elsewhere" : "offline");
+    }
+    return false;
+  }).finally(() => {
+    if (pendingIndex === request) pendingIndex = null;
+  });
+  pendingIndex = request;
+  return request;
+}
+
+function sameChatList(a: readonly CommunityChatMessage[], b: readonly CommunityChatMessage[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((m, i) => m.id === b[i]!.id && m.seq === b[i]!.seq &&
+    m.senderId === b[i]!.senderId && m.kind === b[i]!.kind &&
+    m.text === b[i]!.text && m.ex === b[i]!.ex && m.time === b[i]!.time);
+}
+
+function sameImIndex(a: readonly CommunityImIndexItem[], b: readonly CommunityImIndexItem[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (x.space !== y.space || x.newest !== y.newest || x.read !== y.read || x.time !== y.time) return false;
+  }
+  return true;
+}
+
+export async function refreshCommunityChat(
+  space = "lobby",
+  options: boolean | { markAsRead?: boolean; silent?: boolean; forceFull?: boolean; historyOnly?: boolean } = false,
+): Promise<void> {
+  if (platform.os === "web" || !communityStatus().connected || communityImPaused()) return;
+  const session = communitySession;
+  const opts = typeof options === "boolean" ? { markAsRead: options, silent: false, forceFull: false } : options;
+  const existingRequest = inFlightChatSpaces.get(space);
+  if (existingRequest) {
+    // A user can open a chat while the inbox is prefetching it.
+    if (opts.markAsRead) existingRequest.markAsRead = true;
+    return;
+  }
+  const request = { markAsRead: !!opts.markAsRead };
+  const prevList = communityMessagesBySpace()[space] ?? [];
+  const prevSeq = communityNewestSeqBySpace()[space] ?? 0;
+  const shouldSpin = !opts.silent && prevList.length === 0;
+  inFlightChatSpaces.set(space, request);
+  if (shouldSpin) communityChatLoading.set(true);
+  try {
+    let after = !opts.forceFull && prevList.length > 0 && prevSeq > 0 ? prevSeq : undefined;
+    const index = opts.historyOnly ? pendingIndex : refreshImIndex();
+    let res = await fetchCommunityMessages(space, undefined, after).catch(err => {
+      if (after === undefined || !String(err).includes("invalid_cursor:") ||
+          inFlightChatSpaces.get(space) !== request) throw err;
+      after = undefined;
+      return fetchCommunityMessages(space);
+    });
+    if (session !== communitySession || inFlightChatSpaces.get(space) !== request) return;
+    if (typeof res.revokeBefore === "number" && Number.isFinite(res.revokeBefore)) {
+      communityRevokeOffsetMs.set(Math.max(0, Date.now() - res.revokeBefore));
+    }
+    const full = after === undefined || res.newest < prevSeq;
+    if (after !== undefined && full) {
+      res = await fetchCommunityMessages(space, undefined, undefined);
+      if (session !== communitySession || inFlightChatSpaces.get(space) !== request) return;
+    }
+    if (full || res.messages.length) {
+      const latest = communityMessagesBySpace()[space] ?? [];
+      const merged = mergeCommunityChatMessages(latest, res.messages, 100, full);
+      if (!sameChatList(latest, merged)) {
+        communityMessagesBySpace.set({ ...communityMessagesBySpace(), [space]: merged });
+      }
+    }
+    // An incremental history page ends at most 60 messages after its cursor.
+    // Never notify or mark read through a page we have not received.
+    const through = Math.min(res.end, res.newest);
+    if (through !== communityNewestSeqBySpace()[space]) {
+      communityNewestSeqBySpace.set({
+        ...communityNewestSeqBySpace(),
+        [space]: through,
+      });
+    }
+    // Publish history first. Notification classification waits for read receipts,
+    // including on full refreshes, with no delay to the visible list.
+    await index;
+    if (session !== communitySession || inFlightChatSpaces.get(space) !== request || communityImPaused()) return;
+    const existing = communityImIndex().find(it => it.space === space);
+    receiveCommunityAlerts(communityCursor.receive(space, through, res.messages, existing?.read ?? 0));
+    if (request.markAsRead && through > 0 && lifecycle() === "active" &&
+        sameTarget(visibleChat(), { source: "community", space })) {
+      if ((!existing || existing.read < through) && await markCommunitySpaceRead(space, through)) {
+        if (session !== communitySession || inFlightChatSpaces.get(space) !== request) return;
+        const items = communityImIndex();
+        const current = items.find(it => it.space === space);
+        communityImIndex.set(current
+          ? items.map(it => it.space === space ? { ...it, newest: Math.max(it.newest, res.newest), read: Math.max(it.read, through) } : it)
+          : [...items, { space, newest: res.newest, read: through, time: Date.now() }]);
+      }
+    }
+  } catch (err) {
+    if (session !== communitySession || inFlightChatSpaces.get(space) !== request || communityImPaused()) return;
+    if (imDisplaced(err)) {
+      communityImState.set("elsewhere");
+    } else if (!opts.silent) {
+      communityError.set(err instanceof Error ? err.message : String(err));
+    }
+  } finally {
+    if (inFlightChatSpaces.get(space) === request) {
+      inFlightChatSpaces.delete(space);
+      if (shouldSpin) communityChatLoading.set(false);
+    }
+  }
+}
+
+// A slow WebSocket handshake should never block the composer. Serialize only
+// the network calls for the same conversation, so consecutive taps keep order.
+export const communityChatTransport = {
+  send: sendCommunityMessage,
+  revoke: revokeCommunityMessage,
+  refresh: refreshCommunityChat,
+};
+const textQueues = new Map<string, Promise<boolean>>();
+let nextLocalText = 0;
+
+function updateLocalText(space: string, id: string, patch: Partial<CommunityChatMessage> | null) {
+  const all = communityMessagesBySpace();
+  const rows = all[space];
+  if (!rows?.some(m => m.id === id)) return; // History may have won the race.
+  communityMessagesBySpace.set({
+    ...all,
+    [space]: patch ? rows.map(m => m.id === id ? { ...m, ...patch } : m) : rows.filter(m => m.id !== id),
+  });
+}
+
+export function takeUnconfirmedText(space: string, id: string) {
+  const row = communityMessagesBySpace()[space]?.find(m => m.id === id && m.delivery === "unconfirmed");
+  if (!row || row.senderId !== communityStatus().currentUserId) return;
+  updateLocalText(space, id, null);
+  return row.text;
+}
+
+// A cached message can precede the first live cursor. Keep outgoing messages
+// after that history without using its sequence for incremental requests.
+function latestConfirmedSeq(space: string) {
+  return communityNewestSeqBySpace()[space] ??
+    communityMessagesBySpace()[space]?.reduce((latest, row) =>
+      row.id.startsWith("optimistic:") ? latest : Math.max(row.seq, latest), 0) ?? 0;
+}
+
+export function enqueueCommunityText(space: string, text: string, ex?: string): Promise<boolean> | null {
+  const trimmed = text.trim();
+  const { currentUserId, connected, baseUrl } = communityStatus();
+  const senderId = currentUserId ?? "";
+  if (!connected || !senderId || !trimmed || communityUploadingFile() || communityImPaused()) return null;
+  const session = communitySession;
+  const current = () => session === communitySession && communityStatus().connected &&
+    communityStatus().currentUserId === senderId && communityStatus().baseUrl === baseUrl;
+  const id = "optimistic:local-" + (++nextLocalText);
+  const previous = textQueues.get(space);
+  const all = communityMessagesBySpace();
+  const message: CommunityChatMessage = {
+    id, space, senderId, text: trimmed, ex, time: new Date().toISOString(),
+    seq: latestConfirmedSeq(space) + 0.5,
+    delivery: previous ? "queued" : "sending",
+  };
+  communityError.set(null);
+  communityMessagesBySpace.set({ ...all, [space]: [...(all[space] ?? []), message] });
+
+  async function deliver() {
+    if (!current()) return false;
+    if (previous) {
+      updateLocalText(space, id, {
+        delivery: "sending", time: new Date().toISOString(),
+        seq: latestConfirmedSeq(space) + 0.5,
+      });
+    }
+    try {
+      const sent = await communityChatTransport.send(space, trimmed, ex);
+      if (!current()) return false;
+      if (!sent.ok) throw new Error("社区未确认发送");
+      updateLocalText(space, id, { delivery: "sent", time: new Date(sent.time).toISOString() });
+      void reconcileCommunitySend(message, session);
+      return true;
+    } catch (err) {
+      if (!current()) return false;
+      // An acknowledgement can be lost even after successful delivery.
+      // Check history, never automatically submit the same text twice.
+      if (communityMessagesBySpace()[space]?.some(m => m.id === id)) {
+        updateLocalText(space, id, { delivery: "unconfirmed" });
+        if (imDisplaced(err)) communityImState.set("elsewhere");
+        else communityError.set(err instanceof Error ? err.message : String(err));
+        void communityChatTransport.refresh(space, { markAsRead: true, silent: true });
+      }
+      return false;
+    }
+  }
+
+  const result = (previous ?? Promise.resolve()).then(deliver);
+  textQueues.set(space, result);
+  void result.then(() => {
+    if (textQueues.get(space) === result) textQueues.delete(space);
+  });
+  return result;
+}
+
+async function reconcileCommunitySend(message: CommunityChatMessage, session: number) {
+  const { space, text, senderId, ex } = message;
+  const current = () => session === communitySession && communityStatus().connected &&
+    communityStatus().currentUserId === senderId;
+  const shouldInvite = space === "lobby" && !ex?.startsWith("obf:1:emoji:") &&
+    (/@[^\n]+的助[手理]/.test(text) || /^obf:1:(?:both|thread):[a-f0-9]{32}$/.test(ex ?? ""));
+  const needsHistory = () => current() && (shouldInvite ||
+    communityMessagesBySpace()[space]?.some(m => m.id === message.id));
+  if (!needsHistory()) return;
+  await communityChatTransport.refresh(space, { markAsRead: true, silent: true });
+  if (!needsHistory()) return;
+  setTimeout(async () => {
+    if (!needsHistory()) return;
+    await communityChatTransport.refresh(space, { markAsRead: true, silent: true });
+    if (!current() || !shouldInvite) return;
+    const list = communityMessagesBySpace()[space] ?? [];
+    const matched = [...list].reverse().find(
+      m => m.id.startsWith("im-") && m.senderId === senderId && m.text.trim() === text && (m.ex || "") === (ex || ""),
+    );
+    if (matched) {
+      await inviteCommunityLobbyAssistant(matched.id).catch(() => {});
+      if (current()) void refreshCommunitySnapshot();
+    }
+  }, 700);
+}
+
+export async function sendCommunityChat(
+  space: string,
+  text: string,
+  options?: { ex?: string },
+): Promise<boolean> {
+  const trimmed = text.trim();
+  if (!trimmed || communitySending() || communityImPaused()) return false;
+  const ex = options?.ex?.trim() || undefined;
+  const session = communitySession;
+  const startSeq = latestConfirmedSeq(space);
+  communitySending.set(true);
+  communityError.set(null);
+  try {
+    const sent = await communityChatTransport.send(space, trimmed, ex);
+    if (session !== communitySession) return false;
+    if (!sent.ok) throw new Error("社区未确认发送");
+    const prev = communityMessagesBySpace()[space] ?? [];
+    const myUserId = communityStatus().currentUserId ?? "";
+    const optimistic: CommunityChatMessage = {
+      delivery: "sent",
+      id: `optimistic:${sent.clientMsgId}`,
+      space,
+      seq: startSeq + 0.5,
+      senderId: myUserId,
+      time: new Date(sent.time).toISOString(),
+      text: sent.text,
+      ex: sent.ex ?? ex ?? null,
+    };
+    // For uploads and reactions the poll can precede the send receipt.
+    const echoed = prev.some(m => !m.id.startsWith("optimistic:") && m.seq > startSeq &&
+      m.senderId === myUserId && m.text === optimistic.text && (m.ex || "") === (optimistic.ex || ""));
+    if (!echoed) {
+      communityMessagesBySpace.set({ ...communityMessagesBySpace(), [space]: [...prev, optimistic] });
+    }
+    void reconcileCommunitySend(optimistic, session);
+    return true;
+  } catch (err) {
+    if (session !== communitySession) return false;
+    if (imDisplaced(err)) communityImState.set("elsewhere");
+    else communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    communitySending.set(false);
+  }
+}
+
+export async function toggleCommunityReaction(
+  space: string,
+  targetMessageId: string,
+  symbol: string,
+  existingMyReactionId?: string | null,
+): Promise<boolean> {
+  if (existingMyReactionId) {
+    return await revokeCommunityChatMessage(space, existingMyReactionId);
+  }
+  return await sendCommunityChat(space, symbol, { ex: `obf:1:emoji:${targetMessageId}` });
+}
+
+export async function sendCommunityChatImage(
+  space: string,
+  params: { name: string; mimeType: string; dataBase64: string; caption?: string; ex?: string },
+): Promise<boolean> {
+  if (communityUploadingFile() || communitySending()) return false;
+  communityUploadingFile.set(true);
+  communityError.set(null);
+  try {
+    const uploaded = await uploadCommunityChatFile(space, params.name, params.dataBase64);
+    const localUri = `data:${params.mimeType};base64,${params.dataBase64}`;
+    communityFilePreviewMap.set({
+      ...communityFilePreviewMap(),
+      [uploaded.id]: localUri,
+    });
+    const cap = params.caption?.trim() ?? "";
+    const outgoing = cap ? `${cap}\n${uploaded.url}` : uploaded.url;
+    return await sendCommunityChat(space, outgoing, { ex: params.ex });
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    communityUploadingFile.set(false);
+  }
+}
+
+export async function revokeCommunityChatMessage(space: string, messageId: string): Promise<boolean> {
+  const session = communitySession;
+  communityError.set(null);
+  try {
+    const ok = await communityChatTransport.revoke(space, messageId);
+    if (session !== communitySession || !ok) return false;
+    const prev = communityMessagesBySpace()[space] ?? [];
+    communityMessagesBySpace.set({
+      ...communityMessagesBySpace(),
+      [space]: prev.filter(m => m.id !== messageId),
+    });
+    await communityChatTransport.refresh(space, false);
+    return true;
+  } catch (err) {
+    if (session !== communitySession) return false;
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  }
+}
+
+export async function voteCommunityIssue(issueId: string): Promise<boolean> {
+  const snap = communitySnapshot();
+  if (!snap || communityVotingIssueId() === issueId) return false;
+  communityVotingIssueId.set(issueId);
+  communityError.set(null);
+  const prevIssues = snap.issues;
+  communitySnapshot.set({
+    ...snap,
+    issues: snap.issues.map(iss =>
+      iss.id === issueId
+        ? { ...iss, myVoted: !iss.myVoted, votes: Math.max(0, iss.votes + (iss.myVoted ? -1 : 1)) }
+        : iss,
+    ),
+  });
+  try {
+    await toggleCommunityIssueVote(issueId);
+    await refreshCommunitySnapshot({ issues: true });
+    return true;
+  } catch (err) {
+    const cur = communitySnapshot();
+    if (cur) communitySnapshot.set({ ...cur, issues: prevIssues });
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    communityVotingIssueId.set(null);
+  }
+}
+
+export async function submitCommunityIssue(params: {
+  title: string;
+  text: string;
+  category?: string;
+  milestoneId?: string;
+  sourceMessageId?: string;
+}): Promise<string | null> {
+  if (communityCreatingIssue()) return null;
+  communityCreatingIssue.set(true);
+  communityError.set(null);
+  try {
+    const res = await createCommunityIssue(params);
+    await refreshCommunitySnapshot({ issues: true });
+    return res.id ?? "created";
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    communityCreatingIssue.set(false);
+  }
+}
+
+export async function decideCommunityIssueProposal(
+  issueId: string,
+  proposalId: string,
+  approve: boolean,
+): Promise<boolean> {
+  if (communityDecidingProposalId() === proposalId) return false;
+  communityDecidingProposalId.set(proposalId);
+  communityError.set(null);
+  try {
+    await decideCommunityProposal(issueId, proposalId, approve);
+    await refreshCommunitySnapshot({ issues: true });
+    return true;
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    communityDecidingProposalId.set(null);
+  }
+}
+
+export function hydrateCommunityInbox(status: CommunityStatus, cache?: CachedInbox | null) {
+  const saved = restoreInbox(status, cache);
+  if (!saved || communitySnapshot()) return;
+  communityAvatarMap.set(saved.avatars);
+  cachedDirectory.set(saved.directory);
+  communityMessagesBySpace.set(saved.messages);
+  communityImIndex.set(saved.index);
+  // Deliberately don't restore incremental cursors. The first server page
+  // replaces the cached tail, including messages revoked while we were away.
+}
+
+export async function restoreCommunity(): Promise<void> {
+  if (platform.os === "web") return;
+  const session = communitySession;
+  communityRestore.set("loading");
+  try {
+    const { cachedInbox, ...status } = await loadCommunityStatus();
+    if (session !== communitySession) return;
+    communityStatus.set(status);
+    hydrateCommunityInbox(status, cachedInbox);
+    communityRestore.set("ready");
+    if (status.connected) void refreshCommunitySnapshot();
+  } catch {
+    if (session === communitySession) communityRestore.set("unavailable");
+  }
+}
+
+export async function loadCommunityIssues() {
+  const session = communitySession;
+  if (communitySync) await communitySync;
+  if (session === communitySession && communitySnapshot()?.issuesDeferred) {
+    await refreshCommunitySnapshot({ issues: true });
+  }
+}
+
+export async function refreshCommunitySnapshot(options?: { silent?: boolean; issues?: boolean }): Promise<CommunitySnapshot | null> {
+  if (platform.os === "web" || !communityStatus().connected) return null;
+  // The boot, foreground and manual refresh paths can fire together.
+  if (communitySync) {
+    if (!options?.issues) return communitySync;
+    const session = communitySession;
+    const result = await communitySync;
+    if (session !== communitySession || !result) return null;
+    if (communitySync) return communitySync;
+    if (!result.issuesDeferred) return result;
+  }
+  const sync = syncCommunitySession(communitySession, options?.silent, options?.issues);
+  communitySync = sync;
+  communitySyncing.set(true);
+  try {
+    return await sync;
+  } finally {
+    if (communitySync === sync) {
+      communitySync = null;
+      communitySyncing.set(false);
+    }
+  }
+}
+
+async function syncInbox(session: number, state: Promise<CommunitySnapshot>) {
+  if (communityImPaused()) return;
+  const initial = !communitySnapshot();
+  if (initial) communityInboxLoading.set(true);
+  try {
+    const index = refreshImIndex();
+    const lobby = refreshCommunityChat("lobby", { silent: true, historyOnly: true });
+    const recent = index.then(async ok => {
+      if (!ok || session !== communitySession) return;
+      const current = communityChatDirectory() ?? await state.catch(() => null);
+      if (!current || session !== communitySession) return;
+      const spaces = recentDmUpdates(communityImIndex(), communityNewestSeqBySpace(), current.users, current.currentUserId,
+        item => communityCursor.changed(item));
+      await Promise.all(spaces.map(space =>
+        refreshCommunityChat(space, { silent: true, historyOnly: true, forceFull: true })));
+    });
+    await Promise.all([lobby, recent]);
+  } finally {
+    if (initial && session === communitySession) communityInboxLoading.set(false);
+  }
+}
+
+async function syncCommunitySession(session: number, silent = false, issues = false): Promise<CommunitySnapshot | null> {
+  try {
+    const state = fetchCommunitySnapshot(issues);
+    if (!issues) void syncInbox(session, state);
+    const received = await state;
+    const snap = mergeCommunitySnapshot(communitySnapshot(), received);
+    if (session !== communitySession) return null;
+    if (communityChatDirectory() && communityChatDirectory()?.currentUserId !== snap.currentUserId) {
+      resetCommunityInbox();
+    }
+    reconnectAttempted = false;
+    communitySnapshot.set(snap);
+    cachedDirectory.set(null);
+    communityError.set(null);
+    communityStatus.set({
+      connected: true,
+      baseUrl: snap.baseUrl,
+      currentUserId: snap.currentUserId,
+      currentUserName: snap.currentUserName,
+      developer: snap.developer,
+      pendingAuth: false,
+    });
+    const agents = [...(snap.lobbyAgentMessages ?? []), ...(snap.dmAgentMessages ?? [])];
+    receiveCommunityAlerts(communityCursor.receiveAgents(agents).sort((a, b) => Date.parse(a.time) - Date.parse(b.time)));
+    ensureCommunityAvatars(snap.users);
+    return snap;
+  } catch (err) {
+    if (session !== communitySession) return null;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes("unauthorized:")) {
+      const { baseUrl } = communityStatus();
+      clearCommunityStateData();
+      communityStatus.set({
+        ...defaultCommunityStatus,
+        baseUrl,
+        reconnect: !reconnectAttempted && baseUrl === DEFAULT_COMMUNITY_URL,
+      });
+      communityError.set(msg.replace(/^.*unauthorized:\s*/, ""));
+    } else if (!silent || !communitySnapshot()) {
+      communityError.set(msg);
+    }
+    return null;
+  }
+}
+
+export async function startCommunitySignIn(baseUrl?: string) {
+  if (communityBusy() || communityStatus().pendingAuth || communityStatus().connected) return null;
+  reconnectAttempted = true;
+  communityBusy.set(true);
+  communityStatus.set({ ...communityStatus(), reconnect: false });
+  communityError.set(null);
+  communityLocalPersonas.set(null);
+  try {
+    const target = baseUrl?.trim() || DEFAULT_COMMUNITY_URL;
+    const res = await startCommunityLogin(target);
+    if (res.mode === "local") {
+      communityLocalPersonas.set({ baseUrl: res.baseUrl, personas: res.personas });
+      return res;
+    }
+    communityStatus.set({
+      ...communityStatus(),
+      baseUrl: res.baseUrl,
+      pendingAuth: true,
+    });
+    return res;
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return null;
+  } finally {
+    communityBusy.set(false);
+  }
+}
+
+export async function pollCommunitySignIn() {
+  // Web navigation, foreground resume and the interval all observe the
+  // same single-use authorization. Never consume it concurrently.
+  if (communityPolling || !communityStatus().pendingAuth) return { status: "idle" as const };
+  communityPolling = true;
+  const session = communitySession;
+  try {
+    const res = await pollCommunityLogin();
+    if (session !== communitySession) return { status: "idle" as const };
+    if (res.status === "authenticated") {
+      communityStatus.set({
+        ...communityStatus(),
+        connected: true,
+        baseUrl: res.baseUrl ?? communityStatus().baseUrl,
+        pendingAuth: false,
+      });
+      // Close the browser as soon as the session is saved. Loading the
+      // island roster and chat can take longer than the authorization itself.
+      void refreshCommunitySnapshot();
+    } else if (res.status === "denied" || res.status === "expired" || res.status === "idle") {
+      communityStatus.set({ ...communityStatus(), pendingAuth: false });
+      communityError.set(res.message ?? "社区授权未完成，请重试");
+    }
+    return res;
+  } catch (err) {
+    if (session === communitySession) communityError.set(err instanceof Error ? err.message : String(err));
+    return { status: "pending" as const };
+  } finally {
+    communityPolling = false;
+  }
+}
+
+export async function signInCommunityLocal(baseUrl: string, personaId: string): Promise<boolean> {
+  communityBusy.set(true);
+  communityError.set(null);
+  try {
+    const res = await signInCommunityLocalPersona(baseUrl, personaId);
+    if (res.status === "authenticated") {
+      communityLocalPersonas.set(null);
+      communityStatus.set({
+        ...communityStatus(),
+        connected: true,
+        baseUrl: res.baseUrl ?? baseUrl,
+        pendingAuth: false,
+      });
+      await refreshCommunitySnapshot();
+      return true;
+    }
+    return false;
+  } catch (err) {
+    communityError.set(err instanceof Error ? err.message : String(err));
+    return false;
+  } finally {
+    communityBusy.set(false);
+  }
+}
+
+export async function cancelCommunitySignIn(): Promise<void> {
+  communitySession++;
+  communityLocalPersonas.set(null);
+  communityStatus.set({ ...communityStatus(), pendingAuth: false, reconnect: false });
+  await cancelCommunityLogin();
+}
+
+export async function signOutCommunity(): Promise<void> {
+  communityBusy.set(true);
+  try {
+    clearCommunityStateData();
+    communityLocalPersonas.set(null);
+    communityError.set(null);
+    communityStatus.set({
+      ...defaultCommunityStatus,
+      baseUrl: communityStatus().baseUrl,
+    });
+    await logoutCommunity();
+  } finally {
+    communityBusy.set(false);
+  }
+}
+
+export function currentWorldSnapshot(now = Date.now(), cartridge?: WorldSnapshot["workstation"]["cartridge"]): WorldSnapshot {
+  const base = projectWorldSnapshot({
+    directory: worldDeviceDirectory(),
+    cartridge,
+    state: appState(),
+    wardrobe: wardrobe(),
+    modelReady: modelConfig().ready,
+    activeTurn: anyActiveTurn(),
+    world: worldState(),
+    now,
+  });
+  return mergeCommunityIntoWorldSnapshot(base, communitySnapshot(), now, {
+    imIndex: communityImIndex(),
+    companionSkins: companionSkins(),
+  });
 }

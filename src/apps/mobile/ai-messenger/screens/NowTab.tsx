@@ -3,7 +3,7 @@ import { hostSession } from "../runtime/host";
 import { recoveryTitle, needsDecision } from "../domain/recovery";
 import { MemoryRow } from "../components/MemoryRow";
 import { DeliveryPreview } from "../components/DeliveryPreview";
-import { BifangSprite } from "../components/BifangCompanion";
+import { BifangGreeting } from "../components/BifangCompanion";
 import { Button } from "nsh/base";
 import { LocalReminders } from "../components/LocalReminders";
 import { CalendarEvents } from "../components/CalendarEvents";
@@ -45,7 +45,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     const device = deviceById(p.state, s.deviceId);
     return !!device?.online && !device.presenceUnknown && device.awarenessEnabled !== false;
   }));
-  const personal = computed(() => hostSession.remote() && !!hostSession.latest()?.personal);
+  const personal = () => hostSession.remote() && !!hostSession.latest()?.personal;
   const quiet = () => !personal() && !interrupted().length && !artifacts().length && !p.approvals.length &&
     !progress().length && !activeRemoteSessions().length && !reminders() && !calendar() && !pinnedMiniApps().length;
   const savedCount = () => drafts().length + memos().length;
@@ -77,7 +77,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
     navigateToMessage(thread, messageId, conversationById(p.state, thread)?.messageIds);
   }
 
-  return <Scroll testID="now-body" class="flex-1 bg-background ios:bg-grouped" contentClass="gap-6"
+  return <Scroll testID="now-body" class={quiet() ? "flex-1 bg-im-paper" : "flex-1 bg-background ios:bg-grouped"} contentClass="gap-6"
     contentStyle={{ paddingTop: (p.topInset ?? 0) + 12, paddingBottom: (p.bottomInset ?? 0) + 28 }}>
     {personal() ? <PersonalWork/> : null}
     {!quiet() && overviewSignals().length ? <View class="px-4">
@@ -226,7 +226,7 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
 
     {quiet() ? <View class="px-4 pt-6">
       <View class="px-6 py-8 items-center gap-3.5">
-        <BifangSprite mood="idle" size={72} interactive/>
+        <BifangGreeting mood="idle" interactive/>
         <View class="items-center gap-1.5">
           <Copy bold size={19}>暂时没有待处理的事</Copy>
           <Copy size={14} muted class="text-center">有结果或需要你决定时，我会在这里告诉你。</Copy>
@@ -240,8 +240,8 @@ export function NowTab(p: { state: State; approvals: ReturnType<typeof pendingAp
             <Copy size={12} muted>已记住 {p.state.memories.length} 条偏好</Copy>
           </View> : null}
         </View> : null}
-        <Button class="min-h-11 rounded-full bg-primary px-6 justify-center mt-1 active:opacity-80" onPress={() => openChat("primary")}>
-          <Copy size={14} bold class="text-primary-foreground">和毕方聊聊</Copy>
+        <Button class="min-h-11 rounded-full bg-im-tint px-6 justify-center mt-1 active:opacity-80" onPress={() => openChat("primary")}>
+          <Copy size={15} bold class="text-im-surface">和毕方聊聊</Copy>
         </Button>
       </View>
     </View> : null}

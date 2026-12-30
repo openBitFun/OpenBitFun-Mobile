@@ -7,6 +7,7 @@ import { Action, ControlIcon, Copy, Screen } from "../ui";
 function statusMeta(status: string, online: boolean): { label: string; tone: "running" | "warning" | "muted" } {
   if (!online || status === "offline") return { label: "设备离线 · 仅保留上次记录", tone: "muted" };
   if (status === "awaiting_approval") return { label: "等待电脑确认", tone: "warning" };
+  if (status === "failed") return { label: "执行异常", tone: "warning" };
   if (status === "running") return { label: "运行中", tone: "running" };
   if (status === "completed") return { label: "已完成", tone: "muted" };
   return { label: "空闲", tone: "muted" };
@@ -53,7 +54,14 @@ export function SessionInspector(p: { id: string }) {
           </View>
           <View class="min-w-0 flex-1">
             <Copy size={13} bold lines={1}>{device()?.name ?? "关联电脑"}{session()!.workspaceName ? " · " + session()!.workspaceName : ""}</Copy>
-            <Copy size={12} muted>{session()!.updatedLabel || "只读参考"}</Copy>
+            <View class="flex-row items-center gap-1.5 flex-wrap">
+              <Copy size={12} muted>{session()!.updatedLabel || "只读参考"}</Copy>
+              {session()!.agentType || session()!.modelName ? (
+                <View class="rounded-full bg-secondary px-2 py-0.5">
+                  <Copy size={10} muted lines={1}>{[session()!.agentType, session()!.modelName].filter(Boolean).join(" · ")}</Copy>
+                </View>
+              ) : null}
+            </View>
           </View>
           <View><Copy size={13} bold={badge().tone !== "muted"} muted={badge().tone === "muted"}
               class={badge().tone === "warning" ? "text-obf-warning-ink" : badge().tone === "running" ? "text-accent-foreground" : ""}>

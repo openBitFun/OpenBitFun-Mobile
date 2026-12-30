@@ -247,6 +247,10 @@ impl BifangRuntime {
         &self.im
     }
 
+    pub fn secrets(&self) -> &Arc<dyn SecretStore> {
+        &self.secrets
+    }
+
     #[allow(dead_code)]
     pub fn events(&self) -> Arc<EventHub> {
         self.events.clone()

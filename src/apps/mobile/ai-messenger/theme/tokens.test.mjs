@@ -35,3 +35,27 @@ test("NSH semantic tokens align with the base light and dark surfaces", () => {
   assert.equal(theme.dark["obf-line"], theme.dark.border);
   assert.equal(theme.dark["obf-soft"], theme.dark.secondary);
 });
+
+function luminance(hex) {
+  const [r, g, b] = hex.slice(1).match(/../g).map(part => {
+    const channel = Number.parseInt(part, 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+test("Messenger text, timestamps, actions and badges remain legible in both themes", () => {
+  for (const mode of ["light", "dark"]) {
+    const palette = { ...theme.theme, ...theme[mode] };
+    function check(ink, paper) {
+      const text = luminance(ink);
+      const bg = luminance(paper);
+      const ratio = (Math.max(text, bg) + 0.05) / (Math.min(text, bg) + 0.05);
+      assert.ok(ratio >= 4.5, mode + " " + ink + " on " + paper + " has contrast " + ratio.toFixed(2));
+    }
+    for (const bg of ["im-surface", "im-paper", "im-pinned", "im-field", "im-bubble"]) {
+      for (const text of ["im-ink", "im-muted", "im-time", "im-tint"]) check(palette[text], palette[bg]);
+    }
+    check("#FFFFFF", palette["im-unread"]);
+  }
+});

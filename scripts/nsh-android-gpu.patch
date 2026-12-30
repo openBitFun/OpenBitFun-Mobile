@@ -1,0 +1,15 @@
+--- a/crates/nsh-engine/src/gpu.rs
++++ b/crates/nsh-engine/src/gpu.rs
+@@ -76,6 +76,12 @@
+ /// first backend whose device opens (the shaders' order), with all of the
+ /// adapter's features and limits; `None` where no GPU answers.
+ fn open_device() -> Option<Device> {
++    // wgpu creates a surface for every enabled backend. On Android both
++    // Vulkan and EGL can claim the same ANativeWindow, making the second
++    // connection fail with EGL_BAD_ALLOC. Try one backend per instance.
++    #[cfg(target_os = "android")]
++    let order = [wgpu::Backends::VULKAN, wgpu::Backends::GL];
++    #[cfg(not(target_os = "android"))]
+     let order = crate::shader::backend_order();
+     let mut last = None;
+     for (i, &backends) in order.iter().enumerate() {
