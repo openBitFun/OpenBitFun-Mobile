@@ -81,6 +81,7 @@ import {
   restoreCommunity,
   revokeCommunityChatMessage,
   enqueueCommunityText,
+  setCommunityDraft,
   takeUnconfirmedText,
   sendCommunityChatImage,
   setCommunityThreadBroadcast,
@@ -191,10 +192,7 @@ export function CommunitySheet(p: {
   const draftKey = computed(() => activeThreadRootId() ? JSON.stringify([activeSpace(), activeThreadRootId()]) : activeSpace());
   const chatDraft = () => communityDrafts()[draftKey()] ?? "";
   function setChatDraft(text: string, key = draftKey()) {
-    const drafts = { ...communityDrafts() };
-    if (text) drafts[key] = text;
-    else delete drafts[key];
-    communityDrafts.set(drafts);
+    setCommunityDraft(key, text);
   }
   const isConnected = computed(() => communityStatus().connected && communitySnapshot() !== null);
   const activeMessages = computed<CommunityChatMessage[]>(() => {

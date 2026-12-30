@@ -2102,6 +2102,12 @@ export const communityLocalPersonas = signal<{ baseUrl: string; personas: Commun
 export const communityImIndex = signal<CommunityImIndexItem[]>([]);
 // Session-only text drafts stay with the space when the list replaces a chat.
 export const communityDrafts = signal<Record<string, string>>({});
+export function setCommunityDraft(key: string, text: string) {
+  const drafts = { ...communityDrafts() };
+  if (text) drafts[key] = text;
+  else delete drafts[key];
+  communityDrafts.set(drafts);
+}
 export const communityMessagesBySpace = signal<Record<string, CommunityChatMessage[]>>({});
 export const communityNewestSeqBySpace = signal<Record<string, number>>({});
 export const communityChatLoading = signal(false);
@@ -2371,6 +2377,7 @@ export async function refreshCommunityChat(
 // the network calls for the same conversation, so consecutive taps keep order.
 export const communityChatTransport = {
   send: sendCommunityMessage,
+  revoke: revokeCommunityMessage,
   refresh: refreshCommunityChat,
 };
 const textQueues = new Map<string, Promise<boolean>>();
@@ -2496,8 +2503,9 @@ export async function sendCommunityChat(
   communitySending.set(true);
   communityError.set(null);
   try {
-    const sent = await sendCommunityMessage(space, trimmed, ex);
+    const sent = await communityChatTransport.send(space, trimmed, ex);
     if (session !== communitySession) return false;
+    if (!sent.ok) throw new Error("社区未确认发送");
     const prev = communityMessagesBySpace()[space] ?? [];
     const myUserId = communityStatus().currentUserId ?? "";
     const optimistic: CommunityChatMessage = {
@@ -2566,17 +2574,20 @@ export async function sendCommunityChatImage(
 }
 
 export async function revokeCommunityChatMessage(space: string, messageId: string): Promise<boolean> {
+  const session = communitySession;
   communityError.set(null);
   try {
-    await revokeCommunityMessage(space, messageId);
+    const ok = await communityChatTransport.revoke(space, messageId);
+    if (session !== communitySession || !ok) return false;
     const prev = communityMessagesBySpace()[space] ?? [];
     communityMessagesBySpace.set({
       ...communityMessagesBySpace(),
       [space]: prev.filter(m => m.id !== messageId),
     });
-    await refreshCommunityChat(space, false);
+    await communityChatTransport.refresh(space, false);
     return true;
   } catch (err) {
+    if (session !== communitySession) return false;
     communityError.set(err instanceof Error ? err.message : String(err));
     return false;
   }

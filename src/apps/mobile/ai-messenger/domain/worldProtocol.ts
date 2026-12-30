@@ -51,7 +51,8 @@ export function detectMentionForUser(
   currentUserName?: string | null,
   currentUserId?: string | null,
 ): boolean {
-  const low = text.toLowerCase();
+  // Quoted names belong to the original message, not the new mention list.
+  const low = text.replace(/^\s*>.*$/gm, "").toLowerCase();
   if (!low.includes("@")) return false;
   for (const value of [currentUserName, currentUserId]) {
     const name = value?.trim().toLowerCase();

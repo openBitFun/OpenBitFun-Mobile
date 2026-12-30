@@ -1,6 +1,7 @@
 import { characterKeyForAvatar, type CompanionSkinOverride } from "./appearance.ts";
 import type { ChatDirectory } from "./communityInbox.ts";
 import { richTextPreview } from "./markdown.ts";
+import { parseWorldProtocolMessage } from "./worldProtocol.ts";
 import type { RadioLight } from "./cabinStations.ts";
 import type { WorldNote, WorldSnapshot } from "./world.ts";
 import { selectActiveWorldRoster, type WorldAgentCharacter, type WorldAgentNpc } from "./worldAgents.ts";
@@ -703,29 +704,46 @@ export function mergeCommunityChatMessages(
   return [...history.slice(Math.max(0, history.length - limit)), ...all.filter(local)];
 }
 
+export function islandMessageExcerpt(text: string, baseUrl = DEFAULT_COMMUNITY_URL): string {
+  const { caption, images, files, links } = parseCommunityMessageSegments(parseCommunityQuote(text).body, baseUrl);
+  let body = caption;
+  for (const link of links) body = body.replace(link.raw, "[链接]");
+  return [body, images.length ? "[图片]" : "", files.length ? "[文件]" : ""]
+    .join(" ").replace(/\s+/g, " ").trim();
+}
+
+export function isPublicLobbySpeech(m: CommunityChatMessage): boolean {
+  return m.space === "lobby" && !!m.senderId && (!m.kind || m.kind === "human") &&
+    !m.delivery && !m.id.startsWith("optimistic:") &&
+    (!m.ex || parseCommunityEx(m.ex)?.kind === "both") &&
+    !parseWorldProtocolMessage({ text: m.text });
+}
+
+export function recentLobbySpeech(
+  messages: readonly CommunityChatMessage[],
+  nowMs: number,
+  maxAgeMs: number,
+  baseUrl = DEFAULT_COMMUNITY_URL,
+) {
+  const out = new Map<string, { id: string; text: string; time: string; createdAt: number }>();
+  for (const m of messages) {
+    if (!isPublicLobbySpeech(m)) continue;
+    const createdAt = Date.parse(m.time);
+    if (!Number.isFinite(createdAt) || createdAt > nowMs || nowMs - createdAt >= maxAgeMs) continue;
+    if ((out.get(m.senderId)?.createdAt ?? -Infinity) > createdAt) continue;
+    const text = islandMessageExcerpt(m.text, baseUrl);
+    if (text) out.set(m.senderId, { id: m.id, text, time: m.time, createdAt });
+  }
+  return out;
+}
+
 export function recentPeerLobbyQuotes(
   messages: readonly CommunityChatMessage[],
   nowMs = Date.now(),
   maxAgeMs = 15 * 60 * 1000,
 ): Record<string, { text: string; time: string }> {
-  const out: Record<string, { text: string; time: string; ts: number }> = {};
-  for (const m of messages) {
-    if (m.space !== "lobby" || !m.senderId) continue;
-    if (m.kind === "agent" || m.ex?.startsWith("obf:1:emoji:")) continue;
-    const cleaned = m.text.replace(/\s+/g, " ").trim();
-    if (!cleaned) continue;
-    const ts = Date.parse(m.time);
-    if (!Number.isFinite(ts) || nowMs - ts > maxAgeMs) continue;
-    const prev = out[m.senderId];
-    if (!prev || ts >= prev.ts) {
-      out[m.senderId] = { text: cleaned, time: m.time, ts };
-    }
-  }
-  const result: Record<string, { text: string; time: string }> = {};
-  for (const [id, entry] of Object.entries(out)) {
-    result[id] = { text: entry.text, time: entry.time };
-  }
-  return result;
+  const latest = recentLobbySpeech(messages, nowMs, maxAgeMs);
+  return Object.fromEntries([...latest].map(([id, { text, time }]) => [id, { text, time }]));
 }
 
 const COMMUNITY_SKINS: readonly WorldAgentCharacter[] = ["deepseek", "gpt", "claude", "gemini"];
