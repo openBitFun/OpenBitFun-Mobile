@@ -1,4 +1,5 @@
 import { effect, reduceMotion, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import type { TimeOfDay } from "../domain/world.ts";
 import { BifangSprite } from "./BifangCompanion";
 
@@ -35,12 +36,20 @@ export function WorldSplashOverlay(p: {
   subtitle?: string;
   timeOfDay?: TimeOfDay;
   isStarlight?: boolean;
+  onLightScene?: () => void;
+  revealingAvatar: boolean;
+  onHidden: () => void;
 }) {
   const mounted = signal(p.visible);
   const pulse = signal(false);
   const hopTick = signal(0);
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let wasVisible = p.visible;
+  const fadeMs = () => p.revealingAvatar ? 180 : 520;
+  function finishExit() {
+    mounted.set(false);
+    p.onHidden();
+  }
 
   effect(() => {
     const visible = p.visible;
@@ -55,13 +64,13 @@ export function WorldSplashOverlay(p: {
       return;
     }
     if (reduceMotion()) {
-      mounted.set(false);
+      finishExit();
       return;
     }
     hideTimer = setTimeout(() => {
       hideTimer = undefined;
-      mounted.set(false);
-    }, 540);
+      finishExit();
+    }, fadeMs() + 20);
   });
 
   effect(() => {
@@ -98,10 +107,11 @@ export function WorldSplashOverlay(p: {
         opacity: leaving() ? 0 : 1,
         transform: leaving() && !reduceMotion() ? "scale(1.06)" : "scale(1)",
         transitionProperty: reduceMotion() ? "none" : "opacity, transform",
-        transitionDuration: reduceMotion() ? 0 : 520,
+        transitionDuration: reduceMotion() ? 0 : fadeMs(),
         transitionTimingFunction: "ease-out",
       }}>
-      <View class="items-center justify-center gap-4 pb-10">
+      {/* Only fade the solid backdrop when revealing the GPU's first portrait. */}
+      {p.visible || !p.revealingAvatar ? <View class="items-center justify-center gap-4 pb-10">
         <View style={{ width: 220, height: 220, alignItems: "center", justifyContent: "center" }}>
           <View
             style={{
@@ -136,8 +146,14 @@ export function WorldSplashOverlay(p: {
           <Text style={{ fontSize: 13, color: palette().muted }}>
             {p.subtitle ?? "正在唤醒你的海湾小岛…"}
           </Text>
+          {p.onLightScene ? (
+            <Button testID="world-use-light-scene" onPress={p.onLightScene}
+              class="mt-2 min-h-11 px-5 justify-center rounded-full bg-card active:opacity-75">
+              <Text class="text-foreground">切换到轻量场景</Text>
+            </Button>
+          ) : null}
         </View>
-      </View>
+      </View> : null}
     </View> : null}
   </View>;
 }
