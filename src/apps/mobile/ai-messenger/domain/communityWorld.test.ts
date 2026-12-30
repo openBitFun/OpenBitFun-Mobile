@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { inboxRows } from "./messenger.ts";
+import { imDisplaced, mergeCommunitySnapshot } from "./communityInbox.ts";
+import { createCleanState } from "./model.ts";
 import {
   buildCommunityChatRows,
   buildCommunityChatTimeline,
@@ -8,6 +11,7 @@ import {
   communityConversations,
   dmSpaceForUser,
   formatCommunityQuoteReply,
+  lobbyMessages,
   mergeCommunityChatMessages,
   mergeCommunityIntoWorldSnapshot,
   parseCommunityEx,
@@ -114,6 +118,27 @@ function makeCommunity(overrides: Partial<CommunitySnapshot> = {}): CommunitySna
     ...overrides,
   };
 }
+
+test("compact refresh keeps matching issue details until their revision or access changes", () => {
+  const previous = makeCommunity({ digestItems: [{ kind: "bug", title: "反馈", mentions: 2 }] });
+  const compact = makeCommunity({ issues: [], issuesDeferred: true });
+  const same = mergeCommunitySnapshot(previous, compact);
+  assert.equal(same.issuesDeferred, false);
+  assert.deepEqual(same.issues, previous.issues);
+  assert.deepEqual(same.digestItems, previous.digestItems);
+  assert.equal(mergeCommunitySnapshot(previous, { ...compact, version: 11 }).issuesDeferred, true);
+  for (const change of [{ currentUserId: "other" }, { developer: false }, { admin: true }, { baseUrl: "https://test.example" }]) {
+    assert.deepEqual(mergeCommunitySnapshot(previous, { ...compact, ...change }).issues, []);
+  }
+  assert.equal(mergeCommunitySnapshot(null, compact).issuesDeferred, true);
+  assert.deepEqual(mergeCommunitySnapshot(previous, { ...compact, issuesDeferred: false }).issues, []);
+});
+
+test("a displaced IM session is distinct from an invalid cursor or a transient HTTP error", () => {
+  assert.equal(imDisplaced(new Error("community: im_kicked: 其他设备正在收发消息")), true);
+  assert.equal(imDisplaced("invalid_cursor: 需要刷新会话记录"), false);
+  assert.equal(imDisplaced("HTTP 409"), false);
+});
 
 test("null community leaves world snapshot untouched", () => {
   const base = makeBaseWorld();
@@ -331,6 +356,25 @@ test("IM pins the lobby, keeps read DMs, and never exposes a stale excerpt or a 
   assert.equal(items[1]!.unread, 2);
   assert.equal(items[1]!.preview, "");
   assert.equal(items[2]!.preview, "新的消息");
+  assert.equal(items[3]!.contactOnly, true);
+  assert.equal(items[2]!.contactOnly, false);
+});
+
+test("lobby excerpts include separately sequenced assistant replies without masking newer IM messages", () => {
+  const human = { id: "im-42", space: "lobby", senderId: "gh-2", seq: 42,
+    time: "2026-12-28T10:00:00Z", text: "**原样保留**" };
+  const reply = { ...human, id: "bot-1", kind: "agent", senderId: "bot", seq: 1,
+    time: "2026-12-28T10:00:01Z", text: "### 提醒\n- **周五** 去灯塔\n- 带上 `相机`" };
+  const snap = makeCommunity({ lobbyAgentMessages: [reply] });
+  const index = { space: "lobby", newest: 42, read: 41, time: Date.parse(human.time) };
+  const rows = communityConversations(snap, [index], { lobby: [human] });
+  assert.equal(rows[0].preview, "社区助理 · 提醒 周五 去灯塔 带上 相机");
+  assert.equal(rows[0].time, Date.parse(reply.time));
+  assert.equal(rows[0].unread, 1);
+  assert.equal(communityConversations(snap, [{ ...index, newest: 43, time: Date.parse(reply.time) + 1 }],
+    { lobby: [human] })[0].preview, "");
+  assert.deepEqual(lobbyMessages([reply, human], [{ ...reply, text: "older" }]), [human, reply]);
+  assert.equal(communityConversations(makeCommunity(), [index], { lobby: [human] })[0].preview, "linche · **原样保留**");
 });
 
 test("a full poll keeps outstanding text and an identical server echo settles only one tap", () => {
@@ -359,4 +403,26 @@ test("a reply, a different space and an earlier message cannot consume local sen
     assert.equal(mergeCommunityChatMessages([first, second], [other]).length, 3);
   }
   assert.deepEqual(mergeCommunityChatMessages([first, second], [echo]).map(m => m.id), ["im-2", second.id]);
+});
+
+test("message home works locally, keeps Bifang pinned and separates Relay and island addresses", () => {
+  const state = createCleanState();
+  const inbox = { preview: "留言", time: 42, unread: 0 };
+  const local = inboxRows(state, { primary: "明天的安排" }, null, [], {}, inbox);
+  assert.deepEqual(local.map(r => r.name), ["毕方", "通知与信箱"]);
+  assert.equal(local[0].preview, "[草稿] 明天的安排");
+  const restoring = inboxRows(state, {}, null, [], {}, inbox, undefined, "正在同步社区消息…");
+  assert.deepEqual(restoring.map(r => r.id), ["primary", "lobby", "inbox"]);
+  assert.equal(restoring[1].preview, "正在同步社区消息…");
+  state.conversations.push({ ...state.conversations[0], id: "dm:gh-2", kind: "direct",
+    title: "站内联系人", messageIds: ["last"] });
+  state.messages.push({ id: "last", conversationId: "dm:gh-2", kind: "text",
+    text: "已经收到", createdAt: 99, authorId: "user" });
+  const index = [{ space: "dm:gh-2", time: 10, newest: 5, read: 3 }];
+  const rows = inboxRows(state, {}, makeCommunity(), index, {}, inbox);
+  assert.deepEqual(rows.slice(0, 5).map(r => r.name), ["毕方", "社区大厅", "linche", "站内联系人", "通知与信箱"]);
+  assert.equal(rows[2].unread, 2);
+  assert.equal(rows[3].preview, "已经收到");
+  assert.deepEqual(rows.filter(r => r.id === "dm:gh-2").map(r => r.source), ["community", "direct"]);
+  assert.equal(index[0].read, 3);
 });

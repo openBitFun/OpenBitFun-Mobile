@@ -53,11 +53,18 @@ export function detectMentionForUser(
 ): boolean {
   const low = text.toLowerCase();
   if (!low.includes("@")) return false;
-  if (currentUserName && currentUserName.trim().length > 0) {
-    if (low.includes(`@${currentUserName.trim().toLowerCase()}`)) return true;
-  }
-  if (currentUserId && currentUserId.trim().length > 0) {
-    if (low.includes(`@${currentUserId.trim().toLowerCase()}`)) return true;
+  for (const value of [currentUserName, currentUserId]) {
+    const name = value?.trim().toLowerCase();
+    if (!name) continue;
+    const tag = "@" + name;
+    let at = low.indexOf(tag);
+    while (at !== -1) {
+      const before = low.slice(Math.max(0, at - 1), at);
+      const after = low.slice(at + tag.length);
+      // Do not notify for an email address or a longer handle with this prefix.
+      if (!/[a-z0-9_.+-]/.test(before) && !/^[\p{L}\p{N}_-]/u.test(after)) return true;
+      at = low.indexOf(tag, at + 1);
+    }
   }
   return false;
 }

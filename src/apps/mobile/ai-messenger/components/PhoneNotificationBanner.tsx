@@ -6,6 +6,7 @@ import { ControlIcon, Copy } from "../ui";
 function badgeLabel(kind: PhoneAlert["kind"]): string {
   switch (kind) {
     case "relay_approval": return "助理请示";
+    case "assistant": return "助理消息";
     case "relay": return "助理转告";
     case "mention": return "@提及";
     case "guestbook": return "留言本";
@@ -18,49 +19,50 @@ export function PhoneNotificationBanner(p: {
   hidden?: boolean;
   onOpenAlert: (alert: PhoneAlert) => void;
 }) {
-  const alert = () => activePhoneBanner();
-  if (p.hidden || !alert()) return null;
-  const a = alert()!;
-  const isIOS = platform.os === "ios";
-  const isUrgent = a.kind === "relay_approval" || a.kind === "mention";
+  return <>{!p.hidden && activePhoneBanner() ? banner(activePhoneBanner()!) : null}</>;
 
-  return <View
-    testID="phone-notification-banner"
-    style={{
-      position: "absolute",
-      top: Math.max(12, safeArea().top + 8),
-      left: 14,
-      right: 14,
-      pointerEvents: "box-none",
-    }}>
-    <Button
-      onPress={() => {
-        hapticSelection();
-        dismissPhoneBanner();
-        p.onOpenAlert(a);
-      }}
-      class={`rounded-3xl border px-3.5 py-2.5 flex-row items-center gap-2.5 active:opacity-80 ${
-        isUrgent
-          ? "border-obf-warning-ink/40 bg-card/95"
-          : isIOS
-            ? "border-border/70 bg-card/90"
-            : "border-border/70 bg-card/95"
-      }`}
-      style={isIOS ? { glassEffect: "regular" as const } : { boxShadow: "0 12px 28px rgba(0,0,0,0.20)" }}>
-      <View class={`h-8 w-8 rounded-2xl items-center justify-center ${
-        isUrgent ? "bg-obf-warning" : "bg-accent"
-      }`}>
-        <ControlIcon name={a.kind === "mail" ? "mail" : "phone"} size={15} tone={isUrgent ? "warning" : "link"}/>
-      </View>
-      <View class="flex-1 min-w-0 gap-0.5">
-        <View class="flex-row items-center gap-1.5">
-          <Copy size={12} bold lines={1} class="flex-1">{a.title}</Copy>
-          <View class="rounded-full bg-secondary px-1.5 py-0.5">
-            <Copy size={9} bold muted>{badgeLabel(a.kind)}</Copy>
-          </View>
+  function banner(a: PhoneAlert) {
+    const isIOS = platform.os === "ios";
+    const isUrgent = a.kind === "relay_approval" || a.kind === "mention";
+
+    return <View
+      testID="phone-notification-banner"
+      style={{
+        position: "absolute",
+        top: Math.max(12, safeArea().top + 8),
+        left: 14,
+        right: 14,
+        pointerEvents: "box-none",
+      }}>
+      <Button testID="im-notification-open" accessibilityLabel={"查看" + a.title}
+        onPress={() => {
+          hapticSelection();
+          dismissPhoneBanner();
+          p.onOpenAlert(a);
+        }}
+        class={`rounded-3xl border px-3.5 py-2.5 flex-row items-center gap-2.5 active:opacity-80 ${
+          isUrgent
+            ? "border-obf-warning-ink/40 bg-card/95"
+            : isIOS
+              ? "border-border/70 bg-card/90"
+              : "border-border/70 bg-card/95"
+        }`}
+        style={isIOS ? { glassEffect: "regular" as const } : { boxShadow: "0 12px 28px rgba(0,0,0,0.20)" }}>
+        <View class={`h-8 w-8 rounded-2xl items-center justify-center ${
+          isUrgent ? "bg-obf-warning" : "bg-accent"
+        }`}>
+          <ControlIcon name={a.kind === "mail" ? "mail" : "chat"} size={15} tone={isUrgent ? "warning" : "link"}/>
         </View>
-        <Copy size={11} muted lines={1}>{a.body}</Copy>
-      </View>
-    </Button>
-  </View>;
+        <View class="flex-1 min-w-0 gap-0.5">
+          <View class="flex-row items-center gap-1.5">
+            <Copy size={15} bold lines={1} class="flex-1">{a.title}</Copy>
+            <View class="rounded-full bg-secondary px-1.5 py-0.5">
+              <Copy size={11} bold muted>{badgeLabel(a.kind)}</Copy>
+            </View>
+          </View>
+          <Copy size={14} muted lines={1}>{a.body}</Copy>
+        </View>
+      </Button>
+    </View>;
+  }
 }

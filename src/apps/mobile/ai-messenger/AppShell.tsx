@@ -1,3 +1,4 @@
+import { watchNotifications } from "./components/MessageNotifications";
 import { hostSession } from "./runtime/host";
 import { effect, lifecycle, View } from "nsh";
 import { NavPage, NavStack } from "nsh/base";
@@ -22,7 +23,7 @@ import { AuthWebSheet } from "./components/AuthWebSheet";
 import { MiniAppProbeHost } from "./components/MiniAppProbeHost";
 import { MiniAppListScreen } from "./screens/MiniAppList";
 import { MiniAppRunnerScreen } from "./screens/MiniAppRunner";
-import { WorldSplashOverlay } from "./components/WorldSplashOverlay";
+import { BifangSprite } from "./components/BifangCompanion";
 import { archiveNotice, archiveReady, handleAppBackgrounded, nativeBootReady } from "./store";
 import { Copy } from "./ui";
 
@@ -54,6 +55,7 @@ function StartPage() {
 }
 
 export default function AppShell() {
+  watchNotifications();
   hostSession.watch(job => {
     const route = navigation.routes().at(-1);
     const name = job.repair && job.repairOptions ? "repair" : "code_task";
@@ -75,7 +77,9 @@ export default function AppShell() {
     {archiveNotice() ? <View class="pt-[env(safe-area-inset-top)] px-4 pb-2 bg-obf-warning">
       <Copy size={13} class="text-obf-warning-ink">{archiveNotice()}</Copy>
     </View> : null}
-    {!ready() ? <WorldSplashOverlay visible subtitle="正在唤醒毕方世界…"/> : <View class="flex-1">
+    {!ready() ? <View class="flex-1 bg-card items-center justify-center">
+      <BifangSprite size={80} mood="idle"/>
+    </View> : <View class="flex-1">
       <NavStack state={navigation} style={{ flex: 1 }}>
         {(route) => {
           if (route.name === "home") return <StartPage/>;

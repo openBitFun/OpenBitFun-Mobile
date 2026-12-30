@@ -1,4 +1,5 @@
 import { Community } from "bifang-native";
+import type { CachedInbox } from "../domain/communityInbox.ts";
 import {
   DEFAULT_COMMUNITY_URL,
   type CommunityChatMessage,
@@ -41,9 +42,12 @@ export const defaultCommunityStatus: CommunityStatus = {
   pendingAuth: false,
 };
 
-export async function loadCommunityStatus(): Promise<CommunityStatus> {
-  const raw = await Community.status();
-  return JSON.parse(raw) as CommunityStatus;
+export async function loadCommunityStatus() {
+  return JSON.parse(await Community.status()) as CommunityStatus & { cachedInbox?: CachedInbox | null };
+}
+
+export async function clearCommunityInbox() {
+  await Community.clearInbox();
 }
 
 export async function startCommunityLogin(baseUrl?: string): Promise<CommunityLoginStartResult> {
@@ -68,8 +72,8 @@ export async function cancelCommunityLogin(): Promise<void> {
   await Community.cancelLogin().catch(() => false);
 }
 
-export async function fetchCommunitySnapshot(): Promise<CommunitySnapshot> {
-  const raw = await Community.fetchSnapshot();
+export async function fetchCommunitySnapshot(includeIssues = false): Promise<CommunitySnapshot> {
+  const raw = await Community.fetchSnapshot(includeIssues);
   return JSON.parse(raw) as CommunitySnapshot;
 }
 
@@ -86,14 +90,14 @@ export interface CommunityMessagesResponse {
   messages: CommunityChatMessage[];
 }
 
+export async function reconnectCommunityIm() {
+  return await Community.reconnectIm();
+}
+
 export async function fetchCommunityImIndex(): Promise<CommunityImIndexItem[]> {
-  try {
-    const raw = await Community.fetchImIndex();
-    const parsed = JSON.parse(raw) as { items?: CommunityImIndexItem[] };
-    return Array.isArray(parsed.items) ? parsed.items : [];
-  } catch {
-    return [];
-  }
+  const parsed = JSON.parse(await Community.fetchImIndex()) as { items?: CommunityImIndexItem[] };
+  if (!Array.isArray(parsed.items)) throw new Error("社区会话列表缺失");
+  return parsed.items;
 }
 
 export async function fetchCommunityMessages(

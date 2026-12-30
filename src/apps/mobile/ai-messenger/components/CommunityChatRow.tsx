@@ -1,5 +1,7 @@
-import { Image, Scroll, signal, View } from "nsh";
-import { Button } from "nsh/base";
+import { Image, platform, Scroll, signal, View } from "nsh";
+import { Button, ContextMenu, type MenuButtonItem } from "nsh/base";
+import { richTextPreview } from "../domain/markdown.ts";
+import { RichText } from "./RichText";
 import {
   COMMUNITY_REACTION_EMOJIS,
   parseCommunityMessageSegments,
@@ -21,10 +23,10 @@ function shortClock(iso: string): string {
 export function CommunityChatRow(p: {
   row: CommunityChatDisplayRow;
   mine: boolean;
+  cached: boolean;
   isDm: boolean;
   senderName: string;
   senderRole: string | null;
-  senderOnline: boolean;
   avatarUri?: string | null;
   baseUrl: string;
   filePreviews: Record<string, string>;
@@ -40,6 +42,7 @@ export function CommunityChatRow(p: {
   onToggleSelect: () => void;
   onReply: () => void;
   onCopy: () => void;
+  onRead: (text: string) => void;
   onDm: () => void;
   onConvertToIssue: () => void;
   onRevoke: () => void;
@@ -55,8 +58,8 @@ export function CommunityChatRow(p: {
   const isAgent = m.kind === "agent";
   const parsed = parseCommunityQuote(m.text);
   const segments = parseCommunityMessageSegments(parsed.body, p.baseUrl);
-  const showRole = isAgent || p.senderRole === "admin" || p.senderRole === "developer";
-  const canReactOnThis = !isOptimistic && (m.id.startsWith("im-") || /^[a-f0-9]{32}$/.test(m.id));
+  const showRole = (isAgent && p.senderName !== "社区助理") || p.senderRole === "admin" || p.senderRole === "developer";
+  const canReactOnThis = !p.cached && !isOptimistic && (m.id.startsWith("im-") || /^[a-f0-9]{32}$/.test(m.id));
 
   for (const img of segments.images) {
     if (!p.filePreviews[img.fileId]) {
@@ -65,8 +68,8 @@ export function CommunityChatRow(p: {
   }
 
   const bubbleRadius = p.mine
-    ? "rounded-[18px] rounded-br-[6px]"
-    : "rounded-[18px] rounded-bl-[6px]";
+    ? p.row.groupStart ? "rounded-[19px] rounded-br-[6px]" : "rounded-[19px] rounded-tr-[6px] rounded-br-[6px]"
+    : p.row.groupStart ? "rounded-[19px] rounded-bl-[6px]" : "rounded-[19px] rounded-tl-[6px] rounded-bl-[6px]";
 
   const reactionList = p.row.reactions ?? [];
   const replyCount = p.row.replyCount ?? 0;
@@ -103,11 +106,11 @@ export function CommunityChatRow(p: {
       ) : null}
 
       <View class={`flex-row flex-wrap gap-1.5 ${p.mine ? "justify-end" : "justify-start"}`}>
-        <Button
+        {!p.cached ? <Button
           onPress={p.onReply}
           class="rounded-full bg-card border border-border/70 px-2.5 py-1 active:opacity-70">
           <Copy size={11} bold>回复</Copy>
-        </Button>
+        </Button> : null}
         <Button
           onPress={p.onCopy}
           class="rounded-full bg-card border border-border/70 px-2.5 py-1 active:opacity-70">
@@ -142,7 +145,7 @@ export function CommunityChatRow(p: {
     <View class={`mt-1 flex-row flex-wrap items-center gap-1 ${p.mine ? "justify-end" : "justify-start"}`}>
       {reactionList.map(r => (
         <Button
-          onPress={() => p.onReact(r.symbol, r.myMessageId)}
+          disabled={p.cached} onPress={() => p.onReact(r.symbol, r.myMessageId)}
           class={`rounded-full px-2 py-0.5 flex-row items-center gap-1 border active:opacity-70 ${
             r.myMessageId ? "bg-accent border-primary/40" : "bg-card/90 border-border/60"
           }`}>
@@ -184,16 +187,19 @@ export function CommunityChatRow(p: {
     </Button>
   ) : null;
 
-  const bubbleBody = (
+  const systemMenu = platform.os === "ios" || platform.os === "android";
+  const longReply = isAgent && (segments.caption.length > 260 || segments.caption.split("\n").length > 8);
+  const preview = longReply ? richTextPreview(segments.caption) : null;
+  const bubble = (
     <View
       testID={`im-message-${m.id}`}
       role="button"
       focusable
       onPress={p.onToggleSelect}
-      class={`max-w-[88%] ${bubbleRadius} px-3.5 py-2.5 gap-2 active:opacity-85 ${
-        p.mine ? "bg-[#097976]" : isAgent ? "bg-obf-warning" : "bg-card"
+      class={`${systemMenu ? "" : "max-w-[90%]"} ${bubbleRadius} px-4 py-2.5 gap-2 active:opacity-85 ${
+        p.mine ? "bg-im-tint" : "bg-im-bubble"
       }`}
-      style={{ boxShadow: "0 2px 4px rgba(17,68,67,0.06)" }}>
+      style={{ boxShadow: "0 1px 3px rgba(17,68,67,0.06)" }}>
       {parsed.quote ? (
         <View class="flex-row items-stretch rounded-xl bg-card px-2 py-1.5 gap-2">
           <View class="w-[3px] rounded-full bg-obf-link/80"/>
@@ -223,10 +229,18 @@ export function CommunityChatRow(p: {
         </View>
       ) : null}
 
-      {segments.caption ? (
+      {preview ? <>
+        {preview.title ? <Copy size={16} bold lines={2} class="text-im-ink">{preview.title}</Copy> : null}
+        {preview.body ? <Copy size={16} lines={preview.title ? 4 : 5} class="text-im-ink">{preview.body}</Copy> : null}
+        <Button testID={"im-read-" + m.id} onPress={() => p.onRead(segments.caption)}
+          class="flex-row items-center gap-1 min-h-10 border-t border-im-line active:opacity-60">
+          <Copy size={15} bold class="text-im-tint">查看全文</Copy>
+          <ControlIcon name="chevron" size={15} tone="tint"/>
+        </Button>
+      </> : segments.caption && isAgent ? <RichText text={segments.caption} compact/> : segments.caption ? (
         <Copy
           size={16}
-          class={p.mine ? "text-white" : ""}>
+          class={p.mine ? "text-im-surface" : "text-im-ink"}>
           {segments.caption}
         </Copy>
       ) : null}
@@ -259,30 +273,56 @@ export function CommunityChatRow(p: {
     </View>
   );
 
+  function menuItems(): MenuButtonItem[] {
+    const items: MenuButtonItem[] = [
+      ...(!p.cached ? [{ id: "reply", label: "回复", icon: "arrowshape.turn.up.left" }] : []),
+      { id: "copy", label: "复制", icon: "doc.on.doc" },
+    ];
+    if (canReactOnThis) items.push({ id: "react", label: "表情回应", icon: "face.smiling",
+      items: QUICK_EMOJIS.map(symbol => ({ id: symbol, label: symbol,
+        checked: reactionList.some(r => r.symbol === symbol && !!r.myMessageId) })) });
+    if (p.canDmSender) items.push({ id: "dm", label: "私信", icon: "bubble.left" });
+    if (p.canConvertToIssue) items.push({ id: "issue", label: "转议题", icon: "text.badge.plus" });
+    if (p.canRevoke) items.push({ id: "revoke", label: "撤回", icon: "arrow.uturn.backward", destructive: true });
+    return items;
+  }
+  function choose({ id }: { id: string }) {
+    if (id === "copy") p.onCopy();
+    else if (id === "reply") p.onReply();
+    else if (id === "dm" && p.canDmSender) p.onDm();
+    else if (id === "issue" && p.canConvertToIssue) p.onConvertToIssue();
+    else if (id === "revoke" && p.canRevoke) p.onRevoke();
+    else if (canReactOnThis && QUICK_EMOJIS.some(sym => sym === id)) {
+      p.onReact(id, reactionList.find(r => r.symbol === id)?.myMessageId ?? null);
+    }
+  }
+  const bubbleBody = systemMenu
+    ? <ContextMenu class="max-w-[90%]" trigger={bubble} items={menuItems()} onSelect={choose}/> : bubble;
+
   const isAdminRole = !isAgent && p.senderRole === "admin";
   const showTime = !p.row.showTimeDivider;
   const peerHeaderClock = !p.mine && p.row.groupStart && !p.isDm && showTime ? shortClock(m.time) : "";
-  const outsideClock = showTime && p.row.groupEnd && (p.isDm || !p.row.groupStart);
+  const outsideClock = showTime && p.row.groupEnd && p.isDm;
 
   const avatarNode = <IslandAvatar size={36} name={p.senderName} id={`dm:${m.senderId}`}
     avatar={p.avatarUri} agent={isAgent}/>;
 
   return <View>
     {p.row.showTimeDivider && p.row.timeDividerLabel ? (
-      <View class="pt-3 pb-1.5 items-center">
-        <View class="rounded-full bg-background/75 px-2.5 py-0.5">
-          <Copy size={11} muted>{p.row.timeDividerLabel}</Copy>
+      <View class="pt-2 pb-0.5 items-center">
+        <View class="rounded-full bg-im-bubble/70 px-3 py-1">
+          <Copy size={12} class="text-im-muted">{p.row.timeDividerLabel}</Copy>
         </View>
       </View>
     ) : null}
 
-    <View class={p.row.groupStart ? "mt-2.5" : "mt-1"}>
+    <View class={p.row.groupStart ? "mt-3" : "mt-1"}>
       {p.mine ? (
         <View class="items-end">
           {backlinkChip}
           {bubbleBody}
           {isOptimistic || (showTime && p.row.groupEnd) || p.linkedIssueId ? (
-            <View class="mt-0.5 pr-1 flex-row items-center gap-1.5">
+            <View class="mt-1 pr-1 flex-row items-center gap-1.5">
               {p.linkedIssueId ? (
                 <View class="rounded-md bg-background/80 px-1.5 py-0.5">
                   <Copy size={9} class="text-obf-link">已转议题</Copy>
@@ -293,7 +333,7 @@ export function CommunityChatRow(p: {
                   class="py-2 px-2 rounded-xl bg-obf-warning active:opacity-70">
                   <Copy size={12} bold class="text-obf-warning-ink">未确认 · 重新编辑</Copy>
                 </Button>
-              ) : <Copy size={11} muted>
+              ) : <Copy size={11} class="text-im-time">
                 {m.delivery === "queued" ? "等待发送…" : m.delivery === "sending" ? "发送中…" : shortClock(m.time)}
               </Copy>}
             </View>
@@ -304,24 +344,14 @@ export function CommunityChatRow(p: {
         </View>
       ) : (
         <View>
-          <View class="flex-row items-start gap-2">
+          <View class="flex-row items-start gap-2.5">
             <View class="w-9 items-center">
-              {p.row.groupStart ? (
-                <View style={{ position: "relative" }}>
-                  {avatarNode}
-                  {p.senderOnline && !isAgent ? (
-                    <View
-                      class="h-2.5 w-2.5 rounded-full bg-obf-success border-2 border-background"
-                      style={{ position: "absolute", right: -1, bottom: -1 }}
-                    />
-                  ) : null}
-                </View>
-              ) : null}
+              {p.row.groupStart ? avatarNode : null}
             </View>
             <View class="flex-1 min-w-0 items-start">
               {p.row.groupStart && !p.isDm ? (
-                <View class="flex-row items-center gap-1.5 mb-1 pl-0.5">
-                  <Copy size={13} bold lines={1} class="max-w-[60%] text-accent-foreground">{p.senderName}</Copy>
+                <View class="w-full flex-row items-center gap-2 mb-1 pl-1">
+                  <Copy size={13} bold lines={1} class="max-w-[60%] text-im-tint">{p.senderName}</Copy>
                   {showRole ? (
                     <View class={`rounded-md px-1.5 py-0.5 ${
                       isAgent ? "bg-accent/70" : isAdminRole ? "bg-accent/75" : "bg-background/85"
@@ -335,7 +365,7 @@ export function CommunityChatRow(p: {
                     </View>
                   ) : null}
                   {peerHeaderClock ? (
-                    <Copy size={11} muted>{peerHeaderClock}</Copy>
+                    <Copy size={11} class="text-im-time">{peerHeaderClock}</Copy>
                   ) : null}
                 </View>
               ) : null}
@@ -343,7 +373,7 @@ export function CommunityChatRow(p: {
               {bubbleBody}
             </View>
           </View>
-          <View class="pl-11 items-start">
+          <View class="pl-[46px] items-start">
             {p.linkedIssueId || outsideClock ? (
               <View class="mt-0.5 pl-0.5 flex-row items-center gap-1.5">
                 {p.linkedIssueId ? (
@@ -352,7 +382,7 @@ export function CommunityChatRow(p: {
                   </View>
                 ) : null}
                 {outsideClock ? (
-                  <Copy size={11} muted>{shortClock(m.time)}</Copy>
+                  <Copy size={11} class="text-im-time">{shortClock(m.time)}</Copy>
                 ) : null}
               </View>
             ) : null}

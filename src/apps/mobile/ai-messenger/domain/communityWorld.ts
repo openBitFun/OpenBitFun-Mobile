@@ -1,4 +1,6 @@
 import { characterKeyForAvatar, type CompanionSkinOverride } from "./appearance.ts";
+import type { ChatDirectory } from "./communityInbox.ts";
+import { richTextPreview } from "./markdown.ts";
 import type { RadioLight } from "./cabinStations.ts";
 import type { WorldNote, WorldSnapshot } from "./world.ts";
 import { selectActiveWorldRoster, type WorldAgentCharacter, type WorldAgentNpc } from "./worldAgents.ts";
@@ -94,6 +96,7 @@ export interface CommunitySnapshot {
   developer: boolean;
   users: CommunityUser[];
   issues: CommunityIssue[];
+  issuesDeferred?: boolean;
   milestones: CommunityMilestone[];
   announcements: CommunityAnnouncement[];
   jobs: CommunityJob[];
@@ -109,6 +112,7 @@ export interface CommunitySnapshot {
   digestItems: CommunityDigestItem[];
   imIssues?: Record<string, string>;
   lobbyAgentMessages?: CommunityChatMessage[];
+  dmAgentMessages?: CommunityChatMessage[];
 }
 
 export const DEFAULT_COMMUNITY_URL = "https://community.openbitfun.com";
@@ -588,10 +592,24 @@ export function totalCommunityUnread(items: readonly CommunityImIndexItem[]): nu
   return sum;
 }
 
+// The community snapshot carries assistant messages separately from the IM stream.
+export function lobbyMessages(im: CommunityChatMessage[], agents: readonly CommunityChatMessage[] = []) {
+  if (!agents.length) return im;
+  const byId = new Map(im.map(m => [m.id, m]));
+  for (const m of agents) if (!byId.has(m.id)) byId.set(m.id, m);
+  return [...byId.values()].sort((a, b) =>
+    (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0) || a.seq - b.seq);
+}
+
+export function messagesWithAgents(im: CommunityChatMessage[], snapshot: ChatDirectory | null, space: string) {
+  const agents = space === "lobby" ? snapshot?.lobbyAgentMessages : snapshot?.dmAgentMessages?.filter(m => m.space === space);
+  return lobbyMessages(im, agents);
+}
+
 // Include already-read conversations and partners with no history. Index
 // entries can precede the first snapshot containing a new island resident.
 export function communityConversations(
-  snapshot: CommunitySnapshot,
+  snapshot: ChatDirectory,
   index: readonly CommunityImIndexItem[],
   messages: Readonly<Record<string, CommunityChatMessage[]>>,
 ) {
@@ -607,19 +625,27 @@ export function communityConversations(
     const peer = lobby ? undefined : peers.get(id);
     if (!lobby && (!id || id === snapshot.currentUserId || peer?.removed)) continue;
     const item = items.get(space);
-    const last = messages[space]?.at(-1);
+    const history = messages[space] ?? [];
+    const last = messagesWithAgents(history, snapshot, space).at(-1);
     const unread = item ? Math.max(0, item.newest - item.read) : 0;
     const time = Math.max(item?.time ?? 0, last ? Date.parse(last.time) || 0 : 0);
     let preview = "";
-    if (last && (!item || last.seq >= item.newest)) {
+    // Agent sequence numbers are independent. A newer IM index still invalidates old excerpts.
+    if (last && (!item || (last.kind === "agent"
+      ? Date.parse(last.time) >= item.time : last.seq >= item.newest))) {
       const segments = parseCommunityMessageSegments(parseCommunityQuote(last.text).body, snapshot.baseUrl);
+      // Some native text renderers lack color glyphs. Keep emoji-only
+      // previews legible without altering the message body.
+      const justEmoji = /^[\u{1F000}-\u{1FAFF}\u2600-\u27BF][\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F\u200D\s]*$/u.test(segments.caption);
       const text = parseCommunityEx(last.ex)?.kind === "emoji" ? "回应了一条消息"
-        : segments.caption || (segments.images.length ? "[图片]" : segments.files.length ? "[文件]" : "[链接]");
-      const from = last.senderId === snapshot.currentUserId ? "我" : lobby ? peers.get(last.senderId)?.name : "";
-      preview = (from ? from + " · " : "") + text.replace(/\s+/g, " ");
+        : justEmoji ? "[表情]" : segments.caption || (segments.images.length ? "[图片]" : segments.files.length ? "[文件]" : "[链接]");
+      const from = last.senderId === snapshot.currentUserId ? "我" : last.kind === "agent" ? "社区助理"
+        : lobby ? peers.get(last.senderId)?.name : "";
+      preview = (from ? from + " · " : "") + (last.kind === "agent" ? richTextPreview(text).summary : text.replace(/\s+/g, " "));
     }
     conversations.push({
       space, peer, unread, time, preview,
+      contactOnly: !lobby && !last && !time && !item?.newest,
       name: lobby ? "社区大厅" : peer?.name || id,
     });
   }

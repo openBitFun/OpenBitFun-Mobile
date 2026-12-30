@@ -42,6 +42,9 @@ test("encodes and parses mailbox notes, guestbook entries, and assistant relays 
 test("detects mentions and direct messages without hijacking normal lobby chat", () => {
   assert.equal(detectMentionForUser("hi @wgq 看看这个", "wgq", "u1"), true);
   assert.equal(detectMentionForUser("hi @other", "wgq", "u1"), false);
+  assert.equal(detectMentionForUser("hi @wgq2 @u12 a@wgq.cn", "wgq", "u1"), false);
+  assert.equal(detectMentionForUser("@小屿的助理", "小屿"), false);
+  assert.equal(detectMentionForUser("@小屿儿，@小屿！", "小屿"), true);
 
   assert.deepEqual(
     parseWorldProtocolMessage({

@@ -4,6 +4,10 @@
 //! and never exposed back to JS. Reconnecting uses the same visible GitHub
 //! authorization flow as login when the user opens the official community.
 
+mod inbox;
+pub(crate) mod push;
+mod renewal;
+
 use crate::runtime::ensure_rustls_provider;
 use crate::secret_store::SecretStore;
 use base64::Engine as _;
@@ -84,9 +88,11 @@ pub fn extract_named_cookie(headers: &HeaderMap, candidates: &[&str]) -> Option<
     None
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SavedSession {
+    #[serde(default)]
+    mobile: Option<renewal::Grant>,
     base_url: String,
     cookie_name: String,
     cookie_value: String,
@@ -142,7 +148,9 @@ struct CachedPreview {
 impl CachedPreview {
     fn tag(base_url: &str, cookie: &str) -> String {
         use sha2::{Digest, Sha256};
-        format!("{:x}", Sha256::digest(format!("{base_url}\n{cookie}")))
+        // The server-generated family survives access rotation, never a new login.
+        let binding = renewal::family(cookie).unwrap_or(cookie);
+        format!("{:x}", Sha256::digest(format!("{base_url}\n{binding}")))
     }
 
     fn valid_for(&self, base_url: &str, cookie: &str, now: i64) -> bool {
@@ -154,9 +162,11 @@ impl CachedPreview {
 #[derive(Default)]
 struct InnerState {
     preview: Option<CachedPreview>,
+    inbox: inbox::Cache,
     loaded: bool,
     base_url: String,
     session_cookie: Option<(String, String)>,
+    mobile: Option<renewal::Grant>,
     pending_flow: Option<PendingAuthFlow>,
     last_user: Option<(String, String, bool)>,
     im_identity: Option<(String, String)>,
@@ -198,6 +208,20 @@ pub struct CommunityClient {
     secrets: Arc<dyn SecretStore>,
     http: reqwest::Client,
     state: Mutex<InnerState>,
+    rotating: tokio::sync::Mutex<()>,
+    revoking: tokio::sync::Mutex<()>,
+}
+
+async fn check_im_conflict(resp: reqwest::Response) -> Result<reqwest::Response, String> {
+    if resp.status().as_u16() != 409 {
+        return Ok(resp);
+    }
+    let body = resp.json::<Value>().await.unwrap_or_default();
+    match body["error"].as_str() {
+        Some("im_kicked") => Err("im_kicked: 其他设备正在收发消息".to_string()),
+        Some("invalid_cursor") => Err("invalid_cursor: 需要刷新会话记录".to_string()),
+        _ => Err("社区消息连接暂不可用，请重试".to_string()),
+    }
 }
 
 fn is_retryable_transport_err(e: &reqwest::Error) -> bool {
@@ -225,11 +249,15 @@ impl CommunityClient {
         Self {
             secrets,
             http,
+            rotating: tokio::sync::Mutex::new(()),
+            revoking: tokio::sync::Mutex::new(()),
             state: Mutex::new(InnerState {
                 preview: None,
+                inbox: inbox::Cache::default(),
                 loaded: false,
                 base_url: DEFAULT_COMMUNITY_URL.to_string(),
                 session_cookie: None,
+                mobile: None,
                 pending_flow: None,
                 last_user: None,
                 im_identity: None,
@@ -256,6 +284,7 @@ impl CommunityClient {
                     && !saved.cookie_value.is_empty()
                 {
                     st.base_url = saved.base_url;
+                    st.mobile = saved.mobile;
                     let cookie = format!("{}={}", saved.cookie_name, saved.cookie_value);
                     if let Ok(Some(raw)) = self.secrets.get(PREVIEW_KEY) {
                         st.preview = serde_json::from_str::<CachedPreview>(&raw).ok()
@@ -264,6 +293,7 @@ impl CommunityClient {
                             let _ = self.secrets.delete(PREVIEW_KEY);
                         }
                     }
+                    st.inbox = inbox::Cache::load(self.secrets.as_ref(), &st.base_url, &cookie);
                     st.session_cookie = Some((saved.cookie_name, saved.cookie_value));
                 }
             }
@@ -271,18 +301,25 @@ impl CommunityClient {
         Ok(())
     }
 
-    fn persist_session(
+    #[cfg(test)]
+    fn persist_session(&self, base: &str, name: &str, value: &str, flow: Option<&PendingAuthFlow>) -> Result<(), String> {
+        self.save_login(base, name, value, flow, None)
+    }
+
+    fn save_login(
         &self,
         base_url: &str,
         name: &str,
         value: &str,
         flow: Option<&PendingAuthFlow>,
+        mobile: Option<renewal::Grant>,
     ) -> Result<(), String> {
         let mut st = self.state.lock().unwrap();
         if flow.is_some() && st.pending_flow.as_ref() != flow {
             return Err("本次授权已取消".to_string());
         }
         let saved = SavedSession {
+            mobile,
             base_url: base_url.to_string(),
             cookie_name: name.to_string(),
             cookie_value: value.to_string(),
@@ -294,18 +331,20 @@ impl CommunityClient {
         let _ = self.secrets.delete(RECONNECT_KEY);
         let _ = self.secrets.delete(PREVIEW_KEY);
         st.preview = None;
+        let _ = st.inbox.clear(self.secrets.as_ref());
         st.loaded = true;
         st.base_url = base_url.to_string();
         st.last_user = None;
         st.avatar_cache.clear();
         st.file_preview_cache.clear();
+        st.mobile = saved.mobile;
         st.session_cookie = Some((name.to_string(), value.to_string()));
         st.pending_flow = None;
         st.im_identity = None;
         Ok(())
     }
 
-    // Only /api/state is authoritative for the community session. A delayed
+    // Only /api/state or a rejected renewal can invalidate login. A delayed
     // response must never discard a newer login or its pending OAuth flow.
     fn clear_session(&self, expected: Option<(&str, &str)>) -> bool {
         let mut st = self.state.lock().unwrap();
@@ -323,7 +362,9 @@ impl CommunityClient {
         let _ = self.secrets.delete(SECRET_KEY_SESSION);
         let _ = self.secrets.delete(PREVIEW_KEY);
         st.preview = None;
+        let _ = st.inbox.clear(self.secrets.as_ref());
         st.session_cookie = None;
+        st.mobile = None;
         st.last_user = None;
         st.im_identity = None;
         st.avatar_cache.clear();
@@ -351,6 +392,7 @@ impl CommunityClient {
             "connected": st.session_cookie.is_some(),
             "preview": st.preview.as_ref().map(|v| &v.preview),
             "previewAt": st.preview.as_ref().map(|v| v.saved_at),
+            "cachedInbox": st.inbox.visible(),
             "baseUrl": st.base_url,
             "currentUserId": uid,
             "currentUserName": uname,
@@ -450,6 +492,7 @@ impl CommunityClient {
         let resp = self
             .http
             .post(format!("{}/api/auth/poll", flow.base_url))
+            .header("X-OBF-Mobile", "1")
             .header("X-OBF-Client", "community")
             .header("Content-Type", "application/json")
             .header(COOKIE, format!("{}={}", flow.cookie_name, flow.cookie_value))
@@ -494,7 +537,7 @@ impl CommunityClient {
         if body.get("ok").and_then(Value::as_bool) == Some(true) {
             let (name, value) = extract_named_cookie(&headers, SESSION_COOKIES)
                 .ok_or_else(|| "社区未返回有效登录凭证".to_string())?;
-            self.persist_session(&flow.base_url, &name, &value, Some(&flow))?;
+            self.save_login(&flow.base_url, &name, &value, Some(&flow), renewal::Grant::from_login(&body, &value)?)?;
             return Ok(json!({
                 "status": "authenticated",
                 "baseUrl": flow.base_url,
@@ -512,7 +555,7 @@ impl CommunityClient {
         let resp = self
             .http
             .post(format!("{base_url}/api/local"))
-            .header(ORIGIN, &base_url)
+            .header("X-OBF-Mobile", "1")
             .header("X-OBF-Client", "community")
             .header("Content-Type", "application/json")
             .json(&json!({ "id": persona_id }))
@@ -526,7 +569,8 @@ impl CommunityClient {
         }
         let (name, value) = extract_named_cookie(&headers, SESSION_COOKIES)
             .ok_or_else(|| "本机社区未返回会话 Cookie".to_string())?;
-        self.persist_session(&base_url, &name, &value, None)?;
+        let body: Value = resp.json().await.map_err(|_| "本机社区登录响应无效")?;
+        self.save_login(&base_url, &name, &value, None, renewal::Grant::from_login(&body, &value)?)?;
         Ok(json!({
             "status": "authenticated",
             "baseUrl": base_url,
@@ -539,10 +583,16 @@ impl CommunityClient {
         st.pending_flow = None;
     }
 
-    pub async fn fetch_snapshot(&self) -> Result<String, String> {
-        let (base_url, cookie_hdr) = self.load_creds()?;
-        let url = format!("{base_url}/api/state");
-        let resp = match self.http.get(&url).header(COOKIE, &cookie_hdr).send().await {
+    pub async fn fetch_snapshot(&self, include_issues: bool) -> Result<String, String> {
+        let (base_url, mut cookie_hdr) = self.credentials().await?;
+        // The full projection embeds every issue's comments, board and decisions.
+        // The lobby projection still includes authentication, users, jobs and agent messages.
+        let url = if include_issues {
+            format!("{base_url}/api/state")
+        } else {
+            format!("{base_url}/api/state?compact=true&focus=lobby")
+        };
+        let mut resp = match self.http.get(&url).header(COOKIE, &cookie_hdr).send().await {
             Ok(r) => r,
             Err(e) if is_retryable_transport_err(&e) => self
                 .http
@@ -554,6 +604,12 @@ impl CommunityClient {
             Err(e) => return Err(format!("同步社区状态失败：{e}")),
         };
 
+        // Handle a server-side access timeout even when the device clock is behind.
+        if resp.status().as_u16() == 401 && renewal::family(&cookie_hdr).is_some() {
+            (_, cookie_hdr) = self.renew(&base_url, &cookie_hdr).await?;
+            resp = self.http.get(&url).header(COOKIE, &cookie_hdr).send().await
+                .map_err(|_| "续期后暂时无法同步社区状态")?;
+        }
         if resp.status().as_u16() == 401 {
             if self.clear_session(Some((&base_url, &cookie_hdr))) {
                 return Err("unauthorized: 社区会话已到期，请重新连接".to_string());
@@ -586,8 +642,9 @@ impl CommunityClient {
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
-        // Best-effort 24h lobby feedback digest for developers/admins
-        let digest_raw = if is_dev {
+        // Older servers ignore compact=true and return the complete snapshot.
+        let issues_deferred = is_dev && !include_issues && raw_state.get("issueIndex").is_some();
+        let digest_raw = if is_dev && !issues_deferred {
             match self
                 .http
                 .get(format!("{base_url}/api/issues/digest"))
@@ -602,7 +659,8 @@ impl CommunityClient {
             None
         };
 
-        let projected = project_raw_state(&base_url, &repo, &raw_state, digest_raw.as_ref());
+        let mut projected = project_raw_state(&base_url, &repo, &raw_state, digest_raw.as_ref());
+        projected["issuesDeferred"] = json!(issues_deferred);
         let uid = projected
             .get("currentUserId")
             .and_then(Value::as_str)
@@ -618,8 +676,15 @@ impl CommunityClient {
             return Err("社区账号已切换".to_string());
         }
         if !uid.is_empty() {
+            if st.inbox.data.snapshot(&projected) {
+                st.refresh_inbox_avatars();
+                st.inbox.save(self.secrets.as_ref(), &base_url, &cookie_hdr);
+            }
             st.last_user = Some((uid, uname, is_dev));
-            let preview = CommunityPreview::from_snapshot(&projected);
+            let mut preview = CommunityPreview::from_snapshot(&projected);
+            if issues_deferred && let Some(previous) = &st.preview {
+                preview.issues.clone_from(&previous.preview.issues);
+            }
             let now = now_ms();
             // Background sync runs every ten seconds. Avoid writing for
             // changes to live presence, message counters or timestamps.
@@ -643,6 +708,11 @@ impl CommunityClient {
 
     pub async fn logout(&self) -> Result<(), String> {
         self.ensure_loaded()?;
+        let queued = self.queue_revocation();
+        if !matches!(queued, Ok(false)) {
+            self.clear_session(None);
+            return queued.map(|_| ());
+        }
         let creds = {
             let st = self.state.lock().unwrap();
             st.session_cookie
@@ -664,25 +734,37 @@ impl CommunityClient {
         Ok(())
     }
 
-    async fn ensure_im_session(
+    // The gateway only allows a single active Web IM session. Automatic
+    // reads and sends must never displace another client.
+    pub async fn reconnect_im(&self) -> Result<bool, String> {
+        let (base, cookie) = self.credentials().await?;
+        self.open_im_session(&base, &cookie, true).await?;
+        Ok(true)
+    }
+
+    async fn open_im_session(
         &self,
         base_url: &str,
         cookie_hdr: &str,
+        reconnect: bool,
     ) -> Result<(String, String), String> {
-        if let Some(id) = self.state.lock().unwrap().im_identity.clone() {
+        if !reconnect && let Some(id) = self.state.lock().unwrap().im_identity.clone() {
             return Ok(id);
         }
-        let resp = self
+        let mut request = self
             .http
             .post(format!("{base_url}/im/session"))
             .header(ORIGIN, base_url)
             .header(COOKIE, cookie_hdr)
             .header("X-OBF-Client", "community")
             .header("Content-Type", "application/json")
-            .body("{}")
-            .send()
-            .await
+            .body("{}");
+        if reconnect {
+            request = request.header("X-OBF-Reconnect", "1");
+        }
+        let resp = request.send().await
             .map_err(|e| format!("连接社区消息服务失败：{e}"))?;
+        let resp = check_im_conflict(resp).await?;
         if resp.status().as_u16() == 401 {
             return Err(REQUEST_UNAUTHORIZED.to_string());
         }
@@ -706,12 +788,16 @@ impl CommunityClient {
         if user_id.is_empty() {
             return Err("社区未返回有效的消息身份".to_string());
         }
-        self.state.lock().unwrap().im_identity = Some((user_id.clone(), nickname.clone()));
+        let mut st = self.state.lock().unwrap();
+        if !st.matches_session(base_url, cookie_hdr) {
+            return Err("社区账号已切换".to_string());
+        }
+        st.im_identity = Some((user_id.clone(), nickname.clone()));
         Ok((user_id, nickname))
     }
 
     pub async fn fetch_im_index(&self) -> Result<String, String> {
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let url = format!("{base_url}/im/index");
         let send_idx = || {
             self.http
@@ -731,17 +817,17 @@ impl CommunityClient {
             Err(e) => return Err(format!("获取社区未读数失败：{e}")),
         };
         let code = resp.status().as_u16();
+        let resp = check_im_conflict(resp).await?;
         if code == 401 {
             return Err(REQUEST_UNAUTHORIZED.to_string());
-        }
-        if code == 404 || code == 503 {
-            return Ok(json!({ "items": [] }).to_string());
         }
         if !resp.status().is_success() {
             return Err(format!("获取社区未读数失败（HTTP {code}）"));
         }
-        let body: Value = resp.json().await.unwrap_or_else(|_| json!({ "items": [] }));
-        let items = body.get("items").cloned().unwrap_or_else(|| json!([]));
+        let body: Value = resp.json().await.map_err(|_| "社区会话列表解析失败".to_string())?;
+        let items = body.get("items").and_then(Value::as_array)
+            .ok_or_else(|| "社区会话列表缺失".to_string())?;
+        self.update_inbox(&base_url, &cookie_hdr, |cache| cache.index(items));
         Ok(json!({ "items": items }).to_string())
     }
 
@@ -755,7 +841,7 @@ impl CommunityClient {
         if space.is_empty() || space.len() > 96 {
             return Err("会话标识无效".to_string());
         }
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let mut payload = json!({ "space": space });
         if let Some(b) = before {
             if b > 0 {
@@ -785,6 +871,7 @@ impl CommunityClient {
             Err(e) => return Err(format!("读取社区消息失败：{e}")),
         };
         let code = resp.status().as_u16();
+        let resp = check_im_conflict(resp).await?;
         if code == 401 {
             return Err(REQUEST_UNAUTHORIZED.to_string());
         }
@@ -824,6 +911,11 @@ impl CommunityClient {
                     .collect()
             })
             .unwrap_or_default();
+        if before.unwrap_or(0) == 0 {
+            self.update_inbox(&base_url, &cookie_hdr, |cache| {
+                cache.history(&space, &messages, after.unwrap_or(0) > 0)
+            });
+        }
         Ok(json!({
             "space": space,
             "newest": newest,
@@ -839,7 +931,7 @@ impl CommunityClient {
         if seq == 0 {
             return Ok(true);
         }
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let resp = self
             .http
             .post(format!("{base_url}/im/read"))
@@ -854,7 +946,11 @@ impl CommunityClient {
         if resp.status().as_u16() == 401 {
             return Err(REQUEST_UNAUTHORIZED.to_string());
         }
-        Ok(resp.status().is_success())
+        if resp.status().is_success() {
+            self.update_inbox(&base_url, &cookie_hdr, |cache| cache.read(&space, seq));
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub async fn send_message(
@@ -880,8 +976,8 @@ impl CommunityClient {
             }
             None => None,
         };
-        let (base_url, cookie_hdr) = self.load_creds()?;
-        let (user_id, nickname) = self.ensure_im_session(&base_url, &cookie_hdr).await?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
+        let (user_id, nickname) = self.open_im_session(&base_url, &cookie_hdr, false).await?;
 
         let open_resp = self
             .http
@@ -894,6 +990,7 @@ impl CommunityClient {
             .send()
             .await
             .map_err(|e| format!("打开社区会话失败：{e}"))?;
+        let open_resp = check_im_conflict(open_resp).await?;
         if open_resp.status().as_u16() == 401 {
             return Err(REQUEST_UNAUTHORIZED.to_string());
         }
@@ -1039,7 +1136,7 @@ impl CommunityClient {
     }
 
     pub async fn revoke_message(&self, space: String, message_id: String) -> Result<bool, String> {
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let resp = self
             .http
             .post(format!("{base_url}/im/revoke"))
@@ -1066,6 +1163,7 @@ impl CommunityClient {
             }
             return Err(format!("无法撤回消息（HTTP {code}）"));
         }
+        self.update_inbox(&base_url, &cookie_hdr, |cache| cache.revoke(&space, &message_id));
         Ok(true)
     }
 
@@ -1077,7 +1175,7 @@ impl CommunityClient {
         if let Some(cached) = self.state.lock().unwrap().avatar_cache.get(&version).cloned() {
             return Ok(cached);
         }
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let resp = self
             .http
             .get(format!("{base_url}/api/avatars/{version}"))
@@ -1103,10 +1201,16 @@ impl CommunityClient {
         );
         {
             let mut st = self.state.lock().unwrap();
+            if !st.matches_session(&base_url, &cookie_hdr) {
+                return Err("社区账号已切换".to_string());
+            }
             if st.avatar_cache.len() >= 128 {
                 st.avatar_cache.clear();
             }
             st.avatar_cache.insert(version, uri.clone());
+            if st.refresh_inbox_avatars() {
+                st.inbox.save(self.secrets.as_ref(), &base_url, &cookie_hdr);
+            }
         }
         Ok(uri)
     }
@@ -1132,7 +1236,7 @@ impl CommunityClient {
         {
             return Ok(cached);
         }
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let url = format!(
             "{base_url}/api/chat-files/{file_id}?name={}&preview=true",
             urlencoding::encode(&name)
@@ -1190,7 +1294,7 @@ impl CommunityClient {
         if bytes.is_empty() || bytes.len() > MAX_CHAT_FILE_BYTES {
             return Err("附件大小需在 1 字节到 4 MiB 之间".to_string());
         }
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let enc_space = urlencoding::encode(&space);
         let enc_name = urlencoding::encode(&name);
         let resp = self
@@ -1242,7 +1346,7 @@ impl CommunityClient {
         if !mid.starts_with("im-") {
             return Err("仅支持基于已发送的大厅消息唤起助理".to_string());
         }
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let resp = self
             .http
             .post(format!("{base_url}/api/action"))
@@ -1284,7 +1388,7 @@ impl CommunityClient {
         if issue_id.is_empty() || issue_id.len() > 96 {
             return Err("议题编号无效".to_string());
         }
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let resp = self
             .http
             .post(format!("{base_url}/api/action"))
@@ -1355,7 +1459,7 @@ impl CommunityClient {
             payload["message"] = json!(mid);
         }
 
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let resp = self
             .http
             .post(format!("{base_url}/api/action"))
@@ -1395,7 +1499,7 @@ impl CommunityClient {
         if issue_id.is_empty() || proposal_id.is_empty() {
             return Err("提案参数不完整".to_string());
         }
-        let (base_url, cookie_hdr) = self.load_creds()?;
+        let (base_url, cookie_hdr) = self.credentials().await?;
         let resp = self
             .http
             .post(format!("{base_url}/api/action"))
@@ -1804,6 +1908,32 @@ pub fn project_raw_state(
         })
         .unwrap_or_default();
 
+    // Private assistant replies live in SQLite, outside the OpenIM sequence.
+    // Only expose published replies for this account's current DM partners.
+    let mut dm_agent_messages: Vec<Value> = raw["lobbyAssist"]["replies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let space = m["space"].as_str()?;
+            let peer = space.strip_prefix("dm:")?;
+            let sender = m["senderId"].as_str()?;
+            if m["kind"] != "agent" || peer == current_user_id
+                || (sender != peer && sender != current_user_id)
+                || !users.iter().any(|u| u["id"] == peer && u["removed"] != true)
+            {
+                return None;
+            }
+            Some(json!({
+                "id": m["id"].as_str()?, "space": space, "seq": 0, "kind": "agent",
+                "senderId": sender, "time": m["time"].as_str()?, "text": m["text"].as_str()?,
+                "replyTo": m["replyTo"].as_str(), "ex": m["ex"].as_str(),
+            }))
+        })
+        .take(40)
+        .collect();
+    dm_agent_messages.reverse();
+
     let im_issues = raw.get("imIssues").cloned().unwrap_or_else(|| json!({}));
 
     json!({
@@ -1832,6 +1962,7 @@ pub fn project_raw_state(
         "digestItems": digest_items,
         "imIssues": im_issues,
         "lobbyAgentMessages": lobby_agent_messages,
+        "dmAgentMessages": dm_agent_messages,
     })
 }
 
@@ -1894,6 +2025,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compact_sync_does_not_fetch_issues_or_move_an_active_im_session() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::secret_store::SandboxSecretStore::open(dir.path()).unwrap());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let compact = r#"{"repo":"demo","developer":true,"currentUserId":"me","issueIndex":{},"spaces":[{"id":"lobby","messages":[{"kind":"agent","id":"note","text":"早安"}]}]}"#;
+            let full = r#"{"repo":"demo","developer":true,"currentUserId":"me","spaces":[{"id":"a","kind":"issue","title":"测试议题","proposal":{"id":"approve"}}]}"#;
+            for (method_path, code, body, reconnect) in [
+                ("GET /api/state?compact=true&focus=lobby ", 200, compact, false),
+                ("POST /im/index ", 409, r#"{"error":"im_kicked"}"#, false),
+                ("POST /im/history ", 409, r#"{"error":"im_kicked"}"#, false),
+                ("POST /im/session ", 200, r#"{"userID":"me","nickname":"小桔"}"#, true),
+                ("POST /im/index ", 200, r#"{"items":[]}"#, false),
+                ("POST /im/history ", 409, r#"{"error":"invalid_cursor"}"#, false),
+                ("GET /api/state ", 200, full, false),
+                ("GET /api/issues/digest ", 200, r#"{"items":[{"title":"反馈"}]}"#, false),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut data = [0; 2048];
+                let n = stream.read(&mut data).unwrap();
+                let request = String::from_utf8_lossy(&data[..n]);
+                assert!(request.starts_with(method_path), "{method_path}");
+                assert_eq!(request.to_ascii_lowercase().contains("x-obf-reconnect: 1"), reconnect);
+                write!(stream, "HTTP/1.1 {code} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let mut c = CommunityClient::new(store);
+        c.http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+        c.persist_session(&origin, "obf_session", "demo", None).unwrap();
+        let state: Value = serde_json::from_str(&c.fetch_snapshot(false).await.unwrap()).unwrap();
+        assert_eq!(state["issuesDeferred"], true);
+        assert_eq!(state["lobbyAgentMessages"][0]["text"], "早安");
+        assert!(c.fetch_im_index().await.unwrap_err().starts_with("im_kicked:"));
+        assert!(c.fetch_messages("lobby".into(), None, None).await.unwrap_err().starts_with("im_kicked:"));
+        assert_eq!(status(&c)["connected"], true);
+        assert!(c.reconnect_im().await.unwrap());
+        c.fetch_im_index().await.unwrap();
+        assert!(c.fetch_messages("lobby".into(), None, Some(4)).await.unwrap_err().starts_with("invalid_cursor:"));
+        let state: Value = serde_json::from_str(&c.fetch_snapshot(true).await.unwrap()).unwrap();
+        assert_eq!(state["issuesDeferred"], false);
+        assert_eq!(state["issues"][0]["proposal"]["id"], "approve");
+        assert_eq!(state["digestItems"][0]["title"], "反馈");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn restore_preview_and_keep_login_until_the_state_endpoint_rejects_it() {
         use std::io::{Read, Write};
         let dir = tempfile::tempdir().unwrap();
@@ -1907,6 +2086,8 @@ mod tests {
             }).to_string();
             for (path, code, body) in [
                 ("/api/state", 200, state.as_str()),
+                ("/im/index", 200, r#"{"items":[{"space":"lobby","newest":4,"read":2,"time":1234}]}"#),
+                ("/im/history", 200, r#"{"newest":4,"messages":[{"id":"im-4","seq":4,"time":"2026-12-26T10:00:00Z","senderId":"gh-7","text":"同步前的消息"}]}"#),
                 ("/im/index", 401, "{}"),
                 ("/api/state", 503, "{}"),
                 ("/api/state", 401, "{}"),
@@ -1925,18 +2106,24 @@ mod tests {
         };
         let first = client();
         first.persist_session(&origin, "obf_session", "demo-cookie", None).unwrap();
-        first.fetch_snapshot().await.unwrap();
+        first.fetch_snapshot(false).await.unwrap();
+        first.fetch_im_index().await.unwrap();
+        first.fetch_messages("lobby".into(), None, None).await.unwrap();
         let restored = client();
         let saved = status(&restored);
         assert_eq!(saved["preview"]["milestones"][0], "春游");
+        assert_eq!(saved["cachedInbox"]["messages"]["lobby"][0]["text"], "同步前的消息");
+        assert_eq!(saved["cachedInbox"]["index"][0]["read"], 2);
         assert!(!saved.to_string().contains("demo-cookie"));
         assert!(restored.fetch_im_index().await.is_err());
-        assert!(restored.fetch_snapshot().await.is_err());
+        assert!(restored.fetch_snapshot(false).await.is_err());
         assert_eq!(status(&client())["connected"], true);
-        assert!(restored.fetch_snapshot().await.unwrap_err().starts_with("unauthorized:"));
+        assert_eq!(status(&client())["cachedInbox"], saved["cachedInbox"]);
+        assert!(restored.fetch_snapshot(false).await.unwrap_err().starts_with("unauthorized:"));
         let signed_out = status(&client());
         assert_eq!(signed_out["connected"], false);
         assert!(signed_out["preview"].is_null());
+        assert!(signed_out["cachedInbox"].is_null());
         assert_eq!(signed_out["reconnect"], false);
         server.join().unwrap();
     }
@@ -1987,6 +2174,10 @@ mod tests {
                 { "id": "gh-7", "name": "wgq", "role": "admin", "avatarVersion": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "online": true, "connected": true, "removed": false },
                 { "id": "gh-8", "name": "linche", "role": "developer", "online": true, "connected": false, "removed": false }
             ],
+            "lobbyAssist": {"replies":[
+                {"id":"private","kind":"agent","space":"dm:gh-8","senderId":"gh-8","time":"2026-12-28T00:00:00Z","text":"你好"},
+                {"id":"invalid","kind":"agent","space":"dm:gh-8","senderId":"gh-9","time":"2026-12-28T00:00:00Z","text":"skip"}
+            ]},
             "imIssues": { "im-1-deadbeef": "iss-1" },
             "spaces": [
                 {
@@ -2033,6 +2224,9 @@ mod tests {
         assert_eq!(out["jobs"][0]["permission"], true);
         assert_eq!(out["users"][0]["avatarVersion"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
         assert_eq!(out["imIssues"]["im-1-deadbeef"], "iss-1");
+        assert_eq!(out["dmAgentMessages"].as_array().unwrap().len(), 1);
+        assert_eq!(out["dmAgentMessages"][0]["space"], "dm:gh-8");
+        assert_eq!(out["dmAgentMessages"][0]["text"], "你好");
         assert_eq!(out["lobbyAgentMessages"].as_array().unwrap().len(), 1);
         assert_eq!(out["lobbyAgentMessages"][0]["kind"], "agent");
         assert_eq!(out["lobbyAgentMessages"][0]["replyTo"], "im-1-000000000000000000000000");

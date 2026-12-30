@@ -1,6 +1,17 @@
 {
   "cssVars": {
     "theme": {
+      "im-surface": "#FFFFFF",
+      "im-unread": "#D63C37",
+      "im-ink": "#182A33",
+      "im-muted": "#5D707B",
+      "im-time": "#60717B",
+      "im-field": "#F1F5F7",
+      "im-pinned": "#E7F6F3",
+      "im-line": "#E9EFF1",
+      "im-tint": "#057B76",
+      "im-paper": "#EFF5F6",
+      "im-bubble": "#FFFFFF",
       "radius": "0.875rem",
       "font-sans": "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
       "obf-page": "#F8F7F4",
@@ -46,6 +57,16 @@
       "grouped-fill": "#E5E5EA"
     },
     "dark": {
+      "im-surface": "#151D22",
+      "im-ink": "#F2FAFA",
+      "im-muted": "#ABBDC5",
+      "im-time": "#96ABB4",
+      "im-field": "#232E35",
+      "im-pinned": "#193937",
+      "im-line": "#2A373D",
+      "im-tint": "#66DBCD",
+      "im-paper": "#10181D",
+      "im-bubble": "#24333C",
       "background": "#121211",
       "foreground": "#F5F4F0",
       "card": "#1E1E1B",

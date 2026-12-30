@@ -30,6 +30,19 @@ export function parseInlineSpans(text: string): InlineSpan[] {
   return spans;
 }
 
+/** Flatten structure for a one-line excerpt, preserving literal code. */
+export function richTextPreview(text: string) {
+  const blocks = parseRichBlocks(text);
+  const lines = blocks.map(block => {
+    if (block.type === "divider") return "";
+    if (block.type === "code") return block.text;
+    return parseInlineSpans(block.text).map(span => span.text).join("");
+  });
+  const title = blocks[0]?.type === "heading" ? lines.shift() : undefined;
+  const body = lines.join(" ").replace(/\s+/g, " ").trim();
+  return { title, body, summary: [title, body].filter(Boolean).join(" ") };
+}
+
 export type RichBlock =
   | { type: "heading"; level: 1 | 2 | 3; text: string }
   | { type: "bullet"; text: string }
