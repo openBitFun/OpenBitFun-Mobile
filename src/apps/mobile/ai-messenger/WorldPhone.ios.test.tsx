@@ -93,9 +93,10 @@ test("The phone waits for rendered frames and switches tabs after reopening", as
     await app.waitFor(tab === "assistant" ? "id:phone-assistant-tab" : "id:inbox-guestbook");
     expect(app.shows("id:phone-assistant-tab")).toBe(tab === "assistant");
     expect(app.shows("id:phone-put-down")).toBe(split);
-    expect(app.shows("id:im-conversations")).toBe(split);
+    // UIKit keeps the root list mounted behind a compact detail page.
+    expect(app.shows("id:im-sidebar")).toBe(split);
     await app.back();
-    await app.waitFor(split ? "id:im-detail-placeholder" : "id:im-conversations");
+    await app.waitFor(split ? "id:im-detail-placeholder" : "id:phone-put-down");
   }
 });
 
