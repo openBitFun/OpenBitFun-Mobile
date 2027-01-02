@@ -15,6 +15,7 @@ import {
 } from "nsh";
 import { Button } from "nsh/base";
 import { BackHandler } from "nsh/mobile";
+import { windowLayout } from "../domain/windowLayout.ts";
 import { cartridgeArt } from "../world/cartridges";
 import { CabinPins } from "../components/CabinPins";
 import { BifangAvatar } from "../components/BifangCompanion";
@@ -379,9 +380,13 @@ export function WorldScreen(p: { islandView?: typeof NativeIslandView } = {}) {
     }
   }
 
+  const shortLandscape = computed(
+    () => (platform.os === "ios" || platform.os === "android") && windowLayout(windowSize()).shortLandscape,
+  );
+
   function targetVisibleRatio(): number {
     if (creatorCamera()) return Math.max(0.32, 1 - creatorDrawerHeight() / Math.max(1, windowSize().height));
-    if (isLandscape()) return 0.96;
+    if (shortLandscape()) return 0.96;
     if ((!activeSheet() && keyboardFrame().height > 0) || worldDialogueMode() === "veil") return 0.34;
     return useCabin() ? 0.94 : 0.92;
   }
@@ -414,15 +419,12 @@ export function WorldScreen(p: { islandView?: typeof NativeIslandView } = {}) {
   });
 
   effect(() => {
-    if (phonePhase() === "closed" && isLandscape() && keyboardFrame().height > 0) Keyboard.dismiss();
+    if (phonePhase() === "closed" && shortLandscape() && keyboardFrame().height > 0) Keyboard.dismiss();
   });
 
-  const isLandscape = computed(
-    () => (platform.os === "ios" || platform.os === "android") && windowSize().width > windowSize().height,
-  );
   const inWorld = () => worldStarted() && phonePhase() === "closed" && !communityOpen();
   const sceneVisible = () => inWorld() && !covered() && !webError() && !creatorCamera();
-  const islandAvailable = () => sceneVisible() && !photoMode() && !hubOpen() && !activeSheet() && !isLandscape();
+  const islandAvailable = () => sceneVisible() && !photoMode() && !hubOpen() && !activeSheet() && !shortLandscape();
   const quick = createIslandChat(islandAvailable, space => openPhone("im", space));
   const worldControls = () => islandAvailable() && !quick.current();
   const topControls = () => sceneVisible() && introChromeReady() && !quick.current() && !photoMode() && !hubOpen() && !activeSheet();
@@ -1315,9 +1317,9 @@ export function WorldScreen(p: { islandView?: typeof NativeIslandView } = {}) {
       }}
     />
 
-    {/* A slow or failed renderer and landscape mode must still offer a way back. */}
+    {/* A slow or failed renderer and compact landscape mode must still offer a way back. */}
     {phonePhase() === "closed" && !photoMode() && !hubOpen() && !activeSheet() && !communityOpen() &&
-      !creatorOpen() && (covered() || !!webError() || isLandscape() || !introChromeReady()) ? (
+      !creatorOpen() && (covered() || !!webError() || shortLandscape() || !introChromeReady()) ? (
       <Button testID="world-back-to-messages" accessibilityLabel="返回消息"
         onPress={() => openPhone()}
         class="absolute rounded-full bg-card px-3 h-11 flex-row items-center gap-1 active:opacity-70"

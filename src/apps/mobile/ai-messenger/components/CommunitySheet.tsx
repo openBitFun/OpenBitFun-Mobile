@@ -140,6 +140,7 @@ export function CommunitySheet(p: {
   open: boolean;
   embedded?: boolean;
   nativePage?: boolean;
+  pageWidth?: number;
   bottomInset?: number;
   initialTab?: CommunityTabKey;
   tab?: CommunityTabKey;
@@ -1723,7 +1724,7 @@ export function CommunitySheet(p: {
   if (p.nativePage) return <NavPage title={chatHeading().title} headerShadowVisible={false}
     hidesBottomBarWhenPushed onDismiss={p.onBackToList} popOnSwipe={!activeThreadRootId()}
     headerClass="bg-im-surface text-im-ink tint-im-ink"
-    headerTitle={isConnected() || showingCache() ? <View class="items-center justify-center h-11" style={{ maxWidth: windowSize().width - 156 }}>
+    headerTitle={isConnected() || showingCache() ? <View class="items-center justify-center h-11" style={{ maxWidth: (p.pageWidth ?? windowSize().width) - 156 }}>
       <Copy bold size={16} lines={1} class="text-im-ink">{chatHeading().title}</Copy>
       <Copy size={12} lines={1} class="text-im-muted">{chatHeading().detail}</Copy>
     </View> : undefined}

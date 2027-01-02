@@ -3,9 +3,10 @@ import { Button, createNavStack, NavPage, NavStack, Sheet } from "nsh/base";
 import { BackHandler, isAvailable, TabBar } from "nsh/mobile";
 import { BifangAvatar } from "../components/BifangCompanion";
 import { CommunitySheet, type CommunityTabKey } from "../components/CommunitySheet";
-import { IslandConversations, IslandPostmark, UnreadCount } from "../components/IslandMessages";
+import { CommunityInvitation, createConversationFilter, IslandConversations, IslandPostmark, showCommunityInvitation, UnreadCount } from "../components/IslandMessages";
 import { PhoneInbox } from "../components/PhoneInbox";
 import { PhoneOverlay, type PhonePhase } from "../components/PhoneOverlay";
+import { windowLayout } from "../domain/windowLayout.ts";
 import { pendingApprovals } from "../domain/attention";
 import type { VisitingCabinHost } from "../domain/world.ts";
 import { navigation } from "../navigation";
@@ -57,6 +58,10 @@ export function MessengerScreen(p: {
     { key: "me", label: "我的", icon: "person", symbol: "person.crop.circle" },
   ] as const;
   const homeTab = () => main() ? p.tab : "im";
+  // Keep the detail stack mounted across folds. Only the list moves between
+  // its root page and the sidebar, so a resize never pushes or pops a chat.
+  const filter = createConversationFilter();
+  const sidebar = computed(() => nativeIOS && homeTab() === "im" ? windowLayout(windowSize()).sidebarWidth : 0);
   const title = () => tabs.find(t => t.key === homeTab())?.label;
   const badge = (tab: PhoneTabKey) => tab === "now" ? approvals().length : tab === "im" ? unreadMessengerCount() : 0;
 
@@ -93,11 +98,12 @@ export function MessengerScreen(p: {
     }
   });
 
-  const safeEdges = () => ({ paddingTop: safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right });
+  const safeEdges = () => ({ paddingTop: safeArea().top, paddingLeft: safeArea().left, paddingRight: sidebar() ? 0 : safeArea().right });
 
   function renderCommunity(chat: boolean) {
     return <CommunitySheet
-      embedded nativePage={chat && nativeIOS} bottomInset={chat ? 0 : bottomInset()}
+      embedded nativePage={chat && nativeIOS} pageWidth={windowSize().width - sidebar()}
+      bottomInset={chat ? 0 : bottomInset()}
       open={isExpanded() && (chat ? destination() === "chat" : p.tab === "community") && navigation.routes().length === 1}
       tab={chat ? "lobby" : p.communityTab === "lobby" ? "members" : p.communityTab}
       chatSpace={p.chatSpace ?? "lobby"}
@@ -158,7 +164,9 @@ export function MessengerScreen(p: {
     </View>
     <View class="flex-1 min-h-0">
       {homeTab() === "im" ? (
-        <IslandConversations bottomInset={bottomInset()}
+        <IslandConversations bottomInset={bottomInset()} filter={filter} sidebar={!!sidebar()}
+          selected={row => !!sidebar() && (row.source === "community" ? p.tab === "im" && row.id === p.chatSpace
+            : row.source === "inbox" ? p.tab === "inbox" : p.tab === "assistant" && row.id === activeConversationId())}
           onOpenMembers={openMembers}
           onOpenConversation={id => { activeConversationId.set(id); go("assistant"); }}
           onOpenInbox={() => go("inbox")}
@@ -255,14 +263,29 @@ export function MessengerScreen(p: {
     });
   });
 
+  const renderPlaceholder = () => <View class="flex-1 items-center justify-center bg-im-paper"
+    testID="im-detail-placeholder" style={{ paddingTop: safeArea().top, paddingRight: safeArea().right, paddingBottom: safeArea().bottom }}>
+    {showCommunityInvitation()
+      ? <CommunityInvitation onOpen={() => go("im", "lobby")}/>
+      : <View class="items-center gap-4">
+        <IslandPostmark width={148}/>
+        <Copy size={16} class="text-im-muted">选择左侧会话开始聊天</Copy>
+      </View>}
+  </View>;
+
   function renderPage(route: Detail | "home") {
     if (route !== "home") return renderDetail(route);
-    if (nativeIOS) return <NavPage headerVisible={false} headerBackTitle="">{renderHome()}</NavPage>;
+    if (nativeIOS) return <NavPage headerVisible={false} headerBackTitle="">{sidebar() ? renderPlaceholder() : renderHome()}</NavPage>;
     return renderHome();
   }
 
   const renderPhone = () => <View testID={isExpanded() ? "phone-os-overlay" : "phone-transition"} class="flex-1 bg-im-surface">
-    {nativeIOS ? <NavStack state={pages} style={{ flex: 1 }}>{renderPage}</NavStack> : renderPage(destination())}
+    {nativeIOS ? <View class="flex-1 flex-row">
+      {sidebar() ? <View testID="im-sidebar" class="border-r border-im-line" style={{ width: sidebar() }}>
+        {renderHome()}
+      </View> : null}
+      <NavStack state={pages} style={{ flex: 1 }}>{renderPage}</NavStack>
+    </View> : renderPage(destination())}
     <Sheet open={drawer()} side="right" accessibilityLabel="管理会话" onOpenChange={e => e.open ? drawer.set(true) : closeDrawer()}
       popupClass="bg-muted" popupStyle={{ width: Math.min(360, windowSize().width * 0.86) }}>
       <TopicsScreen close={closeDrawer} revision={() => drawerRevision}/>

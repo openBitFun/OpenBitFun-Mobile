@@ -124,6 +124,7 @@ export function CharacterCreatorOverlay(p: {
       class="rounded-t-3xl bg-card/95 border-t border-border/80 px-4 pt-3.5"
       style={{
         height: creatorDrawerHeight(),
+        width: "100%", maxWidth: 560, alignSelf: "center",
         paddingBottom: Math.max(16, safeArea().bottom + 8),
         boxShadow: "0 -12px 32px rgba(0, 0, 0, 0.14)",
       }}>

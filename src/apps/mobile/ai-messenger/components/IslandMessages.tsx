@@ -76,7 +76,11 @@ function Tide() {
   }}/>;
 }
 
-function CommunityInvitation(p: { onOpen: () => void }) {
+export function showCommunityInvitation() {
+  return !communitySnapshot() && communityRestore() === "ready" && !communityStatus().connected;
+}
+
+export function CommunityInvitation(p: { onOpen: () => void }) {
   return <View class="items-center px-6 pt-12 pb-8 gap-2">
     <View class="flex-row items-center">
       {["otter", "sail", "puff"].map((key, i) => (
@@ -116,7 +120,14 @@ export function ImConnectionNotice() {
   </View>;
 }
 
+export function createConversationFilter() {
+  return { query: signal(""), unreadOnly: signal(false) };
+}
+
 export function IslandConversations(p: {
+  filter?: ReturnType<typeof createConversationFilter>;
+  sidebar?: boolean;
+  selected?: (row: InboxRow) => boolean;
   onBack?: () => void;
   onSelect: (space: string) => void;
   onOpenConversation?: (id: string) => void;
@@ -124,8 +135,7 @@ export function IslandConversations(p: {
   onOpenMembers?: () => void;
   bottomInset?: number;
 }) {
-  const query = signal("");
-  const unreadOnly = signal(false);
+  const { query, unreadOnly } = p.filter ?? createConversationFilter();
   const search = () => query().trim().toLowerCase();
   const inbox = computed(() => {
     const notes = worldState().mailboxNotes ?? [];
@@ -172,8 +182,8 @@ export function IslandConversations(p: {
 
   function footer() {
     if (p.onBack || search() || unreadOnly()) return null;
-    if (!communitySnapshot()) return <>{communityRestore() === "ready" && !communityStatus().connected
-      ? <CommunityInvitation onOpen={() => { Keyboard.dismiss(); p.onSelect("lobby"); }}/> : null}</>;
+    if (!communitySnapshot()) return !p.sidebar && showCommunityInvitation()
+      ? <CommunityInvitation onOpen={() => { Keyboard.dismiss(); p.onSelect("lobby"); }}/> : null;
     const contacts = all().filter(item => item.contactOnly);
     if (!contacts.length || !p.onOpenMembers) return null;
     return <Button testID="im-new-dm" onPress={p.onOpenMembers}
@@ -199,8 +209,10 @@ export function IslandConversations(p: {
     return <Button testID={assistant ? "phone-tab-assistant" : inbox ? "phone-tab-inbox"
       : item.source === "community" ? "im-space-" + item.id : "im-thread-" + item.id}
       onPress={() => select(item)}
+      accessibilityState={{ selected: p.selected?.(item) ?? false }}
       class={assistant ? "mx-3 my-1 rounded-[22px] overflow-hidden bg-im-pinned active:opacity-75" : "active:bg-im-field"}>
       {assistant ? <Tide/> : null}
+      {p.selected?.(item) ? <View class="absolute left-0 top-4 bottom-4 w-1 rounded-full bg-im-tint"/> : null}
       <View class={assistant ? "flex-row items-center px-2.5 gap-3.5" : "flex-row items-center px-[22px] gap-3.5"}>
         <View style={{ position: "relative" }}>
           {assistant ? <BifangSprite size={52}/> : inbox || lobby ? (
