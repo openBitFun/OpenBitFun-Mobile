@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { windowLayout } from "./domain/windowLayout.ts";
 
 test("Cold launch opens the message list and only starts the world on request", async () => {
   const app = await open("./App.tsx");
@@ -73,9 +74,14 @@ test("The phone waits for rendered frames and switches tabs after reopening", as
   await app.waitFor("id:phone-put-down");
   expect(app.shows("id:phone-ready")).toBe(false);
   await app.waitFor("id:main-tab-bar");
-  const bar = app.layout("id:main-tab-bar");
-  if (!bar) throw new Error("Missing native tab bar");
+  const viewport = app.layout("id:phone-os-overlay");
+  if (!viewport) throw new Error("Missing phone viewport");
+  const split = windowLayout(viewport).sidebarWidth > 0;
+  expect(app.shows("id:im-sidebar")).toBe(split);
   for (const index of [1, 2, 3, 0]) {
+    // The bar moves from the sidebar to the full window on the other tabs.
+    const bar = app.layout("id:main-tab-bar");
+    if (!bar) throw new Error("Missing native tab bar");
     // UIKit hit-tests the floating bar in its own inset bounds.
     await app.press("id:main-tab-bar", { position: {
       x: Math.round(bar.width * 0.84 * ((index + 0.5) / 4)), y: Math.round(bar.height * 0.38),
@@ -86,9 +92,10 @@ test("The phone waits for rendered frames and switches tabs after reopening", as
     await app.press("id:phone-tab-" + tab);
     await app.waitFor(tab === "assistant" ? "id:phone-assistant-tab" : "id:inbox-guestbook");
     expect(app.shows("id:phone-assistant-tab")).toBe(tab === "assistant");
-    expect(app.shows("id:phone-put-down")).toBe(false);
+    expect(app.shows("id:phone-put-down")).toBe(split);
+    expect(app.shows("id:im-conversations")).toBe(split);
     await app.back();
-    await app.waitFor("id:im-conversations");
+    await app.waitFor(split ? "id:im-detail-placeholder" : "id:im-conversations");
   }
 });
 
@@ -242,6 +249,7 @@ test("Native menu opens on a message and a back swipe restores the inbox", async
   await app.chooseMenuItem("回复");
   await app.waitFor("text:回复 @木棉");
   await app.drag("id:phone-swipe-edge", { x: 300, y: 0 });
+  await app.waitUntil(() => !app.shows("id:community-chat-input"));
   await app.waitFor("id:im-conversations");
   await app.waitFor("id:main-tab-bar");
 });

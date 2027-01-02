@@ -1,4 +1,5 @@
-import { mount, signal, View } from "nsh";
+import { mount, signal, View, windowSize } from "nsh";
+import { windowLayout } from "../domain/windowLayout.ts";
 import { Button } from "nsh/base";
 import { MessageNotifications } from "../components/MessageNotifications";
 import { MessageNotificationSettings } from "../components/MessageNotificationSettings";
@@ -86,7 +87,7 @@ function WorldPhonePreview() {
       cached.set(false);
     }}><Copy>完成同步</Copy></Button> : null}
     {/* A coordinate for nsh/test's edge drag. UIKit receives the gesture underneath. */}
-    <View testID="phone-swipe-edge" style={{ position: "absolute", left: 0, top: 200, width: 4, height: 100, pointerEvents: "none" }}/>
+    <View testID="phone-swipe-edge" style={{ position: "absolute", left: windowLayout(windowSize()).sidebarWidth, top: 200, width: 4, height: 100, pointerEvents: "none" }}/>
     {phone.phase() === "raising" ? (
       <Button testID="phone-ready" class="absolute top-24 left-8 w-24 h-12" onPress={() => { rendered.set(true); phone.ready(); }}><Copy>亮屏</Copy></Button>
     ) : null}
